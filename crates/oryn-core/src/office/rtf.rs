@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use super::compound::cp1252;
+use encoding_rs::Encoding;
+
 use super::{OfficeDoc, OfficeReader, MAX_PARAGRAPHS};
 use crate::services::ServiceResult;
 
@@ -71,6 +72,29 @@ struct Parser<'a> {
     pending_skip: usize,
     text: String,
     out: Vec<String>,
+    encoding: &'static Encoding,
+    raw: Vec<u8>,
+    high: Option<u32>,
+}
+
+fn code_page(number: Option<i32>) -> &'static Encoding {
+    let label = match number {
+        Some(874) => "windows-874",
+        Some(932) => "shift_jis",
+        Some(936) => "gbk",
+        Some(949) => "euc-kr",
+        Some(950) => "big5",
+        Some(n @ 1250..=1258) => return windows(n),
+        Some(10000) => "macintosh",
+        Some(20866) => "koi8-r",
+        Some(65001) => "utf-8",
+        _ => "windows-1252",
+    };
+    Encoding::for_label(label.as_bytes()).unwrap_or(encoding_rs::WINDOWS_1252)
+}
+
+fn windows(number: i32) -> &'static Encoding {
+    Encoding::for_label(format!("windows-{number}").as_bytes()).unwrap_or(encoding_rs::WINDOWS_1252)
 }
 
 impl<'a> Parser<'a> {
@@ -86,10 +110,30 @@ impl<'a> Parser<'a> {
             pending_skip: 0,
             text: String::new(),
             out: Vec::new(),
+            encoding: encoding_rs::WINDOWS_1252,
+            raw: Vec::new(),
+            high: None,
+        }
+    }
+
+    fn byte(&mut self, b: u8) {
+        if self.pending_skip > 0 {
+            self.pending_skip -= 1;
+        } else if !self.group.hidden {
+            self.raw.push(b);
+        }
+    }
+
+    fn flush(&mut self) {
+        if !self.raw.is_empty() {
+            let (text, _) = self.encoding.decode_without_bom_handling(&self.raw);
+            self.text.push_str(&text);
+            self.raw.clear();
         }
     }
 
     fn emit(&mut self, c: char) {
+        self.flush();
         if self.pending_skip > 0 {
             self.pending_skip -= 1;
         } else if !self.group.hidden {
@@ -98,6 +142,7 @@ impl<'a> Parser<'a> {
     }
 
     fn paragraph(&mut self) {
+        self.flush();
         if !self.group.hidden {
             self.out.push(self.text.trim_end().to_string());
             self.text.clear();
@@ -126,7 +171,20 @@ impl<'a> Parser<'a> {
         (name, param)
     }
 
+    fn unicode(&mut self, code: u32) {
+        match (self.high.take(), code) {
+            (_, 0xd800..=0xdbff) => self.high = Some(code),
+            (Some(high), 0xdc00..=0xdfff) => {
+                let joined = 0x10000 + ((high - 0xd800) << 10) + (code - 0xdc00);
+                self.emit(char::from_u32(joined).unwrap_or('\u{fffd}'));
+            }
+            _ => self.emit(char::from_u32(code).unwrap_or('\u{fffd}')),
+        }
+        self.pending_skip = self.group.skip_after_unicode;
+    }
+
     fn control(&mut self, name: &str, param: Option<i32>) {
+        self.flush();
         match name {
             "par" | "sect" | "page" | "row" => self.paragraph(),
             "line" => self.emit('\n'),
@@ -141,10 +199,10 @@ impl<'a> Parser<'a> {
             "uc" => self.group.skip_after_unicode = param.unwrap_or(1).max(0) as usize,
             "u" => {
                 let code = param.unwrap_or(0);
-                let code = if code < 0 { code + 65536 } else { code } as u32;
-                self.emit(char::from_u32(code).unwrap_or('\u{fffd}'));
-                self.pending_skip = self.group.skip_after_unicode;
+                self.unicode(if code < 0 { code + 65536 } else { code } as u32);
             }
+            "ansicpg" => self.encoding = code_page(param),
+            "bin" => self.at = self.at.saturating_add(param.unwrap_or(0).max(0) as usize),
             _ if HIDDEN.contains(&name) => self.group.hidden = true,
             _ => {}
         }
@@ -155,6 +213,7 @@ impl<'a> Parser<'a> {
             self.at += 1;
             match b {
                 b'{' => {
+                    self.flush();
                     if self.stack.len() >= MAX_GROUPS {
                         break;
                     }
@@ -162,6 +221,7 @@ impl<'a> Parser<'a> {
                     self.pending_skip = 0;
                 }
                 b'}' => {
+                    self.flush();
                     if let Some(group) = self.stack.pop() {
                         self.group = group;
                     }
@@ -169,12 +229,13 @@ impl<'a> Parser<'a> {
                 }
                 b'\\' => self.escape(),
                 b'\r' | b'\n' => {}
-                b => self.emit(cp1252(b)),
+                b => self.byte(b),
             }
             if self.out.len() >= MAX_PARAGRAPHS {
                 return self.out;
             }
         }
+        self.flush();
         if !self.text.trim().is_empty() {
             self.group.hidden = false;
             self.paragraph();
@@ -194,7 +255,7 @@ impl<'a> Parser<'a> {
                     .and_then(|h| std::str::from_utf8(h).ok())
                     .and_then(|h| u8::from_str_radix(h, 16).ok())
                 {
-                    self.emit(cp1252(byte));
+                    self.byte(byte);
                 }
             }
             b'*' => {
@@ -260,6 +321,22 @@ mod tests {
                 "caf\u{e9} \u{20ac} \u{f0b7} end {x}\\ \u{a0}a-bc\u{2014}\u{2013}\u{2022}\u{2018}\u{2019}\u{201c}\u{201d}"
             ]
         );
+    }
+
+    #[test]
+    fn code_pages_surrogate_pairs_and_binary_data_are_handled() {
+        let rtf = "{\\rtf1\\ansi\\ansicpg1251 \\'cf\\'f0\\'e8\\'e2\\'e5\\'f2 \\u-10179?\\u-8704? ok\\bin3 a}b end}";
+        assert_eq!(
+            text(rtf),
+            vec!["\u{41f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{1f600} ok end"]
+        );
+        let rtf = "{\\rtf1\\ansicpg932 \\'93\\'fa\\'96\\'7b}";
+        assert_eq!(text(rtf), vec!["\u{65e5}\u{672c}"]);
+        let rtf = "{\\rtf1\\ansicpg950 \\'a4\\'a4 \\u-10179?x}";
+        assert_eq!(text(rtf), vec!["\u{4e2d} x"]);
+        for page in [874, 936, 949, 10000, 20866, 65001, 1] {
+            assert!(!code_page(Some(page)).name().is_empty());
+        }
     }
 
     #[test]

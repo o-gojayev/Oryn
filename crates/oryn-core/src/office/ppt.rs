@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 
 use super::compound::{sniff, u16_at, u32_at, utf16, Compound};
@@ -12,7 +13,10 @@ const HANDOUT: u16 = 0x0fc9;
 const TEXT_CHARS: u16 = 0x0fa0;
 const TEXT_BYTES: u16 = 0x0fa8;
 const SLIDE_LIST: u16 = 0x0ff0;
+const USER_EDIT: u16 = 0x0ff5;
+const PERSIST_DIRECTORY: u16 = 0x1772;
 const MAX_DEPTH: usize = 32;
+const MAX_EDITS: usize = 64;
 
 pub struct PowerPointReader;
 
@@ -29,7 +33,11 @@ impl OfficeReader for PowerPointReader {
         let stream = file
             .stream("PowerPoint Document")
             .ok_or_else(|| anyhow::anyhow!("this file has no PowerPoint slides in it"))?;
-        Ok(OfficeDoc::text("ppt", slide_text(&stream)))
+        let current = file.stream("Current User");
+        Ok(OfficeDoc::text(
+            "ppt",
+            slide_text(&stream, current.as_deref()),
+        ))
     }
 }
 
@@ -44,6 +52,7 @@ enum Target {
 struct Slides {
     listed: Vec<Vec<String>>,
     drawn: Vec<Vec<String>>,
+    ids: Vec<Option<u32>>,
 }
 
 impl Slides {
@@ -67,6 +76,9 @@ impl Slides {
     }
 
     fn walk(&mut self, data: &[u8], target: Target, depth: usize) {
+        if depth > MAX_DEPTH {
+            return;
+        }
         let mut at = 0usize;
         while let (Some(head), Some(kind), Some(len)) =
             (u16_at(data, at), u16_at(data, at + 2), u32_at(data, at + 4))
@@ -85,10 +97,13 @@ impl Slides {
                 }
                 SLIDE_LIST if container && instance == 0 => self.walk(rec, Target::List, depth + 1),
                 SLIDE_LIST => {}
-                SLIDE_PERSIST if target == Target::List => self.listed.push(Vec::new()),
+                SLIDE_PERSIST if target == Target::List => {
+                    self.listed.push(Vec::new());
+                    self.ids.push(u32_at(rec, 0));
+                }
                 TEXT_CHARS => self.add(target, utf16(rec)),
                 TEXT_BYTES => self.add(target, rec.iter().map(|b| *b as char).collect()),
-                _ if container && depth < MAX_DEPTH => self.walk(rec, target, depth + 1),
+                _ if container => self.walk(rec, target, depth + 1),
                 _ => {}
             }
             at = body + rec.len();
@@ -116,10 +131,84 @@ impl Slides {
     }
 }
 
-fn slide_text(stream: &[u8]) -> Vec<String> {
+fn record_at(stream: &[u8], offset: usize) -> Option<&[u8]> {
+    let len = u32_at(stream, offset.checked_add(4)?)? as usize;
+    stream.get(offset..offset.checked_add(8)?.checked_add(len)?)
+}
+
+fn read_directory(stream: &[u8], offset: usize, offsets: &mut HashMap<u32, usize>) -> Option<()> {
+    let record = record_at(stream, offset)?;
+    if u16_at(record, 2)? != PERSIST_DIRECTORY {
+        return None;
+    }
+    let body = &record[8..];
+    let mut at = 0usize;
+    while let Some(entry) = u32_at(body, at) {
+        let first = entry & 0x000f_ffff;
+        let count = (entry >> 20) as usize;
+        for k in 0..count {
+            let target = u32_at(body, at + 4 + k * 4)? as usize;
+            offsets.entry(first + k as u32).or_insert(target);
+        }
+        at += 4 + count * 4;
+    }
+    Some(())
+}
+
+fn persist_offsets(stream: &[u8], current_user: &[u8]) -> Option<(HashMap<u32, usize>, u32)> {
+    let mut edit = u32_at(current_user, 16)? as usize;
+    let mut offsets = HashMap::new();
+    let mut document = None;
+    for _ in 0..MAX_EDITS {
+        let record = record_at(stream, edit)?;
+        if u16_at(record, 2)? != USER_EDIT {
+            return None;
+        }
+        let last = u32_at(record, 16)? as usize;
+        read_directory(stream, u32_at(record, 20)? as usize, &mut offsets)?;
+        document.get_or_insert(u32_at(record, 24)?);
+        if last == 0 {
+            break;
+        }
+        edit = last;
+    }
+    Some((offsets, document?))
+}
+
+fn live_slides(stream: &[u8], current_user: &[u8]) -> Option<Slides> {
+    let (offsets, document) = persist_offsets(stream, current_user)?;
     let mut slides = Slides::default();
-    slides.walk(stream, Target::Nowhere, 0);
-    slides.paragraphs()
+    slides.walk(
+        record_at(stream, *offsets.get(&document)?)?,
+        Target::Nowhere,
+        0,
+    );
+    slides.drawn = slides
+        .ids
+        .iter()
+        .map(|id| {
+            let mut one = Slides::default();
+            if let Some(record) = id
+                .and_then(|id| offsets.get(&id))
+                .and_then(|at| record_at(stream, *at))
+            {
+                one.walk(record, Target::Nowhere, 0);
+            }
+            one.drawn.into_iter().next().unwrap_or_default()
+        })
+        .collect();
+    Some(slides)
+}
+
+fn slide_text(stream: &[u8], current_user: Option<&[u8]>) -> Vec<String> {
+    current_user
+        .and_then(|current| live_slides(stream, current))
+        .unwrap_or_else(|| {
+            let mut slides = Slides::default();
+            slides.walk(stream, Target::Nowhere, 0);
+            slides
+        })
+        .paragraphs()
 }
 
 #[cfg(test)]
@@ -188,7 +277,7 @@ mod tests {
     #[test]
     fn slides_merge_listed_and_drawn_text_without_repeats() {
         assert_eq!(
-            slide_text(&deck()),
+            slide_text(&deck(), None),
             vec![
                 "--- Slide 1 ---",
                 "Title",
@@ -207,14 +296,19 @@ mod tests {
         let mut cut = chars("Whole");
         cut.extend_from_slice(&record(TEXT_CHARS, 0, false, b"ab")[..9]);
         assert_eq!(
-            slide_text(&record(SLIDE, 0, true, &cut)),
+            slide_text(&record(SLIDE, 0, true, &cut), None),
             vec!["--- Slide 1 ---", "Whole"]
         );
         let mut deep = chars("Deep");
         for _ in 0..MAX_DEPTH + 4 {
             deep = record(0x1000, 0, true, &deep);
         }
-        assert!(slide_text(&record(SLIDE, 0, true, &deep)).len() == 1);
+        assert!(slide_text(&record(SLIDE, 0, true, &deep), None).len() == 1);
+        let mut slides = record(SLIDE, 0, true, &bytes("Deep slide"));
+        for _ in 0..MAX_DEPTH + 4 {
+            slides = record(SLIDE, 0, true, &slides);
+        }
+        assert!(!slide_text(&slides, None).contains(&"Deep slide".to_string()));
     }
 
     #[test]
@@ -222,7 +316,7 @@ mod tests {
         let slides: Vec<u8> = (0..MAX_PARAGRAPHS)
             .flat_map(|_| record(SLIDE, 0, true, &bytes("x")))
             .collect();
-        assert_eq!(slide_text(&slides).len(), MAX_PARAGRAPHS);
+        assert_eq!(slide_text(&slides, None).len(), MAX_PARAGRAPHS);
     }
 
     #[test]
@@ -233,6 +327,12 @@ mod tests {
         let doc = read_office(&path).unwrap();
         assert_eq!(doc.kind, "ppt");
         assert_eq!(doc.paragraphs[1], "Title");
+        let (stream, current) = saved_twice();
+        compound_file(
+            &path,
+            &[("PowerPoint Document", &stream), ("Current User", &current)],
+        );
+        assert_eq!(read_office(&path).unwrap().paragraphs[1], "Beta");
         compound_file(&path, &[("Pictures", b"x")]);
         let err = read_office(&path).unwrap_err().to_string();
         assert!(err.contains("no PowerPoint slides"), "got: {err}");
@@ -241,9 +341,126 @@ mod tests {
         assert!(read_office(&zip).is_err());
     }
 
+    fn persist(id: u32) -> Vec<u8> {
+        record(
+            SLIDE_PERSIST,
+            0,
+            false,
+            &[id.to_le_bytes(), [0; 4]].concat(),
+        )
+    }
+
+    fn directory(first: u32, offsets: &[usize]) -> Vec<u8> {
+        let mut body = (first | (offsets.len() as u32) << 20)
+            .to_le_bytes()
+            .to_vec();
+        for at in offsets {
+            body.extend_from_slice(&(*at as u32).to_le_bytes());
+        }
+        record(PERSIST_DIRECTORY, 0, false, &body)
+    }
+
+    fn user_edit(last: usize, directory: usize, document: u32) -> Vec<u8> {
+        let mut body = vec![0u8; 8];
+        body.extend_from_slice(&(last as u32).to_le_bytes());
+        body.extend_from_slice(&(directory as u32).to_le_bytes());
+        body.extend_from_slice(&document.to_le_bytes());
+        record(USER_EDIT, 0, false, &body)
+    }
+
+    fn current_user(edit: usize) -> Vec<u8> {
+        let mut out = record(0x0ff6, 0, false, &[0; 12]);
+        out[16..20].copy_from_slice(&(edit as u32).to_le_bytes());
+        out
+    }
+
+    fn saved_twice() -> (Vec<u8>, Vec<u8>) {
+        let mut stream = Vec::new();
+        let put = |stream: &mut Vec<u8>, part: Vec<u8>| {
+            let at = stream.len();
+            stream.extend(part);
+            at
+        };
+        let list = |body: Vec<u8>| record(0x03e8, 0, true, &record(SLIDE_LIST, 0, true, &body));
+        let old = put(&mut stream, list([persist(2), chars("Old")].concat()));
+        let first_dir = put(&mut stream, directory(1, &[old]));
+        let first_edit = put(&mut stream, user_edit(0, first_dir, 1));
+        let alpha = put(&mut stream, record(SLIDE, 0, true, &bytes("Alpha drawn")));
+        let beta = put(&mut stream, record(SLIDE, 0, true, &bytes("Beta drawn")));
+        let live = put(
+            &mut stream,
+            list(
+                [
+                    persist(3),
+                    chars("Beta"),
+                    persist(2),
+                    chars("Alpha"),
+                    persist(9),
+                ]
+                .concat(),
+            ),
+        );
+        let dir = put(&mut stream, directory(1, &[live, alpha, beta]));
+        let edit = put(&mut stream, user_edit(first_edit, dir, 1));
+        (stream, current_user(edit))
+    }
+
+    #[test]
+    fn saved_edits_show_only_the_live_slides_in_their_listed_order() {
+        let (stream, current) = saved_twice();
+        assert_eq!(
+            slide_text(&stream, Some(&current)),
+            vec![
+                "--- Slide 1 ---",
+                "Beta",
+                "Beta drawn",
+                "--- Slide 2 ---",
+                "Alpha",
+                "Alpha drawn",
+                "--- Slide 3 ---",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_broken_edit_chain_falls_back_to_reading_every_record() {
+        let (stream, _) = saved_twice();
+        let whole = slide_text(&stream, None);
+        assert!(whole.contains(&"Old".to_string()));
+        assert_eq!(slide_text(&stream, Some(&current_user(0))), whole);
+        assert_eq!(slide_text(&stream, Some(&[0; 4])), whole);
+        let mut bad_dir = stream.clone();
+        let edit = bad_dir.len();
+        bad_dir.extend(user_edit(0, 0, 1));
+        assert_eq!(
+            slide_text(&bad_dir, Some(&current_user(edit))),
+            slide_text(&bad_dir, None)
+        );
+        let mut short_dir = Vec::new();
+        short_dir.extend(record(
+            PERSIST_DIRECTORY,
+            0,
+            false,
+            &(1u32 | 2 << 20).to_le_bytes(),
+        ));
+        let edit = short_dir.len();
+        short_dir.extend(user_edit(0, 0, 1));
+        assert_eq!(
+            slide_text(&short_dir, Some(&current_user(edit))),
+            Vec::<String>::new()
+        );
+        let mut no_doc = directory(1, &[]);
+        let edit = no_doc.len();
+        no_doc.extend(user_edit(0, 0, 1));
+        assert_eq!(
+            slide_text(&no_doc, Some(&current_user(edit))),
+            Vec::<String>::new()
+        );
+    }
+
     #[test]
     fn listed_text_before_any_slide_marker_starts_the_first_slide() {
         let list = record(SLIDE_LIST, 0, true, &chars("Early"));
-        assert_eq!(slide_text(&list), vec!["--- Slide 1 ---", "Early"]);
+        assert_eq!(slide_text(&list, None), vec!["--- Slide 1 ---", "Early"]);
     }
 }

@@ -120,7 +120,7 @@ pub fn decode_entities(s: &str) -> String {
     while let Some(amp) = rest.find('&') {
         out.push_str(&rest[..amp]);
         let tail = &rest[amp..];
-        let semi = match tail.find(';') {
+        let semi = match tail.bytes().take(13).position(|b| b == b';') {
             Some(p) if (1..=12).contains(&p) => p,
             _ => {
                 out.push('&');
@@ -154,18 +154,64 @@ pub fn decode_entities(s: &str) -> String {
 }
 
 pub fn read_entry(zip: &mut zip::ZipArchive<File>, name: &str) -> Option<String> {
-    let mut entry = zip.by_name(name).ok()?;
+    let entry = zip.by_name(name).ok()?;
     if entry.size() > MAX_ENTRY_BYTES {
         return None;
     }
-    let mut buf = String::new();
-    entry.read_to_string(&mut buf).ok()?;
-    Some(buf)
+    let mut buf = Vec::new();
+    entry.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > MAX_ENTRY_BYTES {
+        return None;
+    }
+    decode_part(buf)
+}
+
+fn decode_part(bytes: Vec<u8>) -> Option<String> {
+    let encoding = match encoding_rs::Encoding::for_bom(&bytes) {
+        Some((encoding, _)) => encoding,
+        None if bytes.starts_with(&[b'<', 0]) => encoding_rs::UTF_16LE,
+        None if bytes.starts_with(&[0, b'<']) => encoding_rs::UTF_16BE,
+        None => return String::from_utf8(bytes).ok(),
+    };
+    let (text, _, bad) = encoding.decode(&bytes);
+    (!bad).then(|| text.into_owned())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf16_parts_are_decoded_and_broken_text_is_refused() {
+        let utf16 = |bom: &[u8], be: bool| {
+            let mut out = bom.to_vec();
+            for unit in "<w:t>h\u{e9}</w:t>".encode_utf16() {
+                out.extend(if be {
+                    unit.to_be_bytes()
+                } else {
+                    unit.to_le_bytes()
+                });
+            }
+            out
+        };
+        assert_eq!(
+            decode_part(utf16(&[0xff, 0xfe], false)).unwrap(),
+            "<w:t>h\u{e9}</w:t>"
+        );
+        assert_eq!(
+            decode_part(utf16(&[0xfe, 0xff], true)).unwrap(),
+            "<w:t>h\u{e9}</w:t>"
+        );
+        assert_eq!(
+            decode_part(utf16(&[], false)).unwrap(),
+            "<w:t>h\u{e9}</w:t>"
+        );
+        assert_eq!(decode_part(utf16(&[], true)).unwrap(), "<w:t>h\u{e9}</w:t>");
+        assert_eq!(decode_part(b"\xef\xbb\xbf<a/>".to_vec()).unwrap(), "<a/>");
+        assert_eq!(decode_part(b"<a/>".to_vec()).unwrap(), "<a/>");
+        assert!(decode_part(vec![b'<', 0xff]).is_none());
+        assert!(decode_part(vec![0xff, 0xfe, 0x00, 0xd8]).is_none());
+    }
 
     #[test]
     fn scan_splits_tags_from_text() {
@@ -206,6 +252,10 @@ mod tests {
         assert_eq!(decode_entities("&#65;&#x42;"), "AB");
         assert_eq!(decode_entities("Tom & Jerry"), "Tom & Jerry");
         assert_eq!(decode_entities("&unknown;"), "&unknown;");
+        assert_eq!(
+            decode_entities("& waiting a long time;"),
+            "& waiting a long time;"
+        );
     }
 
     #[test]

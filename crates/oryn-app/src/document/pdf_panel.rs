@@ -120,7 +120,9 @@ impl PdfPanel {
                 let slot = page
                     .and_then(|p| render_image(p).ok_or_else(|| "this page can't be shown".into()))
                     .map_or_else(Slot::Failed, Slot::Ready);
-                self.slots.insert(index, slot);
+                if let Some(Slot::Ready(old)) = self.slots.insert(index, slot) {
+                    cx.drop_image(old, None);
+                }
             }
             Update::Skipped(index) => {
                 self.slots.remove(&index);
@@ -143,14 +145,15 @@ impl PdfPanel {
     }
 
     pub fn show(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        *self.visible.lock() = range.clone();
-        for index in range.clone() {
+        let changed = std::mem::replace(&mut *self.visible.lock(), range.clone()) != range;
+        let keep = nearby(&range);
+        let last = self.pages.ready().map_or(range.end, Vec::len);
+        for index in range.clone().chain(keep.start..keep.end.min(last)) {
             if let Entry::Vacant(slot) = self.slots.entry(index) {
                 slot.insert(Slot::Waiting);
                 let _ = self.requests.unbounded_send(index);
             }
         }
-        let keep = nearby(&range);
         let gone: Vec<usize> = self
             .slots
             .keys()
@@ -161,6 +164,9 @@ impl PdfPanel {
             if let Some(Slot::Ready(image)) = self.slots.remove(&index) {
                 cx.drop_image(image, Some(window));
             }
+        }
+        if changed {
+            cx.notify();
         }
     }
 

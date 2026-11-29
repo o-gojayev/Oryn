@@ -1,7 +1,7 @@
 use std::fs::File;
 use std::path::Path;
 
-use super::xml::{decode_entities, read_entry, scan, Node};
+use super::xml::{attr, decode_entities, read_entry, scan, Node};
 use super::{extension_of, slide_heading, slide_number, OfficeDoc, OfficeReader, MAX_PARAGRAPHS};
 use crate::services::ServiceResult;
 
@@ -29,14 +29,7 @@ impl OfficeReader for OoxmlReader {
             }
             Some('p') => {
                 let mut paragraphs = Vec::new();
-                let mut slides: Vec<String> = zip
-                    .file_names()
-                    .filter_map(Result::ok)
-                    .filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))
-                    .map(|n| n.to_string())
-                    .collect();
-                slides.sort_by_key(|n| slide_number(n));
-
+                let slides = slide_names(&mut zip);
                 for (index, name) in slides.iter().enumerate() {
                     if let Some(xml) = read_entry(&mut zip, name) {
                         paragraphs.push(slide_heading(index + 1));
@@ -51,6 +44,55 @@ impl OfficeReader for OoxmlReader {
             _ => anyhow::bail!("no Office reader for .{ext}"),
         }
     }
+}
+
+fn slide_names(zip: &mut zip::ZipArchive<File>) -> Vec<String> {
+    let mut found: Vec<String> = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))
+        .map(|n| n.to_string())
+        .collect();
+    found.sort_by_key(|n| slide_number(n));
+    let listed = deck_order(zip)
+        .into_iter()
+        .filter(|n| found.contains(n))
+        .collect::<Vec<_>>();
+    if listed.is_empty() {
+        found
+    } else {
+        listed
+    }
+}
+
+fn deck_order(zip: &mut zip::ZipArchive<File>) -> Vec<String> {
+    let (Some(deck), Some(rels)) = (
+        read_entry(zip, "ppt/presentation.xml"),
+        read_entry(zip, "ppt/_rels/presentation.xml.rels"),
+    ) else {
+        return Vec::new();
+    };
+    let targets: Vec<(&str, &str)> = scan(&rels)
+        .into_iter()
+        .filter_map(|node| match node {
+            Node::Empty("Relationship", a) | Node::Open("Relationship", a) => {
+                Some((attr(a, "Id")?, attr(a, "Target")?))
+            }
+            _ => None,
+        })
+        .collect();
+    scan(&deck)
+        .into_iter()
+        .filter_map(|node| match node {
+            Node::Empty("p:sldId", a) | Node::Open("p:sldId", a) => attr(a, "r:id"),
+            _ => None,
+        })
+        .filter_map(|id| targets.iter().find(|(rid, _)| *rid == id))
+        .map(|(_, target)| match target.strip_prefix('/') {
+            Some(absolute) => absolute.to_string(),
+            None => format!("ppt/{target}"),
+        })
+        .collect()
 }
 
 pub(super) fn paragraphs_of(xml: &str, para: &str, text_el: &str) -> Vec<String> {
@@ -146,6 +188,56 @@ mod tests {
         assert_eq!(
             doc.paragraphs,
             vec!["--- Slide 1 ---", "Two", "--- Slide 2 ---", "Ten"]
+        );
+    }
+
+    #[test]
+    fn pptx_slides_follow_the_deck_order_when_it_is_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let slide = |t: &str| format!("<a:p><a:r><a:t>{t}</a:t></a:r></a:p>");
+        let (one, two, three) = (slide("One"), slide("Two"), slide("Three"));
+        let deck = "<p:presentation><p:sldIdLst>\
+                    <p:sldId id=\"256\" r:id=\"rId9\"/>\
+                    <p:sldId id=\"257\" r:id=\"rId2\"></p:sldId>\
+                    <p:sldId id=\"258\" r:id=\"rId7\"/>\
+                    <p:sldId id=\"259\" r:id=\"rId404\"/>\
+                    </p:sldIdLst></p:presentation>";
+        let rels = "<Relationships>\
+                    <Relationship Id=\"rId2\" Target=\"slides/slide1.xml\"/>\
+                    <Relationship Id=\"rId7\" Target=\"slides/slide9.xml\"/>\
+                    <Relationship Id=\"rId9\" Target=\"/ppt/slides/slide3.xml\"></Relationship>\
+                    <Relationship Id=\"rId1\" Target=\"theme/theme1.xml\"/>\
+                    </Relationships>";
+        let path = office_file(
+            &dir,
+            "deck.pptx",
+            &[
+                ("ppt/presentation.xml", deck),
+                ("ppt/_rels/presentation.xml.rels", rels),
+                ("ppt/slides/slide1.xml", &one),
+                ("ppt/slides/slide2.xml", &two),
+                ("ppt/slides/slide3.xml", &three),
+            ],
+        );
+        assert_eq!(
+            read_office(&path).unwrap().paragraphs,
+            vec!["--- Slide 1 ---", "Three", "--- Slide 2 ---", "One"]
+        );
+        let path = office_file(
+            &dir,
+            "odd.pptx",
+            &[
+                ("ppt/presentation.xml", "<p:sldId r:id=\"rId5\"/><p:sldId/>"),
+                (
+                    "ppt/_rels/presentation.xml.rels",
+                    "<Relationship Id=\"rId5\"/><x/>",
+                ),
+                ("ppt/slides/slide2.xml", &two),
+            ],
+        );
+        assert_eq!(
+            read_office(&path).unwrap().paragraphs,
+            vec!["--- Slide 1 ---", "Two"]
         );
     }
 

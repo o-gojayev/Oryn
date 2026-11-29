@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use calamine::{open_workbook_auto, Data, Reader};
+use calamine::{open_workbook_auto, Cell, Data, DataRef, Reader, Sheets};
 
 use super::{OfficeDoc, OfficeReader, OfficeSheet};
 use crate::services::ServiceResult;
@@ -24,30 +24,15 @@ impl OfficeReader for SpreadsheetReader {
         let names = book.sheet_names();
         let mut truncated = names.len() > MAX_SHEETS;
         let mut sheets = Vec::new();
-        let ranges: Vec<_> = names
-            .into_iter()
-            .take(MAX_SHEETS)
-            .filter_map(|name| book.worksheet_range(&name).ok().map(|r| (name, r)))
-            .collect();
-        for (name, range) in ranges {
-            let (height, width) = range.get_size();
-            let cut = width > MAX_COLS || height > MAX_ROWS;
-            truncated |= cut;
-            let rows = range
-                .rows()
-                .take(MAX_ROWS)
-                .map(|row| {
-                    let mut cells: Vec<String> = row.iter().take(MAX_COLS).map(cell_text).collect();
-                    while cells.last().is_some_and(|c| c.is_empty()) {
-                        cells.pop();
-                    }
-                    cells
-                })
-                .collect();
+        for name in names.into_iter().take(MAX_SHEETS) {
+            let Some(grid) = sheet_grid(&mut book, &name) else {
+                continue;
+            };
+            truncated |= grid.cut;
             sheets.push(OfficeSheet {
                 name,
-                rows,
-                truncated: cut,
+                rows: grid.rows,
+                truncated: grid.cut,
             });
         }
         Ok(OfficeDoc {
@@ -56,6 +41,82 @@ impl OfficeReader for SpreadsheetReader {
             sheets,
             truncated,
         })
+    }
+}
+
+#[derive(Default)]
+struct Grid {
+    rows: Vec<Vec<String>>,
+    cut: bool,
+}
+
+impl Grid {
+    fn put(&mut self, row: usize, col: usize, cell: &Data) -> bool {
+        if row >= MAX_ROWS {
+            self.cut = true;
+            return false;
+        }
+        if col >= MAX_COLS {
+            self.cut = true;
+            return true;
+        }
+        let text = cell_text(cell);
+        if text.is_empty() {
+            return true;
+        }
+        if self.rows.len() <= row {
+            self.rows.resize_with(row + 1, Vec::new);
+        }
+        let cells = &mut self.rows[row];
+        if cells.len() <= col {
+            cells.resize(col + 1, String::new());
+        }
+        cells[col] = text;
+        true
+    }
+
+    fn drain<'a, E>(
+        mut self,
+        start: (u32, u32),
+        mut next: impl FnMut() -> Result<Option<Cell<DataRef<'a>>>, E>,
+    ) -> Self {
+        while let Ok(Some(cell)) = next() {
+            let (row, col) = cell.get_position();
+            let value = Data::from(cell.get_value().clone());
+            let row = row.saturating_sub(start.0) as usize;
+            let col = col.saturating_sub(start.1) as usize;
+            if !self.put(row, col, &value) {
+                break;
+            }
+        }
+        self
+    }
+}
+
+fn sheet_grid<R: std::io::Read + std::io::Seek>(book: &mut Sheets<R>, name: &str) -> Option<Grid> {
+    match book {
+        Sheets::Xlsx(xlsx) => {
+            let mut cells = xlsx.worksheet_cells_reader(name).ok()?;
+            let start = cells.dimensions().start;
+            Some(Grid::default().drain(start, || cells.next_cell()))
+        }
+        Sheets::Xlsb(xlsb) => {
+            let mut cells = xlsb.worksheet_cells_reader(name).ok()?;
+            let start = cells.dimensions().start;
+            Some(Grid::default().drain(start, || cells.next_cell()))
+        }
+        other => {
+            let range = other.worksheet_range(name).ok()?;
+            let mut grid = Grid::default();
+            'rows: for (r, row) in range.rows().enumerate() {
+                for (c, cell) in row.iter().take(MAX_COLS + 1).enumerate() {
+                    if !grid.put(r, c, cell) {
+                        break 'rows;
+                    }
+                }
+            }
+            Some(grid)
+        }
     }
 }
 
@@ -166,6 +227,86 @@ mod tests {
         assert!(doc.truncated);
         assert!(doc.sheets[0].truncated);
         assert_eq!(doc.sheets[0].rows[0].len(), MAX_COLS);
+    }
+
+    fn xlsx(dir: &tempfile::TempDir, cells: &str) -> std::path::PathBuf {
+        let path = dir.path().join("book.xlsx");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+        let parts = [
+            (
+                "[Content_Types].xml".to_string(),
+                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"/>"
+                    .to_string(),
+            ),
+            (
+                "_rels/.rels".into(),
+                format!(
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+                     <Relationship Id=\"rId1\" Type=\"{rel}/officeDocument\" Target=\"xl/workbook.xml\"/>\
+                     </Relationships>"
+                ),
+            ),
+            (
+                "xl/workbook.xml".into(),
+                format!(
+                    "<workbook xmlns=\"{main}\" xmlns:r=\"{rel}\"><sheets>\
+                     <sheet name=\"Big\" sheetId=\"1\" r:id=\"rId1\"/>\
+                     <sheet name=\"Gone\" sheetId=\"2\" r:id=\"rId2\"/>\
+                     </sheets></workbook>"
+                ),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels".into(),
+                format!(
+                    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
+                     <Relationship Id=\"rId1\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet1.xml\"/>\
+                     <Relationship Id=\"rId2\" Type=\"{rel}/worksheet\" Target=\"worksheets/sheet2.xml\"/>\
+                     </Relationships>"
+                ),
+            ),
+            (
+                "xl/worksheets/sheet1.xml".into(),
+                format!(
+                    "<worksheet xmlns=\"{main}\"><dimension ref=\"A1:XFD1048576\"/>\
+                     <sheetData>{cells}</sheetData></worksheet>"
+                ),
+            ),
+        ];
+        for (name, body) in parts {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(body.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        path
+    }
+
+    fn cell(at: &str, text: &str) -> String {
+        format!("<c r=\"{at}\" t=\"inlineStr\"><is><t>{text}</t></is></c>")
+    }
+
+    #[test]
+    fn huge_xlsx_extents_are_streamed_and_cut_without_filling_the_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let cells = format!(
+            "<row r=\"1\">{}{}{}</row><row r=\"3\">{}</row><row r=\"1048576\">{}</row>",
+            cell("A1", "Name"),
+            cell("C1", "Total"),
+            cell("XFD1", "Far right"),
+            cell("B3", "x"),
+            cell("XFD1048576", "Corner"),
+        );
+        let doc = read_office(xlsx(&dir, &cells)).unwrap();
+        assert!(doc.truncated);
+        assert_eq!(doc.sheets.len(), 1);
+        assert_eq!(doc.sheets[0].name, "Big");
+        assert!(doc.sheets[0].truncated);
+        assert_eq!(
+            doc.sheets[0].rows,
+            vec![vec!["Name", "", "Total"], vec![], vec!["", "x"]]
+        );
     }
 
     #[test]

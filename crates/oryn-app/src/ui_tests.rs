@@ -640,7 +640,28 @@ fn pdf_pages_are_drawn_as_they_come_into_view(cx: &mut TestAppContext) {
         assert!(matches!(p.slot(0), Some(Slot::Failed(e)) if e == "page 1 can't be drawn"));
         assert!(matches!(p.slot(1), Some(Slot::Failed(e)) if e == "this page can't be shown"));
         assert!(matches!(p.slot(2), Some(Slot::Ready(_))));
+        assert!(matches!(p.slot(4), Some(Slot::Ready(_))));
     });
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |p, cx| {
+            p.show(20..21, window, cx);
+            p.show(36..37, window, cx);
+            p.show(20..21, window, cx);
+            p.show(20..21, window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |p, cx| {
+            p.show(38..40, window, cx);
+            assert!(p.slot(37).is_some());
+            assert!(p.slot(39).is_some());
+            assert!(p.slot(40).is_none());
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
     cx.update_window(window, |_, window, cx| {
         panel.update(cx, |p, cx| {
             p.show(10..11, window, cx);

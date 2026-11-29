@@ -53,6 +53,9 @@ pub(super) fn odf_paragraphs(xml: &str) -> Vec<String> {
             Node::Open("draw:page", _) => {
                 slides += 1;
                 out.push(slide_heading(slides));
+                if out.len() >= MAX_PARAGRAPHS {
+                    return out;
+                }
             }
             Node::Open(name, _) if is_paragraph(name) => {
                 depth += 1;
@@ -60,7 +63,12 @@ pub(super) fn odf_paragraphs(xml: &str) -> Vec<String> {
                     current.clear();
                 }
             }
-            Node::Empty(name, _) if is_paragraph(name) && depth == 0 => out.push(String::new()),
+            Node::Empty(name, _) if is_paragraph(name) && depth == 0 => {
+                out.push(String::new());
+                if out.len() >= MAX_PARAGRAPHS {
+                    return out;
+                }
+            }
             Node::Close(name) if is_paragraph(name) => {
                 depth = depth.saturating_sub(1);
                 if depth == 0 {
@@ -144,6 +152,10 @@ mod tests {
     #[test]
     fn paragraphs_stop_at_the_limit() {
         let xml = "<text:p>x</text:p>".repeat(MAX_PARAGRAPHS + 5);
+        assert_eq!(odf_paragraphs(&xml).len(), MAX_PARAGRAPHS);
+        let xml = "<text:p/>".repeat(MAX_PARAGRAPHS + 5);
+        assert_eq!(odf_paragraphs(&xml).len(), MAX_PARAGRAPHS);
+        let xml = "<draw:page>".repeat(MAX_PARAGRAPHS + 5);
         assert_eq!(odf_paragraphs(&xml).len(), MAX_PARAGRAPHS);
     }
 

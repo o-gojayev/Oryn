@@ -5847,6 +5847,7 @@ dependencies = [
  "chrono",
  "diffy",
  "dirs 7.0.0",
+ "encoding_rs",
  "filetime",
  "flate2",
  "globset",

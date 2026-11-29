@@ -113,7 +113,7 @@ fn pieces(clx: &[u8]) -> Option<Vec<Piece>> {
     }
     let count = (plc.len() - 4) / 12;
     let pcd_at = (count + 1) * 4;
-    (0..count)
+    let pieces: Vec<Piece> = (0..count)
         .map(|i| {
             let start = u32_at(plc, i * 4)? as usize;
             let end = u32_at(plc, i * 4 + 4)? as usize;
@@ -127,7 +127,10 @@ fn pieces(clx: &[u8]) -> Option<Vec<Piece>> {
                 compressed,
             })
         })
-        .collect()
+        .collect::<Option<_>>()?;
+    let ordered =
+        pieces.iter().all(|p| p.start < p.end) && pieces.windows(2).all(|w| w[0].end <= w[1].start);
+    ordered.then_some(pieces)
 }
 
 fn paragraphs(text: &str) -> Vec<String> {
@@ -299,6 +302,9 @@ mod tests {
             .to_string();
         assert!(err.contains("damaged"), "got: {err}");
         assert!(pieces(&[0x02, 2, 0, 0, 0, 0, 0]).is_none());
+        assert!(pieces(&clx(&[(0, 3, 0), (3, 8, 0)])).is_some());
+        assert!(pieces(&clx(&[(5, 9, 0), (2, 9, 0)])).is_none());
+        assert!(pieces(&clx(&[(4, 4, 0)])).is_none());
     }
 
     #[test]
