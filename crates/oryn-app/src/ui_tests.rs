@@ -908,3 +908,195 @@ fn settings_fit_a_small_window_and_scroll(cx: &mut TestAppContext) {
     click(cx, window, "btn-settings-done");
     assert!(overlays(cx, &ws).is_empty());
 }
+
+fn click_with(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    sel: &'static str,
+    modifiers: Modifiers,
+) {
+    let at = bounds_of(cx, window, sel).center();
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_click(at, modifiers);
+    v.run_until_parked();
+}
+
+fn toggle_key() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers::command()
+    } else {
+        Modifiers {
+            control: true,
+            ..Default::default()
+        }
+    }
+}
+
+fn shift_key() -> Modifiers {
+    Modifiers {
+        shift: true,
+        ..Default::default()
+    }
+}
+
+fn marked(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(0).read(cx);
+        if !pane.has_marks() {
+            return Vec::new();
+        }
+        pane.targets()
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect()
+    })
+}
+
+fn letters() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let (tmp, a, b) = dirs();
+    for name in ["a1.txt", "b2.txt", "c3.txt", "d4.txt"] {
+        std::fs::write(a.join(name), "x").unwrap();
+    }
+    (tmp, a, b)
+}
+
+#[gpui_kit::test]
+fn shift_arrows_mark_a_range_in_the_list(cx: &mut TestAppContext) {
+    use crate::actions::*;
+    let _serial = serial();
+    let (_tmp, a, b) = letters();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "a1.txt");
+
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("shift-down");
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt"]);
+    send(cx, window, SelectDown);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt", "c3.txt"]);
+    send(cx, window, SelectUp);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt"]);
+    send(cx, window, SelectLeft);
+    send(cx, window, SelectRight);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt"]);
+
+    send(cx, window, MoveDown);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt"]);
+    send(cx, window, SelectDown);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt", "c3.txt", "d4.txt"]);
+    send(cx, window, SelectHome);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt", "c3.txt"]);
+    send(cx, window, SelectEnd);
+    assert_eq!(marked(cx, &ws).len(), 5);
+    send(cx, window, SelectPageUp);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt", "c3.txt"]);
+    send(cx, window, SelectPageDown);
+    assert_eq!(marked(cx, &ws).len(), 5);
+    frame(cx, window);
+
+    send(cx, window, MarkAll);
+    assert!(marked(cx, &ws).is_empty());
+    send(cx, window, MarkAll);
+    assert_eq!(marked(cx, &ws).len(), 5);
+    send(cx, window, ClearSelection);
+    assert!(marked(cx, &ws).is_empty());
+
+    for action in [
+        Box::new(MoveUp) as Box<dyn Action>,
+        Box::new(MoveLeft),
+        Box::new(MoveRight),
+        Box::new(PageUp),
+        Box::new(PageDown),
+        Box::new(MoveHome),
+        Box::new(MoveEnd),
+    ] {
+        cx.update_window(window, |_, window, cx| window.dispatch_action(action, cx))
+            .unwrap();
+    }
+    cx.run_until_parked();
+    assert!(marked(cx, &ws).is_empty());
+}
+
+#[gpui_kit::test]
+fn command_and_shift_clicks_build_a_selection(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = letters();
+    let (window, ws) = open(cx, &a, &b);
+
+    click(cx, window, "row-a1.txt");
+    assert!(marked(cx, &ws).is_empty());
+    click_with(cx, window, "row-c3.txt", toggle_key());
+    assert_eq!(marked(cx, &ws), ["a1.txt", "c3.txt"]);
+    click_with(cx, window, "row-a1.txt", toggle_key());
+    assert_eq!(marked(cx, &ws), ["c3.txt"]);
+    click_with(cx, window, "row-d4.txt", shift_key());
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt", "c3.txt", "d4.txt"]);
+    click(cx, window, "row-b2.txt");
+    assert!(marked(cx, &ws).is_empty());
+
+    send(cx, window, crate::actions::ViewGrid);
+    cursor_to(cx, &ws, "a1.txt");
+    send(cx, window, crate::actions::SelectRight);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt"]);
+    send(cx, window, crate::actions::SelectLeft);
+    assert_eq!(marked(cx, &ws), ["a1.txt"]);
+    click_with(cx, window, "row-c3.txt", shift_key());
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt", "c3.txt"]);
+}
+
+#[gpui_kit::test]
+fn columns_mark_items_in_the_focused_column(cx: &mut TestAppContext) {
+    use crate::actions::*;
+    let _serial = serial();
+    let (_tmp, a, b) = letters();
+    let sub = a.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    for name in ["x.txt", "y.txt", "z.txt"] {
+        std::fs::write(sub.join(name), "abc").unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, ViewColumns);
+
+    click(cx, window, "col-0-a1.txt");
+    send(cx, window, SelectDown);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt"]);
+    frame(cx, window);
+    send(cx, window, ToggleMark);
+    assert_eq!(marked(cx, &ws), ["a1.txt"]);
+    click_with(cx, window, "col-0-d4.txt", toggle_key());
+    assert_eq!(marked(cx, &ws), ["a1.txt", "d4.txt"]);
+    send(cx, window, SelectByExtension);
+    assert_eq!(marked(cx, &ws).len(), 5);
+    send(cx, window, InvertSelection);
+    assert_eq!(marked(cx, &ws), ["sub"]);
+
+    click(cx, window, "col-0-sub");
+    assert!(marked(cx, &ws).is_empty());
+    click(cx, window, "col-1-x.txt");
+    send(cx, window, MarkAll);
+    assert_eq!(marked(cx, &ws), ["x.txt", "y.txt", "z.txt"]);
+    let summary = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).marked_summary());
+    assert_eq!(summary, (3, 9));
+    frame(cx, window);
+
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .update(cx, |p, cx| p.refresh(None, cx))
+    });
+    assert_eq!(marked(cx, &ws), ["x.txt", "y.txt", "z.txt"]);
+
+    click_with(cx, window, "col-1-y.txt", toggle_key());
+    assert_eq!(marked(cx, &ws), ["x.txt", "z.txt"]);
+    send(cx, window, ClearSelection);
+    click(cx, window, "col-1-x.txt");
+    click_with(cx, window, "col-1-z.txt", shift_key());
+    assert_eq!(marked(cx, &ws), ["x.txt", "y.txt", "z.txt"]);
+    let paths = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).targets());
+    assert_eq!(paths[0], sub.join("x.txt"));
+
+    send(cx, window, MoveLeft);
+    send(cx, window, SelectDown);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "sub"]);
+
+    cx.update(|cx| ws.read(cx).pane_at(0).update(cx, |p, _| p.clear_marks()));
+    assert!(marked(cx, &ws).is_empty());
+}

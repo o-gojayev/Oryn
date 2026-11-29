@@ -116,6 +116,28 @@ impl Selection {
         format!("Selected all: {}.", self.bases.len())
     }
 
+    pub fn insert_range<E: Entry>(&mut self, items: &[E], from: usize, to: usize) {
+        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
+        for item in items
+            .iter()
+            .take(hi + 1)
+            .skip(lo)
+            .filter(|e| selectable(*e))
+        {
+            self.bases.insert(item.base().to_string());
+        }
+    }
+
+    pub fn insert_at<E: Entry>(&mut self, items: &[E], ix: usize) {
+        self.insert_range(items, ix, ix);
+    }
+
+    pub fn toggle_at<E: Entry>(&mut self, items: &[E], ix: usize) {
+        if let Some(item) = items.get(ix).filter(|e| selectable(*e)) {
+            self.toggle(item.base());
+        }
+    }
+
     pub fn clear(&mut self) -> String {
         self.bases.clear();
         "Selection cleared.".to_string()

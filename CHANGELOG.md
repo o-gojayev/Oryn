@@ -6,6 +6,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased]
+
+### Added
+- Mark several items from the keyboard: Shift with Up, Down, Page Up, Page Down, Home or End marks a range, and Shift+Left or Shift+Right do the same in grid view.
+- Shift+click marks a range and Cmd+click (Ctrl+click on Windows and Linux) adds or removes a single item, in list, grid and column view. A plain click clears the marks.
+
+### Fixed
+- Column view shows marked items, and Space, Cmd+A, invert, select by mask and select by extension work on the focused column, so copy, move, delete and drag act on everything marked there.
+
 ## [0.0.13] - 2026-11-24
 
 ### Fixed

@@ -120,7 +120,7 @@ impl Workspace {
 
     pub(super) fn click_tag(&mut self, label: &str, w: &mut Window, cx: &mut Context<Self>) {
         let pane = self.active_pane().read(cx);
-        let marked = !pane.selection.is_empty() && !pane.in_archive();
+        let marked = pane.has_marks() && !pane.in_archive();
         if marked {
             let targets = pane.targets();
             let mut tags = oryn_core::tools::tags::Tags::load();
