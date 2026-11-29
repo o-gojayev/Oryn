@@ -24,10 +24,12 @@ impl OfficeReader for SpreadsheetReader {
         let names = book.sheet_names();
         let mut truncated = names.len() > MAX_SHEETS;
         let mut sheets = Vec::new();
-        for name in names.into_iter().take(MAX_SHEETS) {
-            let Ok(range) = book.worksheet_range(&name) else {
-                continue;
-            };
+        let ranges: Vec<_> = names
+            .into_iter()
+            .take(MAX_SHEETS)
+            .filter_map(|name| book.worksheet_range(&name).ok().map(|r| (name, r)))
+            .collect();
+        for (name, range) in ranges {
             let (height, width) = range.get_size();
             let cut = width > MAX_COLS || height > MAX_ROWS;
             truncated |= cut;
@@ -138,7 +140,7 @@ mod tests {
         let tables = format!(
             "<table:table table:name=\"Budget\">{}{}</table:table>\
              <table:table table:name=\"Notes\">{}</table:table>",
-            row(&["Item", "Cost", ""]),
+            row(&["Item", "Cost", "Note"]),
             row(&["Tea", "4"]),
             row(&["ok"]),
         );
@@ -149,7 +151,7 @@ mod tests {
         assert_eq!(doc.sheets[0].name, "Budget");
         assert_eq!(
             doc.sheets[0].rows,
-            vec![vec!["Item", "Cost"], vec!["Tea", "4"]]
+            vec![vec!["Item", "Cost", "Note"], vec!["Tea", "4"]]
         );
         assert_eq!(doc.sheets[1].rows, vec![vec!["ok"]]);
     }

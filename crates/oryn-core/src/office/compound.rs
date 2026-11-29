@@ -15,22 +15,26 @@ const CP1252_HIGH: [char; 32] = [
 
 pub struct Compound {
     file: cfb::CompoundFile<File>,
+    limit: u64,
 }
 
 impl Compound {
     pub fn open(path: &Path) -> ServiceResult<Self> {
         let file = cfb::open(path)
             .map_err(|e| anyhow::anyhow!("not a readable Office 97-2003 file: {e}"))?;
-        Ok(Self { file })
+        Ok(Self {
+            file,
+            limit: MAX_STREAM_BYTES,
+        })
     }
 
     pub fn stream(&mut self, name: &str) -> Option<Vec<u8>> {
         let stream = self.file.open_stream(name).ok()?;
-        if stream.len() > MAX_STREAM_BYTES {
+        if stream.len() > self.limit {
             return None;
         }
         let mut buf = Vec::new();
-        stream.take(MAX_STREAM_BYTES).read_to_end(&mut buf).ok()?;
+        stream.take(self.limit).read_to_end(&mut buf).ok()?;
         Some(buf)
     }
 }
@@ -113,5 +117,15 @@ pub mod tests {
         assert_eq!(cp1252(0x93), '\u{201c}');
         assert_eq!(cp1252(0xe9), '\u{e9}');
         assert_eq!(utf16(&[0x48, 0, 0x69, 0]), "Hi");
+    }
+
+    #[test]
+    fn streams_over_the_limit_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.doc");
+        compound_file(&path, &[("Data", b"hello")]);
+        let mut c = Compound::open(&path).unwrap();
+        c.limit = 4;
+        assert!(c.stream("Data").is_none());
     }
 }

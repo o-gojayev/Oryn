@@ -31,8 +31,8 @@ impl PdfDocument for FakeDoc {
 
     fn render(&self, index: usize, width: u32) -> Result<PageImage> {
         match index {
-            1 => bail!("page 2 can't be drawn"),
-            2 => Ok(PageImage {
+            0 => bail!("page 1 can't be drawn"),
+            1 => Ok(PageImage {
                 width: 2,
                 height: 2,
                 rgba: vec![0; 3],

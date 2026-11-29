@@ -636,9 +636,10 @@ fn pdf_pages_are_drawn_as_they_come_into_view(cx: &mut TestAppContext) {
     show_pages(cx, window, &panel, 0..3);
     cx.update(|cx| {
         let p = panel.read(cx);
-        assert!(matches!(p.slot(0), Some(Slot::Ready(_))));
-        assert!(matches!(p.slot(1), Some(Slot::Failed(e)) if e == "page 2 can't be drawn"));
-        assert!(matches!(p.slot(2), Some(Slot::Failed(e)) if e == "this page can't be shown"));
+        assert!(p.error().is_none());
+        assert!(matches!(p.slot(0), Some(Slot::Failed(e)) if e == "page 1 can't be drawn"));
+        assert!(matches!(p.slot(1), Some(Slot::Failed(e)) if e == "this page can't be shown"));
+        assert!(matches!(p.slot(2), Some(Slot::Ready(_))));
     });
     cx.update_window(window, |_, window, cx| {
         panel.update(cx, |p, cx| {
@@ -651,7 +652,7 @@ fn pdf_pages_are_drawn_as_they_come_into_view(cx: &mut TestAppContext) {
     })
     .unwrap();
     cx.run_until_parked();
-    assert!(cx.update(|cx| matches!(panel.read(cx).slot(0), Some(Slot::Ready(_)))));
+    assert!(cx.update(|cx| matches!(panel.read(cx).slot(0), Some(Slot::Failed(_)))));
     cx.update(|cx| {
         cx.update_window(window, |_, _, cx| {
             view.update(cx, |v, cx| {
@@ -686,6 +687,11 @@ fn office_files_preview_their_text_or_explain_why_not(cx: &mut TestAppContext) {
     let (_tmp, _window, view) = quick_doc(cx, "old.doc", b"junk");
     let error = cx.update(|cx| view.read(cx).error().map(str::to_string));
     assert!(error.unwrap().contains("Office 97-2003"));
+    let (_tmp, _window, view) = quick_doc(cx, "blob.bin", &[0, 1, 2, 255, 0, 7]);
+    cx.update(|cx| {
+        let v = view.read(cx);
+        assert!(v.office().is_none() && v.error().is_none() && v.pdf().is_none());
+    });
 }
 
 fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {

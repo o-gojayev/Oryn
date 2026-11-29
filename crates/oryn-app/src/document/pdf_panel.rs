@@ -7,7 +7,7 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::*;
-use oryn_core::pdf::{PageImage, PageSize};
+use oryn_core::pdf::{PageImage, PageSize, PdfDocument};
 use parking_lot::Mutex;
 
 use super::DocumentServices;
@@ -55,6 +55,17 @@ pub fn render_image(page: PageImage) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
 }
 
+fn page_update(doc: &dyn PdfDocument, window: &Mutex<Range<usize>>, index: usize) -> Update {
+    if nearby(&window.lock()).contains(&index) {
+        Update::Page(
+            index,
+            doc.render(index, PAGE_WIDTH).map_err(|e| e.to_string()),
+        )
+    } else {
+        Update::Skipped(index)
+    }
+}
+
 impl PdfPanel {
     pub fn new(path: PathBuf, services: DocumentServices, cx: &mut Context<Self>) -> Self {
         let (requests, mut wanted) = unbounded::<usize>();
@@ -71,29 +82,16 @@ impl PdfPanel {
                 }
             };
             let _ = results.unbounded_send(Update::Opened(doc.pages().to_vec()));
-            while let Some(index) = wanted.next().await {
-                let update = if nearby(&window.lock()).contains(&index) {
-                    Update::Page(
-                        index,
-                        doc.render(index, PAGE_WIDTH).map_err(|e| e.to_string()),
-                    )
-                } else {
-                    Update::Skipped(index)
-                };
-                if results.unbounded_send(update).is_err() {
-                    break;
-                }
-            }
+            while let Some(index) = wanted.next().await
+                && results
+                    .unbounded_send(page_update(doc.as_ref(), &window, index))
+                    .is_ok()
+            {}
         });
         let listen = cx.spawn(async move |this, cx| {
-            while let Some(update) = updates.next().await {
-                if this
-                    .update(cx, |panel, cx| panel.apply(update, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
+            while let Some(update) = updates.next().await
+                && this.update(cx, |panel, cx| panel.apply(update, cx)).is_ok()
+            {}
         });
         cx.on_release(|this: &mut Self, cx| {
             for slot in std::mem::take(&mut this.slots).into_values() {

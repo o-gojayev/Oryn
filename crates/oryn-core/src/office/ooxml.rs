@@ -188,4 +188,28 @@ mod tests {
         let err = OoxmlReader.read(Path::new(&path)).unwrap_err().to_string();
         assert!(err.contains("no Office reader for .zip"), "got: {err}");
     }
+
+    #[test]
+    fn long_documents_and_decks_stop_at_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let para = "<w:p><w:r><w:t>x</w:t><w:br/><w:tab/></w:r></w:p>";
+        let body = para.repeat(MAX_PARAGRAPHS + 2);
+        let path = office_file(&dir, "a.docx", &[("word/document.xml", &body)]);
+        let doc = read_office(&path).unwrap();
+        assert_eq!(doc.paragraphs.len(), MAX_PARAGRAPHS);
+        assert_eq!(doc.paragraphs[0], "x");
+        assert!(doc.truncated);
+        let slide = "<a:p><a:r><a:t>y</a:t></a:r></a:p>".repeat(MAX_PARAGRAPHS);
+        let path = office_file(
+            &dir,
+            "a.pptx",
+            &[
+                ("ppt/slides/slide1.xml", &slide),
+                ("ppt/slides/slide2.xml", &slide),
+            ],
+        );
+        let doc = read_office(&path).unwrap();
+        assert!(doc.truncated);
+        assert!(!doc.paragraphs.contains(&"--- Slide 2 ---".to_string()));
+    }
 }

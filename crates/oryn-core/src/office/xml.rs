@@ -207,4 +207,29 @@ mod tests {
         assert_eq!(decode_entities("Tom & Jerry"), "Tom & Jerry");
         assert_eq!(decode_entities("&unknown;"), "&unknown;");
     }
+
+    #[test]
+    fn unfinished_tags_and_unquoted_values_are_ignored() {
+        assert_eq!(
+            scan("<a>x</a><b"),
+            vec![Node::Open("a", ""), Node::Text("x"), Node::Close("a")]
+        );
+        assert_eq!(attr("a=b", "a"), None);
+    }
+
+    #[test]
+    fn oversized_parts_are_not_read() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+        zip.start_file("big.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&vec![b' '; MAX_ENTRY_BYTES as usize + 1])
+            .unwrap();
+        zip.finish().unwrap();
+        let mut zip = zip::ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        assert!(read_entry(&mut zip, "big.xml").is_none());
+        assert!(read_entry(&mut zip, "gone.xml").is_none());
+    }
 }

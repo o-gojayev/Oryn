@@ -107,9 +107,6 @@ impl PdfDocument for HayroDocument {
         }))
         .map_err(|_| anyhow::anyhow!("page {} can't be drawn", index + 1))?;
         let (w, h) = (pixmap.width() as u32, pixmap.height() as u32);
-        if w == 0 || h == 0 {
-            bail!("page {} is empty", index + 1);
-        }
         let rgba = pixmap
             .data()
             .iter()
@@ -244,5 +241,17 @@ pub mod tests {
             height: 10.0,
         };
         assert_eq!(empty.scale_for(100), 1.0);
+    }
+
+    #[test]
+    fn oversized_files_are_refused_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.pdf");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_FILE_BYTES + 1)
+            .unwrap();
+        let err = HayroEngine.open(&path).err().unwrap().to_string();
+        assert_eq!(err, "this PDF is too large to preview");
     }
 }

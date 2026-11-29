@@ -331,4 +331,13 @@ mod tests {
         let many = "x\r".repeat(MAX_PARAGRAPHS + 3);
         assert_eq!(paragraphs(&many).len(), MAX_PARAGRAPHS);
     }
+
+    #[test]
+    fn pieces_pointing_past_the_stream_are_skipped() {
+        let table = clx(&[(0, 4, PIECE_COMPRESSED | 0x00ff_0000), (4, 6, 0x00ff_0000)]);
+        let mut word = fib(0, 0, 0, table.len() as u32);
+        word.extend_from_slice(b"pad");
+        let text = document_text(&word, |_| Some(table.clone())).unwrap();
+        assert_eq!(text, "");
+    }
 }

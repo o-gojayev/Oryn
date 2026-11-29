@@ -233,6 +233,8 @@ pub(super) fn rtf_paragraphs(data: &[u8]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
+
     use super::*;
     use crate::office::read_office;
 
@@ -292,5 +294,14 @@ mod tests {
         std::fs::write(&path, b"plain").unwrap();
         let err = read_office(&path).unwrap_err().to_string();
         assert!(err.contains("not an RTF document"), "got: {err}");
+    }
+
+    #[test]
+    fn huge_files_are_refused_before_reading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.rtf");
+        File::create(&path).unwrap().set_len(MAX_BYTES + 1).unwrap();
+        let err = read_office(&path).unwrap_err().to_string();
+        assert!(err.contains("too large"), "got: {err}");
     }
 }
