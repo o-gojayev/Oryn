@@ -240,4 +240,10 @@ mod tests {
         std::fs::write(&zip, b"PK\x03\x04").unwrap();
         assert!(read_office(&zip).is_err());
     }
+
+    #[test]
+    fn listed_text_before_any_slide_marker_starts_the_first_slide() {
+        let list = record(SLIDE_LIST, 0, true, &chars("Early"));
+        assert_eq!(slide_text(&list), vec!["--- Slide 1 ---", "Early"]);
+    }
 }

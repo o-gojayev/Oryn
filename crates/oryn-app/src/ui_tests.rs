@@ -687,11 +687,12 @@ fn office_files_preview_their_text_or_explain_why_not(cx: &mut TestAppContext) {
     let (_tmp, _window, view) = quick_doc(cx, "old.doc", b"junk");
     let error = cx.update(|cx| view.read(cx).error().map(str::to_string));
     assert!(error.unwrap().contains("Office 97-2003"));
-    let (_tmp, _window, view) = quick_doc(cx, "blob.bin", &[0, 1, 2, 255, 0, 7]);
+    let (_tmp, window, view) = quick_doc(cx, "blob.bin", &[0, 1, 2, 255, 0, 7]);
     cx.update(|cx| {
         let v = view.read(cx);
         assert!(v.office().is_none() && v.error().is_none() && v.pdf().is_none());
     });
+    send(cx, window, crate::actions::ToggleHex);
 }
 
 fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {

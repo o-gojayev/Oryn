@@ -196,4 +196,10 @@ mod tests {
         assert_eq!(cell_text(&Data::Float(2.5)), "2.5");
         assert_eq!(cell_text(&Data::Empty), "");
     }
+
+    #[test]
+    fn dates_outside_the_calendar_fall_back_to_the_raw_number() {
+        let odd = Data::DateTime(ExcelDateTime::new(1e12, ExcelDateTimeType::DateTime, false));
+        assert_eq!(cell_text(&odd), "1000000000000");
+    }
 }

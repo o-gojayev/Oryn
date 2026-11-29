@@ -212,4 +212,10 @@ mod tests {
         assert!(doc.truncated);
         assert!(!doc.paragraphs.contains(&"--- Slide 2 ---".to_string()));
     }
+
+    #[test]
+    fn nested_paragraphs_stay_in_their_outer_paragraph() {
+        let xml = "<w:p><w:r><w:t>outer </w:t></w:r><w:txbx><w:p><w:r><w:t>inner</w:t></w:r></w:p></w:txbx></w:p>";
+        assert_eq!(paragraphs_of(xml, "w:p", "w:t"), vec!["outer inner"]);
+    }
 }

@@ -17,8 +17,8 @@ impl PdfEngine for FakePdf {
             bail!("this PDF is damaged or not a PDF");
         }
         let size = PageSize {
-            width: 100.0,
-            height: 150.0,
+            width: 300.0,
+            height: 60.0,
         };
         Ok(Box::new(FakeDoc(vec![size; 40])))
     }

@@ -125,6 +125,10 @@ pub mod tests {
     use super::*;
 
     pub fn sample_pdf(pages: &[(u32, u32)]) -> Vec<u8> {
+        sample_pdf_with(pages, "")
+    }
+
+    pub fn sample_pdf_with(pages: &[(u32, u32)], trailer: &str) -> Vec<u8> {
         let mut objects: Vec<String> = Vec::new();
         let kids: Vec<String> = (0..pages.len())
             .map(|i| format!("{} 0 R", 3 + i * 2))
@@ -161,7 +165,7 @@ pub mod tests {
         }
         out.extend_from_slice(
             format!(
-                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+                "trailer\n<< /Size {} /Root 1 0 R {trailer}>>\nstartxref\n{xref}\n%%EOF\n",
                 objects.len() + 1
             )
             .as_bytes(),
@@ -253,5 +257,21 @@ pub mod tests {
             .unwrap();
         let err = HayroEngine.open(&path).err().unwrap().to_string();
         assert_eq!(err, "this PDF is too large to preview");
+    }
+
+    #[test]
+    fn password_protected_files_say_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = format!("<{}>", "ab".repeat(32));
+        let encrypt = format!(
+            "/Encrypt << /Filter /Standard /V 2 /R 3 /Length 128 /O {key} /U {key} /P -4 >> /ID [<00> <00>] "
+        );
+        let path = write(
+            &dir,
+            "locked.pdf",
+            &sample_pdf_with(&[(100, 100)], &encrypt),
+        );
+        let err = HayroEngine.open(&path).err().unwrap().to_string();
+        assert_eq!(err, "this PDF is password-protected");
     }
 }

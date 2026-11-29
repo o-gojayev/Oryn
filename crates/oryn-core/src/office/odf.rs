@@ -182,4 +182,10 @@ mod tests {
             "got: {err}"
         );
     }
+
+    #[test]
+    fn nested_paragraphs_stay_in_their_outer_paragraph() {
+        let xml = "<text:p>outer <draw:frame><text:p>inner</text:p></draw:frame> end</text:p>";
+        assert_eq!(odf_paragraphs(xml), vec!["outer inner end"]);
+    }
 }
