@@ -120,6 +120,8 @@ impl<'a> Parser<'a> {
         if self.pending_skip > 0 {
             self.pending_skip -= 1;
         } else if !self.group.hidden {
+            let high = self.high.take();
+            self.orphan(high);
             self.raw.push(b);
         }
     }
@@ -137,6 +139,8 @@ impl<'a> Parser<'a> {
         if self.pending_skip > 0 {
             self.pending_skip -= 1;
         } else if !self.group.hidden {
+            let high = self.high.take();
+            self.orphan(high);
             self.text.push(c);
         }
     }
@@ -172,15 +176,29 @@ impl<'a> Parser<'a> {
     }
 
     fn unicode(&mut self, code: u32) {
-        match (self.high.take(), code) {
-            (_, 0xd800..=0xdbff) => self.high = Some(code),
+        let pending = self.high.take();
+        match (pending, code) {
             (Some(high), 0xdc00..=0xdfff) => {
                 let joined = 0x10000 + ((high - 0xd800) << 10) + (code - 0xdc00);
                 self.emit(char::from_u32(joined).unwrap_or('\u{fffd}'));
             }
-            _ => self.emit(char::from_u32(code).unwrap_or('\u{fffd}')),
+            (_, 0xd800..=0xdbff) => {
+                self.orphan(pending);
+                self.high = Some(code);
+            }
+            _ => {
+                self.orphan(pending);
+                self.emit(char::from_u32(code).unwrap_or('\u{fffd}'));
+            }
         }
         self.pending_skip = self.group.skip_after_unicode;
+    }
+
+    fn orphan(&mut self, high: Option<u32>) {
+        if high.is_some() && !self.group.hidden {
+            self.flush();
+            self.text.push('\u{fffd}');
+        }
     }
 
     fn control(&mut self, name: &str, param: Option<i32>) {
@@ -333,7 +351,12 @@ mod tests {
         let rtf = "{\\rtf1\\ansicpg932 \\'93\\'fa\\'96\\'7b}";
         assert_eq!(text(rtf), vec!["\u{65e5}\u{672c}"]);
         let rtf = "{\\rtf1\\ansicpg950 \\'a4\\'a4 \\u-10179?x}";
-        assert_eq!(text(rtf), vec!["\u{4e2d} x"]);
+        assert_eq!(text(rtf), vec!["\u{4e2d} \u{fffd}x"]);
+        let rtf = "{\\rtf1\\uc0\\u-10179x\\u-8704 \\u-10179\\u-10179\\u-8704 \\u-10179\\u65 end}";
+        assert_eq!(
+            text(rtf),
+            vec!["\u{fffd}x\u{fffd}\u{fffd}\u{1f600}\u{fffd}Aend"]
+        );
         for page in [874, 936, 949, 10000, 20866, 65001, 1] {
             assert!(!code_page(Some(page)).name().is_empty());
         }

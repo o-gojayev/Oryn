@@ -2,23 +2,34 @@ use std::path::Path;
 
 use calamine::{open_workbook_auto, Cell, Data, DataRef, Reader, Sheets};
 
+use super::compound::{sniff, u16_at, Compound};
 use super::{OfficeDoc, OfficeReader, OfficeSheet};
 use crate::services::ServiceResult;
 
-const MAX_ROWS: usize = 2000;
-const MAX_COLS: usize = 64;
-const MAX_SHEETS: usize = 24;
+pub(super) const MAX_ROWS: usize = 2000;
+pub(super) const MAX_COLS: usize = 64;
+pub(super) const MAX_SHEETS: usize = 24;
+const MAX_CELLS: usize = 4_000_000;
+const COMPOUND: [u8; 4] = [0xd0, 0xcf, 0x11, 0xe0];
+const BOF: u16 = 0x0809;
+const EOF: u16 = 0x000a;
+const MULRK: u16 = 0x00bd;
+const MULBLANK: u16 = 0x00be;
+const CELLS: &[u16] = &[
+    0x0006, MULRK, MULBLANK, 0x00d6, 0x00fd, 0x0201, 0x0203, 0x0204, 0x0205, 0x027e,
+];
 
 pub struct SpreadsheetReader;
 
 impl OfficeReader for SpreadsheetReader {
     fn extensions(&self) -> &'static [&'static str] {
-        &[
-            "xlsx", "xlsm", "xltx", "xltm", "xls", "xlt", "xla", "xlsb", "ods", "ots",
-        ]
+        &["xlsx", "xlsm", "xltx", "xltm", "xls", "xlt", "xla", "xlsb"]
     }
 
     fn read(&self, path: &Path) -> ServiceResult<OfficeDoc> {
+        if sniff(path).starts_with(&COMPOUND) && xls_cells(path).is_some_and(|n| n > MAX_CELLS) {
+            anyhow::bail!("this spreadsheet is too large to preview");
+        }
         let mut book = open_workbook_auto(path)
             .map_err(|e| anyhow::anyhow!("this spreadsheet can't be read: {e}"))?;
         let names = book.sheet_names();
@@ -45,13 +56,17 @@ impl OfficeReader for SpreadsheetReader {
 }
 
 #[derive(Default)]
-struct Grid {
-    rows: Vec<Vec<String>>,
-    cut: bool,
+pub(super) struct Grid {
+    pub(super) rows: Vec<Vec<String>>,
+    pub(super) cut: bool,
 }
 
 impl Grid {
     fn put(&mut self, row: usize, col: usize, cell: &Data) -> bool {
+        self.put_text(row, col, cell_text(cell))
+    }
+
+    pub(super) fn put_text(&mut self, row: usize, col: usize, text: String) -> bool {
         if row >= MAX_ROWS {
             self.cut = true;
             return false;
@@ -60,7 +75,6 @@ impl Grid {
             self.cut = true;
             return true;
         }
-        let text = cell_text(cell);
         if text.is_empty() {
             return true;
         }
@@ -118,6 +132,64 @@ fn sheet_grid<R: std::io::Read + std::io::Seek>(book: &mut Sheets<R>, name: &str
             Some(grid)
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Extent {
+    rows: (u16, u16),
+    cols: (u16, u16),
+}
+
+impl Extent {
+    fn grow(this: Option<Self>, row: u16, first: u16, last: u16) -> Self {
+        let (first, last) = (first.min(last), first.max(last));
+        match this {
+            None => Self {
+                rows: (row, row),
+                cols: (first, last),
+            },
+            Some(e) => Self {
+                rows: (e.rows.0.min(row), e.rows.1.max(row)),
+                cols: (e.cols.0.min(first), e.cols.1.max(last)),
+            },
+        }
+    }
+
+    fn area(this: Option<Self>) -> usize {
+        this.map_or(0, |e| {
+            ((e.rows.1 - e.rows.0) as usize + 1).saturating_mul((e.cols.1 - e.cols.0) as usize + 1)
+        })
+    }
+}
+
+fn xls_cells(path: &Path) -> Option<usize> {
+    let mut file = Compound::open(path).ok()?;
+    let stream = file.stream("Workbook").or_else(|| file.stream("Book"))?;
+    Some(biff_cells(&stream))
+}
+
+fn biff_cells(stream: &[u8]) -> usize {
+    let mut total = 0usize;
+    let mut extent = None;
+    let mut at = 0usize;
+    while let (Some(kind), Some(len)) = (u16_at(stream, at), u16_at(stream, at + 2)) {
+        let body = stream.get(at + 4..at + 4 + len as usize).unwrap_or(&[]);
+        match kind {
+            BOF | EOF => total = total.saturating_add(Extent::area(extent.take())),
+            k if CELLS.contains(&k) => {
+                if let (Some(row), Some(first)) = (u16_at(body, 0), u16_at(body, 2)) {
+                    let last = match k {
+                        MULRK | MULBLANK => u16_at(body, body.len() - 2).unwrap_or(first),
+                        _ => first,
+                    };
+                    extent = Some(Extent::grow(extent, row, first, last));
+                }
+            }
+            _ => {}
+        }
+        at += 4 + len as usize;
+    }
+    total.saturating_add(Extent::area(extent))
 }
 
 pub(super) fn cell_text(cell: &Data) -> String {
@@ -307,6 +379,75 @@ mod tests {
             doc.sheets[0].rows,
             vec![vec!["Name", "", "Total"], vec![], vec!["", "x"]]
         );
+    }
+
+    fn biff(kind: u16, body: &[u8]) -> Vec<u8> {
+        let mut out = kind.to_le_bytes().to_vec();
+        out.extend_from_slice(&(body.len() as u16).to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn number(row: u16, col: u16) -> Vec<u8> {
+        let body = [row.to_le_bytes(), col.to_le_bytes(), [0, 0]].concat();
+        biff(0x0203, &[body, vec![0; 8]].concat())
+    }
+
+    #[test]
+    fn xls_cell_extents_are_measured_per_sheet() {
+        let mulrk = biff(
+            MULRK,
+            &[
+                3u16.to_le_bytes(),
+                2u16.to_le_bytes(),
+                [0; 2],
+                [0; 2],
+                [0; 2],
+                9u16.to_le_bytes(),
+            ]
+            .concat(),
+        );
+        let stream = [
+            biff(BOF, &[0; 4]),
+            number(0, 0),
+            mulrk,
+            biff(EOF, &[]),
+            biff(BOF, &[0; 4]),
+            number(10, 1),
+            number(11, 1),
+            biff(0x0203, &[1]),
+            biff(0x0042, &[0; 2]),
+            biff(EOF, &[]),
+            number(0, 0),
+            vec![0x03, 0x02, 0xff],
+        ]
+        .concat();
+        assert_eq!(biff_cells(&stream), 4 * 10 + 2 + 1);
+        assert_eq!(Extent::area(Some(Extent::grow(None, 0, 7, 3))), 5);
+    }
+
+    #[test]
+    fn xls_files_with_huge_extents_are_refused_before_loading() {
+        use crate::office::compound::tests::compound_file;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.xls");
+        let stream = [
+            biff(BOF, &[0; 4]),
+            number(0, 0),
+            number(65535, 255),
+            biff(EOF, &[]),
+        ]
+        .concat();
+        compound_file(&path, &[("Workbook", &stream)]);
+        let err = read_office(&path).unwrap_err().to_string();
+        assert_eq!(err, "this spreadsheet is too large to preview");
+        compound_file(
+            &path,
+            &[("Book", &[biff(BOF, &[0; 4]), number(0, 0)].concat())],
+        );
+        assert!(read_office(&path).unwrap().sheets.is_empty());
+        compound_file(&path, &[("Other", b"x")]);
+        assert!(read_office(&path).is_err());
     }
 
     #[test]

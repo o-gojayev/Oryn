@@ -47,22 +47,24 @@ impl OfficeReader for OoxmlReader {
 }
 
 fn slide_names(zip: &mut zip::ZipArchive<File>) -> Vec<String> {
-    let mut found: Vec<String> = zip
+    let names: Vec<String> = zip
         .file_names()
         .filter_map(Result::ok)
-        .filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))
         .map(|n| n.to_string())
         .collect();
-    found.sort_by_key(|n| slide_number(n));
-    let listed = deck_order(zip)
+    let listed: Vec<String> = deck_order(zip)
         .into_iter()
-        .filter(|n| found.contains(n))
-        .collect::<Vec<_>>();
-    if listed.is_empty() {
-        found
-    } else {
-        listed
+        .filter(|n| names.contains(n))
+        .collect();
+    if !listed.is_empty() {
+        return listed;
     }
+    let mut found: Vec<String> = names
+        .into_iter()
+        .filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))
+        .collect();
+    found.sort_by_key(|n| slide_number(n));
+    found
 }
 
 fn deck_order(zip: &mut zip::ZipArchive<File>) -> Vec<String> {
@@ -204,7 +206,7 @@ mod tests {
                     </p:sldIdLst></p:presentation>";
         let rels = "<Relationships>\
                     <Relationship Id=\"rId2\" Target=\"slides/slide1.xml\"/>\
-                    <Relationship Id=\"rId7\" Target=\"slides/slide9.xml\"/>\
+                    <Relationship Id=\"rId7\" Target=\"slides/intro.xml\"/>\
                     <Relationship Id=\"rId9\" Target=\"/ppt/slides/slide3.xml\"></Relationship>\
                     <Relationship Id=\"rId1\" Target=\"theme/theme1.xml\"/>\
                     </Relationships>";
@@ -217,11 +219,19 @@ mod tests {
                 ("ppt/slides/slide1.xml", &one),
                 ("ppt/slides/slide2.xml", &two),
                 ("ppt/slides/slide3.xml", &three),
+                ("ppt/slides/intro.xml", &slide("Intro")),
             ],
         );
         assert_eq!(
             read_office(&path).unwrap().paragraphs,
-            vec!["--- Slide 1 ---", "Three", "--- Slide 2 ---", "One"]
+            vec![
+                "--- Slide 1 ---",
+                "Three",
+                "--- Slide 2 ---",
+                "One",
+                "--- Slide 3 ---",
+                "Intro"
+            ]
         );
         let path = office_file(
             &dir,

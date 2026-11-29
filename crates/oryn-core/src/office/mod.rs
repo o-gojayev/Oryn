@@ -1,5 +1,6 @@
 mod compound;
 mod odf;
+mod ods;
 mod ooxml;
 mod ppt;
 mod rtf;
@@ -13,6 +14,7 @@ use std::sync::LazyLock;
 use crate::services::ServiceResult;
 
 pub use odf::OdfReader;
+pub use ods::OdsReader;
 pub use ooxml::OoxmlReader;
 pub use ppt::PowerPointReader;
 pub use rtf::RtfReader;
@@ -87,6 +89,7 @@ impl Default for OfficeReaders {
         Self::new(vec![
             Box::new(OoxmlReader),
             Box::new(OdfReader),
+            Box::new(OdsReader),
             Box::new(SpreadsheetReader),
             Box::new(WordReader),
             Box::new(PowerPointReader),

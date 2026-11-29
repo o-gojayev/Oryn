@@ -16,7 +16,6 @@ const SLIDE_LIST: u16 = 0x0ff0;
 const USER_EDIT: u16 = 0x0ff5;
 const PERSIST_DIRECTORY: u16 = 0x1772;
 const MAX_DEPTH: usize = 32;
-const MAX_EDITS: usize = 64;
 
 pub struct PowerPointReader;
 
@@ -36,7 +35,7 @@ impl OfficeReader for PowerPointReader {
         let current = file.stream("Current User");
         Ok(OfficeDoc::text(
             "ppt",
-            slide_text(&stream, current.as_deref()),
+            slide_text(&stream, current.as_deref())?,
         ))
     }
 }
@@ -159,7 +158,7 @@ fn persist_offsets(stream: &[u8], current_user: &[u8]) -> Option<(HashMap<u32, u
     let mut edit = u32_at(current_user, 16)? as usize;
     let mut offsets = HashMap::new();
     let mut document = None;
-    for _ in 0..MAX_EDITS {
+    loop {
         let record = record_at(stream, edit)?;
         if u16_at(record, 2)? != USER_EDIT {
             return None;
@@ -169,6 +168,9 @@ fn persist_offsets(stream: &[u8], current_user: &[u8]) -> Option<(HashMap<u32, u
         document.get_or_insert(u32_at(record, 24)?);
         if last == 0 {
             break;
+        }
+        if last >= edit {
+            return None;
         }
         edit = last;
     }
@@ -200,15 +202,17 @@ fn live_slides(stream: &[u8], current_user: &[u8]) -> Option<Slides> {
     Some(slides)
 }
 
-fn slide_text(stream: &[u8], current_user: Option<&[u8]>) -> Vec<String> {
-    current_user
-        .and_then(|current| live_slides(stream, current))
-        .unwrap_or_else(|| {
+fn slide_text(stream: &[u8], current_user: Option<&[u8]>) -> ServiceResult<Vec<String>> {
+    let slides = match current_user {
+        Some(current) => live_slides(stream, current)
+            .ok_or_else(|| anyhow::anyhow!("this presentation's slide index is damaged"))?,
+        None => {
             let mut slides = Slides::default();
             slides.walk(stream, Target::Nowhere, 0);
             slides
-        })
-        .paragraphs()
+        }
+    };
+    Ok(slides.paragraphs())
 }
 
 #[cfg(test)]
@@ -277,7 +281,7 @@ mod tests {
     #[test]
     fn slides_merge_listed_and_drawn_text_without_repeats() {
         assert_eq!(
-            slide_text(&deck(), None),
+            slide_text(&deck(), None).unwrap(),
             vec![
                 "--- Slide 1 ---",
                 "Title",
@@ -296,19 +300,26 @@ mod tests {
         let mut cut = chars("Whole");
         cut.extend_from_slice(&record(TEXT_CHARS, 0, false, b"ab")[..9]);
         assert_eq!(
-            slide_text(&record(SLIDE, 0, true, &cut), None),
+            slide_text(&record(SLIDE, 0, true, &cut), None).unwrap(),
             vec!["--- Slide 1 ---", "Whole"]
         );
         let mut deep = chars("Deep");
         for _ in 0..MAX_DEPTH + 4 {
             deep = record(0x1000, 0, true, &deep);
         }
-        assert!(slide_text(&record(SLIDE, 0, true, &deep), None).len() == 1);
+        assert!(
+            slide_text(&record(SLIDE, 0, true, &deep), None)
+                .unwrap()
+                .len()
+                == 1
+        );
         let mut slides = record(SLIDE, 0, true, &bytes("Deep slide"));
         for _ in 0..MAX_DEPTH + 4 {
             slides = record(SLIDE, 0, true, &slides);
         }
-        assert!(!slide_text(&slides, None).contains(&"Deep slide".to_string()));
+        assert!(!slide_text(&slides, None)
+            .unwrap()
+            .contains(&"Deep slide".to_string()));
     }
 
     #[test]
@@ -316,7 +327,7 @@ mod tests {
         let slides: Vec<u8> = (0..MAX_PARAGRAPHS)
             .flat_map(|_| record(SLIDE, 0, true, &bytes("x")))
             .collect();
-        assert_eq!(slide_text(&slides, None).len(), MAX_PARAGRAPHS);
+        assert_eq!(slide_text(&slides, None).unwrap().len(), MAX_PARAGRAPHS);
     }
 
     #[test]
@@ -409,7 +420,7 @@ mod tests {
     fn saved_edits_show_only_the_live_slides_in_their_listed_order() {
         let (stream, current) = saved_twice();
         assert_eq!(
-            slide_text(&stream, Some(&current)),
+            slide_text(&stream, Some(&current)).unwrap(),
             vec![
                 "--- Slide 1 ---",
                 "Beta",
@@ -422,45 +433,73 @@ mod tests {
         );
     }
 
+    fn damaged(stream: &[u8], current: &[u8]) {
+        let err = slide_text(stream, Some(current)).unwrap_err().to_string();
+        assert_eq!(err, "this presentation's slide index is damaged");
+    }
+
     #[test]
-    fn a_broken_edit_chain_falls_back_to_reading_every_record() {
+    fn a_broken_edit_chain_is_reported_not_guessed() {
         let (stream, _) = saved_twice();
-        let whole = slide_text(&stream, None);
-        assert!(whole.contains(&"Old".to_string()));
-        assert_eq!(slide_text(&stream, Some(&current_user(0))), whole);
-        assert_eq!(slide_text(&stream, Some(&[0; 4])), whole);
+        assert!(slide_text(&stream, None)
+            .unwrap()
+            .contains(&"Old".to_string()));
+        damaged(&stream, &current_user(0));
+        damaged(&stream, &[0; 4]);
         let mut bad_dir = stream.clone();
         let edit = bad_dir.len();
         bad_dir.extend(user_edit(0, 0, 1));
-        assert_eq!(
-            slide_text(&bad_dir, Some(&current_user(edit))),
-            slide_text(&bad_dir, None)
-        );
-        let mut short_dir = Vec::new();
-        short_dir.extend(record(
-            PERSIST_DIRECTORY,
-            0,
-            false,
-            &(1u32 | 2 << 20).to_le_bytes(),
-        ));
+        damaged(&bad_dir, &current_user(edit));
+        let mut short_dir = record(PERSIST_DIRECTORY, 0, false, &(1u32 | 2 << 20).to_le_bytes());
         let edit = short_dir.len();
         short_dir.extend(user_edit(0, 0, 1));
-        assert_eq!(
-            slide_text(&short_dir, Some(&current_user(edit))),
-            Vec::<String>::new()
-        );
+        damaged(&short_dir, &current_user(edit));
         let mut no_doc = directory(1, &[]);
         let edit = no_doc.len();
         no_doc.extend(user_edit(0, 0, 1));
+        damaged(&no_doc, &current_user(edit));
+        let mut looped = directory(1, &[]);
+        let edit = looped.len();
+        looped.extend(user_edit(edit, 0, 1));
+        damaged(&looped, &current_user(edit));
+    }
+
+    #[test]
+    fn long_edit_chains_are_followed_to_the_first_save() {
+        let mut stream = Vec::new();
+        let slide_at = stream.len();
+        stream.extend(record(SLIDE, 0, true, &bytes("First save")));
+        let doc_at = stream.len();
+        stream.extend(record(
+            0x03e8,
+            0,
+            true,
+            &record(SLIDE_LIST, 0, true, &[persist(2), chars("Listed")].concat()),
+        ));
+        let mut last = 0;
+        for i in 0..100 {
+            let dir_at = stream.len();
+            if i == 0 {
+                stream.extend(directory(1, &[doc_at, slide_at]));
+            } else {
+                stream.extend(directory(1, &[doc_at]));
+            }
+            let edit = stream.len();
+            stream.extend(user_edit(last, dir_at, 1));
+            last = edit;
+        }
         assert_eq!(
-            slide_text(&no_doc, Some(&current_user(edit))),
-            Vec::<String>::new()
+            slide_text(&stream, Some(&current_user(last))).unwrap(),
+            vec!["--- Slide 1 ---", "Listed", "First save"]
         );
     }
 
     #[test]
     fn listed_text_before_any_slide_marker_starts_the_first_slide() {
         let list = record(SLIDE_LIST, 0, true, &chars("Early"));
-        assert_eq!(slide_text(&list, None), vec!["--- Slide 1 ---", "Early"]);
+        assert_eq!(
+            slide_text(&list, None).unwrap(),
+            vec!["--- Slide 1 ---", "Early"]
+        );
     }
 }
