@@ -48,7 +48,7 @@ fn nearby(range: &Range<usize>) -> Range<usize> {
 
 pub fn render_image(page: PageImage) -> Option<Arc<RenderImage>> {
     let mut bgra = page.rgba;
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     let buffer = image::RgbaImage::from_raw(page.width, page.height, bgra)?;
