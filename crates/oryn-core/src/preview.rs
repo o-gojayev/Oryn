@@ -53,10 +53,10 @@ pub fn kind_of(path: &Path) -> Kind {
         "html" | "htm" | "xml" | "svelte" | "vue" | "plist" => Kind::Code(Lang::Markup),
         "sql" => Kind::Code(Lang::Sql),
         "txt" | "log" | "csv" | "tsv" | "rst" | "adoc" | "srt" => Kind::Text,
-        "docx" | "xlsx" | "pptx" | "odt" | "ods" | "odp" => Kind::Office,
         "mp3" | "wav" | "flac" | "aac" | "ogg" | "m4a" | "opus" | "aiff" => Kind::Audio,
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => Kind::Video,
         "pdf" => Kind::Pdf,
+        e if crate::office::is_office(e) => Kind::Office,
         _ if matches!(
             name.as_str(),
             "makefile" | "dockerfile" | "license" | "readme" | ".gitignore" | ".editorconfig"

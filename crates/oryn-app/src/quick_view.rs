@@ -4,10 +4,11 @@ use std::path::PathBuf;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oryn_core::format::{fmt_size, time_text};
+use oryn_core::office::OfficeDoc;
 use oryn_core::preview::{self, Block, Kind, Lang, Span, Tok};
-use oryn_core::services::fs_office::{OfficeDoc, read_office};
 
 use crate::actions::*;
+use crate::document::{DocumentServices, PdfPanel};
 use crate::icons::{file_icon, icon};
 use crate::media::{AudioPanel, MediaServices, VideoPanel};
 use crate::theme::{Palette, black_alpha, hex, mono_font, palette, white_alpha, with_alpha};
@@ -30,6 +31,7 @@ enum Body {
     Office(OfficeDoc),
     Audio(Entity<AudioPanel>),
     Video(Entity<VideoPanel>),
+    Pdf(Entity<PdfPanel>),
     Media,
     Error(String),
 }
@@ -43,6 +45,7 @@ pub struct QuickView {
     hex: bool,
     highlights: Vec<Vec<(Range<usize>, HighlightStyle)>>,
     services: MediaServices,
+    documents: DocumentServices,
     pub focus: FocusHandle,
 }
 
@@ -75,6 +78,7 @@ impl QuickView {
             hex: false,
             highlights: Vec::new(),
             services: MediaServices::from_app(cx),
+            documents: DocumentServices::from_app(cx),
             focus: cx.focus_handle(),
         };
         view.load(path, cx);
@@ -109,7 +113,7 @@ impl QuickView {
                 Ok((t, _)) => Body::Markdown(preview::markdown(&t)),
                 Err(e) => Body::Error(e.to_string()),
             },
-            Kind::Office => match read_office(&path.to_string_lossy()) {
+            Kind::Office => match self.documents.office.read(&path) {
                 Ok(doc) => Body::Office(doc),
                 Err(e) => Body::Error(e.to_string()),
             },
@@ -123,7 +127,12 @@ impl QuickView {
                 let target = path.clone();
                 Body::Video(cx.new(|cx| VideoPanel::new(target, services, cx)))
             }
-            Kind::Pdf | Kind::Binary => Body::Media,
+            Kind::Pdf => {
+                let documents = self.documents.clone();
+                let target = path.clone();
+                Body::Pdf(cx.new(|cx| PdfPanel::new(target, documents, cx)))
+            }
+            Kind::Binary => Body::Media,
         };
         if let Body::Lines {
             lines,
@@ -427,7 +436,7 @@ impl QuickView {
                 doc.paragraphs
                     .iter()
                     .take(3000)
-                    .map(|para| div().child(para.clone())),
+                    .map(|para| div().child(para.replace('\t', "    "))),
             )
             .into_any_element()
     }
@@ -483,6 +492,30 @@ impl QuickView {
     }
 
     #[cfg(test)]
+    pub fn pdf(&self) -> Option<&Entity<PdfPanel>> {
+        match &self.body {
+            Body::Pdf(panel) => Some(panel),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn office(&self) -> Option<&OfficeDoc> {
+        match &self.body {
+            Body::Office(doc) => Some(doc),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn error(&self) -> Option<&str> {
+        match &self.body {
+            Body::Error(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
     pub fn video(&self) -> Option<&Entity<VideoPanel>> {
         match &self.body {
             Body::Video(panel) => Some(panel),
@@ -526,10 +559,6 @@ impl QuickView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let hint = match self.kind {
-            Kind::Pdf => "PDFs open in your default viewer.",
-            _ => "No preview for this kind of file. Try the Hex view.",
-        };
         div()
             .size_full()
             .flex()
@@ -559,7 +588,7 @@ impl QuickView {
                 div()
                     .text_size(px(12.5))
                     .text_color(p.text_muted)
-                    .child(hint),
+                    .child("No preview for this kind of file. Try the Hex view."),
             )
             .into_any_element()
     }
@@ -610,6 +639,7 @@ impl Render for QuickView {
                 Body::Office(doc) => self.render_office(doc, &p),
                 Body::Audio(panel) => panel.clone().into_any_element(),
                 Body::Video(panel) => panel.clone().into_any_element(),
+                Body::Pdf(panel) => panel.clone().into_any_element(),
                 Body::Media => self.render_media(&p),
                 Body::Error(e) => div()
                     .size_full()

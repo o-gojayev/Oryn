@@ -7,6 +7,7 @@ mod services;
 mod video_panel;
 
 pub use audio_panel::AudioPanel;
+pub use facts::Load;
 pub use output::{AudioOutput, AudioPlayer, Launcher, SystemLauncher};
 pub use rodio_output::RodioOutput;
 pub use services::MediaServices;

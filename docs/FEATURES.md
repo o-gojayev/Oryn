@@ -29,7 +29,9 @@
 Press F3 or Ctrl+Y. Arrow keys step through the folder.
 
 - Code with syntax highlighting, plain text, and rendered Markdown.
-- Images, office documents (text extracted from Word, Excel and PowerPoint files), and info cards for audio, video and PDF with an Open button.
+- PDFs, drawn page by page as you scroll.
+- Images and office documents: the text of Word (.docx, .doc, .rtf), PowerPoint (.pptx, .ppt) and OpenDocument (.odt, .odp) files, and the sheets of Excel (.xlsx, .xls, .xlsb) and .ods workbooks.
+- Audio with playback and video with a preview frame, each with an Open button.
 - A hex view for any file (Tab).
 
 ## Power tools

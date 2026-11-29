@@ -581,6 +581,113 @@ fn video_shows_a_frame_and_plays_in_the_system_player(cx: &mut TestAppContext) {
     assert_eq!(log.take(), ["launch clip.mp4", "launch clip.mp4"]);
 }
 
+fn quick_doc(
+    cx: &mut TestAppContext,
+    file: &str,
+    body: &[u8],
+) -> (
+    tempfile::TempDir,
+    AnyWindowHandle,
+    Entity<crate::quick_view::QuickView>,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::write(a.join(file), body).unwrap();
+    let (window, ws) = open(cx, &a, tmp.path());
+    cx.update(|cx| cx.set_global(crate::document::tests::services()));
+    cursor_to(cx, &ws, file);
+    send(cx, window, crate::actions::QuickLook);
+    let view = cx
+        .update(|cx| ws.read(cx).quick_view())
+        .expect("quick view");
+    (tmp, window, view)
+}
+
+fn pdf_panel(
+    cx: &mut TestAppContext,
+    view: &Entity<crate::quick_view::QuickView>,
+) -> Entity<crate::document::PdfPanel> {
+    cx.run_until_parked();
+    cx.update(|cx| view.read(cx).pdf().cloned())
+        .expect("pdf panel")
+}
+
+fn show_pages(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    panel: &Entity<crate::document::PdfPanel>,
+    range: std::ops::Range<usize>,
+) {
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |p, cx| p.show(range, window, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn pdf_pages_are_drawn_as_they_come_into_view(cx: &mut TestAppContext) {
+    use crate::document::pdf_panel::Slot;
+    let _serial = serial();
+    let (_tmp, window, view) = quick_doc(cx, "paper.pdf", b"%PDF");
+    let panel = pdf_panel(cx, &view);
+    assert_eq!(cx.update(|cx| panel.read(cx).page_count()), Some(40));
+    show_pages(cx, window, &panel, 0..3);
+    cx.update(|cx| {
+        let p = panel.read(cx);
+        assert!(matches!(p.slot(0), Some(Slot::Ready(_))));
+        assert!(matches!(p.slot(1), Some(Slot::Failed(e)) if e == "page 2 can't be drawn"));
+        assert!(matches!(p.slot(2), Some(Slot::Failed(e)) if e == "this page can't be shown"));
+    });
+    cx.update_window(window, |_, window, cx| {
+        panel.update(cx, |p, cx| {
+            p.show(10..11, window, cx);
+            p.show(30..32, window, cx);
+            assert!(p.slot(0).is_none());
+            assert!(p.slot(10).is_none());
+            assert!(matches!(p.slot(31), Some(Slot::Waiting)));
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.update(|cx| matches!(panel.read(cx).slot(0), Some(Slot::Ready(_)))));
+    cx.update(|cx| {
+        cx.update_window(window, |_, _, cx| {
+            view.update(cx, |v, cx| {
+                v.load(std::path::PathBuf::from("/nowhere/x.txt"), cx)
+            })
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_damaged_pdf_says_so_in_quick_view(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, _window, view) = quick_doc(cx, "broken.pdf", b"nope");
+    let panel = pdf_panel(cx, &view);
+    assert_eq!(
+        cx.update(|cx| panel.read(cx).error().map(str::to_string)),
+        Some("this PDF is damaged or not a PDF".into())
+    );
+}
+
+#[gpui_kit::test]
+fn office_files_preview_their_text_or_explain_why_not(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, _window, view) = quick_doc(cx, "letter.rtf", b"{\\rtf1 Dear team,\\par Thanks}");
+    let paragraphs = cx.update(|cx| view.read(cx).office().map(|d| d.paragraphs.clone()));
+    assert_eq!(
+        paragraphs,
+        Some(vec!["Dear team,".to_string(), "Thanks".to_string()])
+    );
+    let (_tmp, _window, view) = quick_doc(cx, "old.doc", b"junk");
+    let error = cx.update(|cx| view.read(cx).error().map(str::to_string));
+    assert!(error.unwrap().contains("Office 97-2003"));
+}
+
 fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     cx.update(|cx| {
         ws.read(cx)
