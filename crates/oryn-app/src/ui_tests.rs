@@ -998,6 +998,17 @@ fn shift_arrows_mark_a_range_in_the_list(cx: &mut TestAppContext) {
     assert_eq!(marked(cx, &ws).len(), 5);
     send(cx, window, ClearSelection);
     assert!(marked(cx, &ws).is_empty());
+    send(cx, window, SelectLeft);
+    send(cx, window, SelectRight);
+    assert!(marked(cx, &ws).is_empty());
+
+    cursor_to(cx, &ws, "a1.txt");
+    send(cx, window, SelectDown);
+    assert_eq!(marked(cx, &ws), ["a1.txt", "b2.txt"]);
+    send(cx, window, InvertSelection);
+    send(cx, window, SelectDown);
+    assert_eq!(marked(cx, &ws), ["b2.txt", "c3.txt", "d4.txt", "notes.txt"]);
+    send(cx, window, ClearSelection);
 
     for action in [
         Box::new(MoveUp) as Box<dyn Action>,

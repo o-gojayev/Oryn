@@ -913,12 +913,14 @@ impl FilePane {
     pub fn apply_mask(&mut self, mask: &str, selecting: bool, cx: &mut Context<Self>) {
         let (rows, selection) = self.marks_mut();
         let text = selection.apply_mask(rows, mask, selecting);
+        self.reset_anchor();
         self.report(text, cx);
     }
 
     fn invert_selection(&mut self, _: &InvertSelection, _: &mut Window, cx: &mut Context<Self>) {
         let (rows, selection) = self.marks_mut();
         let text = selection.invert(rows);
+        self.reset_anchor();
         self.report(text, cx);
     }
 
@@ -939,6 +941,7 @@ impl FilePane {
         let text = selection
             .select_by_extension(rows, cursor.as_ref())
             .unwrap_or_else(|| "Put the cursor on a file first.".to_string());
+        self.reset_anchor();
         self.report(text, cx);
     }
 
@@ -1175,17 +1178,6 @@ impl FilePane {
         self.set_cursor(usize::MAX, cx);
     }
 
-    fn step_across(&mut self, window: &mut Window, cx: &mut Context<Self>, right: bool) {
-        if self.view != ViewMode::Grid {
-            return;
-        }
-        if right {
-            self.step_right(window, cx);
-        } else {
-            self.step_left(window, cx);
-        }
-    }
-
     fn move_up(&mut self, _: &MoveUp, w: &mut Window, cx: &mut Context<Self>) {
         self.walk(Self::step_up, false, w, cx);
     }
@@ -1227,11 +1219,15 @@ impl FilePane {
     }
 
     fn select_left(&mut self, _: &SelectLeft, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(|p, w, cx| p.step_across(w, cx, false), true, w, cx);
+        if self.view == ViewMode::Grid {
+            self.walk(Self::step_left, true, w, cx);
+        }
     }
 
     fn select_right(&mut self, _: &SelectRight, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(|p, w, cx| p.step_across(w, cx, true), true, w, cx);
+        if self.view == ViewMode::Grid {
+            self.walk(Self::step_right, true, w, cx);
+        }
     }
 
     fn select_page_up(&mut self, _: &SelectPageUp, w: &mut Window, cx: &mut Context<Self>) {
