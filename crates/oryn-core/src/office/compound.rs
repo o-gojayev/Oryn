@@ -28,6 +28,10 @@ impl Compound {
         })
     }
 
+    pub fn has(&self, name: &str) -> bool {
+        self.file.exists(name)
+    }
+
     pub fn stream(&mut self, name: &str) -> Option<Vec<u8>> {
         let stream = self.file.open_stream(name).ok()?;
         if stream.len() > self.limit {

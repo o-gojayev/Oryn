@@ -32,11 +32,10 @@ impl OfficeReader for PowerPointReader {
         let stream = file
             .stream("PowerPoint Document")
             .ok_or_else(|| anyhow::anyhow!("this file has no PowerPoint slides in it"))?;
-        let current = file.stream("Current User");
-        Ok(OfficeDoc::text(
-            "ppt",
-            slide_text(&stream, current.as_deref())?,
-        ))
+        let current = file
+            .stream("Current User")
+            .ok_or_else(|| anyhow::anyhow!("this presentation's slide index is missing"))?;
+        Ok(OfficeDoc::text("ppt", slide_text(&stream, &current)?))
     }
 }
 
@@ -189,29 +188,18 @@ fn live_slides(stream: &[u8], current_user: &[u8]) -> Option<Slides> {
         .ids
         .iter()
         .map(|id| {
+            let record = record_at(stream, *offsets.get(&(*id)?)?)?;
             let mut one = Slides::default();
-            if let Some(record) = id
-                .and_then(|id| offsets.get(&id))
-                .and_then(|at| record_at(stream, *at))
-            {
-                one.walk(record, Target::Nowhere, 0);
-            }
-            one.drawn.into_iter().next().unwrap_or_default()
+            one.walk(record, Target::Nowhere, 0);
+            Some(one.drawn.into_iter().next().unwrap_or_default())
         })
-        .collect();
+        .collect::<Option<_>>()?;
     Some(slides)
 }
 
-fn slide_text(stream: &[u8], current_user: Option<&[u8]>) -> ServiceResult<Vec<String>> {
-    let slides = match current_user {
-        Some(current) => live_slides(stream, current)
-            .ok_or_else(|| anyhow::anyhow!("this presentation's slide index is damaged"))?,
-        None => {
-            let mut slides = Slides::default();
-            slides.walk(stream, Target::Nowhere, 0);
-            slides
-        }
-    };
+fn slide_text(stream: &[u8], current_user: &[u8]) -> ServiceResult<Vec<String>> {
+    let slides = live_slides(stream, current_user)
+        .ok_or_else(|| anyhow::anyhow!("this presentation's slide index is damaged"))?;
     Ok(slides.paragraphs())
 }
 
@@ -281,7 +269,7 @@ mod tests {
     #[test]
     fn slides_merge_listed_and_drawn_text_without_repeats() {
         assert_eq!(
-            slide_text(&deck(), None).unwrap(),
+            walked(&deck()),
             vec![
                 "--- Slide 1 ---",
                 "Title",
@@ -300,26 +288,19 @@ mod tests {
         let mut cut = chars("Whole");
         cut.extend_from_slice(&record(TEXT_CHARS, 0, false, b"ab")[..9]);
         assert_eq!(
-            slide_text(&record(SLIDE, 0, true, &cut), None).unwrap(),
+            walked(&record(SLIDE, 0, true, &cut)),
             vec!["--- Slide 1 ---", "Whole"]
         );
         let mut deep = chars("Deep");
         for _ in 0..MAX_DEPTH + 4 {
             deep = record(0x1000, 0, true, &deep);
         }
-        assert!(
-            slide_text(&record(SLIDE, 0, true, &deep), None)
-                .unwrap()
-                .len()
-                == 1
-        );
+        assert!(walked(&record(SLIDE, 0, true, &deep)).len() == 1);
         let mut slides = record(SLIDE, 0, true, &bytes("Deep slide"));
         for _ in 0..MAX_DEPTH + 4 {
             slides = record(SLIDE, 0, true, &slides);
         }
-        assert!(!slide_text(&slides, None)
-            .unwrap()
-            .contains(&"Deep slide".to_string()));
+        assert!(!walked(&slides).contains(&"Deep slide".to_string()));
     }
 
     #[test]
@@ -327,23 +308,24 @@ mod tests {
         let slides: Vec<u8> = (0..MAX_PARAGRAPHS)
             .flat_map(|_| record(SLIDE, 0, true, &bytes("x")))
             .collect();
-        assert_eq!(slide_text(&slides, None).unwrap().len(), MAX_PARAGRAPHS);
+        assert_eq!(walked(&slides).len(), MAX_PARAGRAPHS);
     }
 
     #[test]
     fn reads_ppt_files_and_explains_missing_slides() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deck.ppt");
-        compound_file(&path, &[("PowerPoint Document", &deck())]);
-        let doc = read_office(&path).unwrap();
-        assert_eq!(doc.kind, "ppt");
-        assert_eq!(doc.paragraphs[1], "Title");
         let (stream, current) = saved_twice();
         compound_file(
             &path,
             &[("PowerPoint Document", &stream), ("Current User", &current)],
         );
-        assert_eq!(read_office(&path).unwrap().paragraphs[1], "Beta");
+        let doc = read_office(&path).unwrap();
+        assert_eq!(doc.kind, "ppt");
+        assert_eq!(doc.paragraphs[1], "Beta");
+        compound_file(&path, &[("PowerPoint Document", &deck())]);
+        let err = read_office(&path).unwrap_err().to_string();
+        assert_eq!(err, "this presentation's slide index is missing");
         compound_file(&path, &[("Pictures", b"x")]);
         let err = read_office(&path).unwrap_err().to_string();
         assert!(err.contains("no PowerPoint slides"), "got: {err}");
@@ -400,16 +382,7 @@ mod tests {
         let beta = put(&mut stream, record(SLIDE, 0, true, &bytes("Beta drawn")));
         let live = put(
             &mut stream,
-            list(
-                [
-                    persist(3),
-                    chars("Beta"),
-                    persist(2),
-                    chars("Alpha"),
-                    persist(9),
-                ]
-                .concat(),
-            ),
+            list([persist(3), chars("Beta"), persist(2), chars("Alpha")].concat()),
         );
         let dir = put(&mut stream, directory(1, &[live, alpha, beta]));
         let edit = put(&mut stream, user_edit(first_edit, dir, 1));
@@ -420,7 +393,7 @@ mod tests {
     fn saved_edits_show_only_the_live_slides_in_their_listed_order() {
         let (stream, current) = saved_twice();
         assert_eq!(
-            slide_text(&stream, Some(&current)).unwrap(),
+            slide_text(&stream, &current).unwrap(),
             vec![
                 "--- Slide 1 ---",
                 "Beta",
@@ -428,22 +401,38 @@ mod tests {
                 "--- Slide 2 ---",
                 "Alpha",
                 "Alpha drawn",
-                "--- Slide 3 ---",
             ]
         );
     }
 
+    fn walked(stream: &[u8]) -> Vec<String> {
+        let mut slides = Slides::default();
+        slides.walk(stream, Target::Nowhere, 0);
+        slides.paragraphs()
+    }
+
     fn damaged(stream: &[u8], current: &[u8]) {
-        let err = slide_text(stream, Some(current)).unwrap_err().to_string();
+        let err = slide_text(stream, current).unwrap_err().to_string();
         assert_eq!(err, "this presentation's slide index is damaged");
     }
 
     #[test]
     fn a_broken_edit_chain_is_reported_not_guessed() {
         let (stream, _) = saved_twice();
-        assert!(slide_text(&stream, None)
-            .unwrap()
-            .contains(&"Old".to_string()));
+        assert!(walked(&stream).contains(&"Old".to_string()));
+        let mut unknown = stream.clone();
+        let list_at = unknown.len();
+        unknown.extend(record(
+            0x03e8,
+            0,
+            true,
+            &record(SLIDE_LIST, 0, true, &persist(9)),
+        ));
+        let dir_at = unknown.len();
+        unknown.extend(directory(1, &[list_at]));
+        let edit = unknown.len();
+        unknown.extend(user_edit(0, dir_at, 1));
+        damaged(&unknown, &current_user(edit));
         damaged(&stream, &current_user(0));
         damaged(&stream, &[0; 4]);
         let mut bad_dir = stream.clone();
@@ -489,7 +478,7 @@ mod tests {
             last = edit;
         }
         assert_eq!(
-            slide_text(&stream, Some(&current_user(last))).unwrap(),
+            slide_text(&stream, &current_user(last)).unwrap(),
             vec!["--- Slide 1 ---", "Listed", "First save"]
         );
     }
@@ -497,9 +486,6 @@ mod tests {
     #[test]
     fn listed_text_before_any_slide_marker_starts_the_first_slide() {
         let list = record(SLIDE_LIST, 0, true, &chars("Early"));
-        assert_eq!(
-            slide_text(&list, None).unwrap(),
-            vec!["--- Slide 1 ---", "Early"]
-        );
+        assert_eq!(walked(&list), vec!["--- Slide 1 ---", "Early"]);
     }
 }

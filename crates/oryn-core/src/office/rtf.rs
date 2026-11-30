@@ -147,6 +147,8 @@ impl<'a> Parser<'a> {
 
     fn paragraph(&mut self) {
         self.flush();
+        let high = self.high.take();
+        self.orphan(high);
         if !self.group.hidden {
             self.out.push(self.text.trim_end().to_string());
             self.text.clear();
@@ -254,6 +256,8 @@ impl<'a> Parser<'a> {
             }
         }
         self.flush();
+        let high = self.high.take();
+        self.orphan(high);
         if !self.text.trim().is_empty() {
             self.group.hidden = false;
             self.paragraph();
@@ -360,6 +364,13 @@ mod tests {
         for page in [874, 936, 949, 10000, 20866, 65001, 1] {
             assert!(!code_page(Some(page)).name().is_empty());
         }
+    }
+
+    #[test]
+    fn lone_high_surrogates_at_breaks_and_the_end_become_replacements() {
+        let rtf = "{\\rtf1\\uc0\\u-10179\\par\\u-8704}";
+        assert_eq!(text(rtf), vec!["\u{fffd}", "\u{fffd}"]);
+        assert_eq!(text("{\\rtf1\\uc0 a\\u-10179}"), vec!["a\u{fffd}"]);
     }
 
     #[test]

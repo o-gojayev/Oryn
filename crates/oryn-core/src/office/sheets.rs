@@ -2,8 +2,8 @@ use std::path::Path;
 
 use calamine::{open_workbook_auto, Cell, Data, DataRef, Reader, Sheets};
 
-use super::compound::{sniff, u16_at, Compound};
-use super::{OfficeDoc, OfficeReader, OfficeSheet};
+use super::compound::{sniff, u16_at, u32_at, Compound};
+use super::{OdsReader, OfficeDoc, OfficeReader, OfficeSheet};
 use crate::services::ServiceResult;
 
 pub(super) const MAX_ROWS: usize = 2000;
@@ -15,6 +15,7 @@ const BOF: u16 = 0x0809;
 const EOF: u16 = 0x000a;
 const MULRK: u16 = 0x00bd;
 const MULBLANK: u16 = 0x00be;
+const DIMENSIONS: u16 = 0x0200;
 const CELLS: &[u16] = &[
     0x0006, MULRK, MULBLANK, 0x00d6, 0x00fd, 0x0201, 0x0203, 0x0204, 0x0205, 0x027e,
 ];
@@ -27,9 +28,14 @@ impl OfficeReader for SpreadsheetReader {
     }
 
     fn read(&self, path: &Path) -> ServiceResult<OfficeDoc> {
-        if sniff(path).starts_with(&COMPOUND) && xls_cells(path).is_some_and(|n| n > MAX_CELLS) {
+        let head = sniff(path);
+        if head.starts_with(b"PK") && is_open_document(path) {
+            return OdsReader.read(path);
+        }
+        if head.starts_with(&COMPOUND) && xls_cells(path).is_some_and(|n| n > MAX_CELLS) {
             anyhow::bail!("this spreadsheet is too large to preview");
         }
+
         let mut book = open_workbook_auto(path)
             .map_err(|e| anyhow::anyhow!("this spreadsheet can't be read: {e}"))?;
         let names = book.sheet_names();
@@ -162,10 +168,42 @@ impl Extent {
     }
 }
 
+fn is_open_document(path: &Path) -> bool {
+    std::fs::File::open(path)
+        .ok()
+        .and_then(|f| zip::ZipArchive::new(f).ok())
+        .is_some_and(|zip| {
+            zip.index_for_name("content.xml").is_some()
+                && zip.index_for_name("[Content_Types].xml").is_none()
+        })
+}
+
 fn xls_cells(path: &Path) -> Option<usize> {
     let mut file = Compound::open(path).ok()?;
-    let stream = file.stream("Workbook").or_else(|| file.stream("Book"))?;
-    Some(biff_cells(&stream))
+    for name in ["Workbook", "Book"] {
+        if file.has(name) {
+            return Some(file.stream(name).map_or(usize::MAX, |s| biff_cells(&s)));
+        }
+    }
+    None
+}
+
+fn dimensions(body: &[u8]) -> Option<(u32, u32, u16, u16)> {
+    if body.len() >= 14 {
+        Some((
+            u32_at(body, 0)?,
+            u32_at(body, 4)?,
+            u16_at(body, 8)?,
+            u16_at(body, 10)?,
+        ))
+    } else {
+        Some((
+            u16_at(body, 0)? as u32,
+            u16_at(body, 2)? as u32,
+            u16_at(body, 4)?,
+            u16_at(body, 6)?,
+        ))
+    }
 }
 
 fn biff_cells(stream: &[u8]) -> usize {
@@ -176,6 +214,13 @@ fn biff_cells(stream: &[u8]) -> usize {
         let body = stream.get(at + 4..at + 4 + len as usize).unwrap_or(&[]);
         match kind {
             BOF | EOF => total = total.saturating_add(Extent::area(extent.take())),
+            DIMENSIONS => {
+                let reserved = dimensions(body).map_or(0, |(top, bottom, left, right)| {
+                    (bottom.saturating_sub(top) as usize)
+                        .saturating_mul(right.saturating_sub(left) as usize)
+                });
+                total = total.saturating_add(reserved);
+            }
             k if CELLS.contains(&k) => {
                 if let (Some(row), Some(first)) = (u16_at(body, 0), u16_at(body, 2)) {
                     let last = match k {
@@ -427,6 +472,34 @@ mod tests {
     }
 
     #[test]
+    fn declared_xls_dimensions_count_toward_the_limit() {
+        let biff8 = [0u32.to_le_bytes(), 65536u32.to_le_bytes()].concat();
+        let biff8 = [
+            biff8,
+            0u16.to_le_bytes().to_vec(),
+            256u16.to_le_bytes().to_vec(),
+            vec![0; 2],
+        ]
+        .concat();
+        assert_eq!(biff_cells(&biff(DIMENSIONS, &biff8)), 65536 * 256);
+        let biff5 = [2u16, 12, 1, 4, 0].map(u16::to_le_bytes).concat();
+        assert_eq!(biff_cells(&biff(DIMENSIONS, &biff5)), 30);
+        let backwards = [9u16, 2, 4, 1, 0].map(u16::to_le_bytes).concat();
+        assert_eq!(biff_cells(&biff(DIMENSIONS, &backwards)), 0);
+        assert_eq!(biff_cells(&biff(DIMENSIONS, &[1])), 0);
+    }
+
+    #[test]
+    fn open_document_sheets_with_other_names_use_the_ods_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let ods = ods(&dir, "<table:table table:name=\"T\"><table:table-row><table:table-cell><text:p>v</text:p></table:table-cell></table:table-row></table:table>");
+        let renamed = dir.path().join("book.xltx");
+        std::fs::rename(&ods, &renamed).unwrap();
+        let doc = read_office(&renamed).unwrap();
+        assert_eq!(doc.sheets[0].rows, vec![vec!["v"]]);
+    }
+
+    #[test]
     fn xls_files_with_huge_extents_are_refused_before_loading() {
         use crate::office::compound::tests::compound_file;
         let dir = tempfile::tempdir().unwrap();
@@ -448,6 +521,11 @@ mod tests {
         assert!(read_office(&path).unwrap().sheets.is_empty());
         compound_file(&path, &[("Other", b"x")]);
         assert!(read_office(&path).is_err());
+        let mut huge = vec![0u8; 64 * 1024 * 1024 + 1];
+        huge[..4].copy_from_slice(&biff(BOF, &[])[..4]);
+        compound_file(&path, &[("Workbook", &huge)]);
+        let err = read_office(&path).unwrap_err().to_string();
+        assert_eq!(err, "this spreadsheet is too large to preview");
     }
 
     #[test]

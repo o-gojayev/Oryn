@@ -90,11 +90,26 @@ fn deck_order(zip: &mut zip::ZipArchive<File>) -> Vec<String> {
             _ => None,
         })
         .filter_map(|id| targets.iter().find(|(rid, _)| *rid == id))
-        .map(|(_, target)| match target.strip_prefix('/') {
-            Some(absolute) => absolute.to_string(),
-            None => format!("ppt/{target}"),
-        })
+        .map(|(_, target)| part_name("ppt", target))
         .collect()
+}
+
+fn part_name(base: &str, target: &str) -> String {
+    let joined = match target.strip_prefix('/') {
+        Some(absolute) => absolute.to_string(),
+        None => format!("{base}/{target}"),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in joined.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
 }
 
 pub(super) fn paragraphs_of(xml: &str, para: &str, text_el: &str) -> Vec<String> {
@@ -206,7 +221,7 @@ mod tests {
                     </p:sldIdLst></p:presentation>";
         let rels = "<Relationships>\
                     <Relationship Id=\"rId2\" Target=\"slides/slide1.xml\"/>\
-                    <Relationship Id=\"rId7\" Target=\"slides/intro.xml\"/>\
+                    <Relationship Id=\"rId7\" Target=\"./slides/../slides/intro.xml\"/>\
                     <Relationship Id=\"rId9\" Target=\"/ppt/slides/slide3.xml\"></Relationship>\
                     <Relationship Id=\"rId1\" Target=\"theme/theme1.xml\"/>\
                     </Relationships>";
@@ -249,6 +264,20 @@ mod tests {
             read_office(&path).unwrap().paragraphs,
             vec!["--- Slide 1 ---", "Two"]
         );
+    }
+
+    #[test]
+    fn relationship_targets_resolve_like_package_paths() {
+        assert_eq!(
+            part_name("ppt", "slides/slide1.xml"),
+            "ppt/slides/slide1.xml"
+        );
+        assert_eq!(part_name("ppt", "/ppt/slides/a.xml"), "ppt/slides/a.xml");
+        assert_eq!(
+            part_name("ppt", "../ppt/./slides//b.xml"),
+            "ppt/slides/b.xml"
+        );
+        assert_eq!(part_name("ppt", "../../x.xml"), "x.xml");
     }
 
     #[test]
