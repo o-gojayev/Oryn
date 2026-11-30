@@ -33,6 +33,10 @@ walkdir = "2"
 zip = { version = "9", default-features = false, features = ["deflate", "aes-crypto"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "wav", "pcm", "ogg", "vorbis", "isomp4", "aac"] }
 matroska = "0.30"
+hayro = "0.9.0"
+calamine = { version = "0.38.0", features = ["dates"] }
+cfb = "0.16.0"
+encoding_rs = "0.8.44"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 md-5 = "0.10"
