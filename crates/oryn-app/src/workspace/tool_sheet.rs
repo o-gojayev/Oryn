@@ -158,6 +158,7 @@ impl Workspace {
             ToolEvent::Changed => {
                 self.reload_profiles();
                 self.refresh_all(None, cx);
+                cx.notify();
             }
         }
     }
