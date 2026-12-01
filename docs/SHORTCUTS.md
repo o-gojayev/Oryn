@@ -57,6 +57,7 @@ On macOS, Ctrl in this table means Cmd unless a row says otherwise. Every comman
 | Context menu, Extract Here | Unpack a `.zip`, `.tar` or `.tar.gz` into a new folder |
 | Drag, Shift+drag | Copy or move onto a folder or the other pane |
 | Ctrl+D (Cmd+D) | Add the folder under the cursor, or this folder, to Favourites |
+| Ctrl+Shift+B | Bookmark this folder, or the item under the cursor, in the sidebar |
 | Ctrl+X, Ctrl+C, Ctrl+V (Cmd on macOS) | Cut, copy, paste |
 | Ctrl+U (Cmd+U) | Swap panes |
 | Ctrl+L (Cmd+L) | Go to a typed folder |

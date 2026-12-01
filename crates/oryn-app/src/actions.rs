@@ -87,6 +87,7 @@ actions!(
         Quit,
         AddFavorite,
         FavoriteThisFolder,
+        AddBookmark,
         ToggleHidden,
         SortByName,
         SortByDate,
@@ -210,6 +211,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-tab", PrevTab, None),
         KeyBinding::new(sec("q"), Quit, None),
         KeyBinding::new(sec("d"), AddFavorite, Some("FilePane")),
+        KeyBinding::new(sec("shift-b"), AddBookmark, Some("FilePane")),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-shift-."

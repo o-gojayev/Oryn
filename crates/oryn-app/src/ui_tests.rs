@@ -24,6 +24,7 @@ fn serial() -> parking_lot::MutexGuard<'static, ()> {
         "settings.json",
         "favorites.json",
         "tags.json",
+        "bookmarks.json",
         "tag_defs.json",
     ] {
         let _ = std::fs::remove_file(data.join(name));
@@ -2278,6 +2279,36 @@ fn notice_of(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> Op
     })
 }
 
+fn bookmarks(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+) -> Vec<oryn_core::bookmarks::Bookmark> {
+    cx.update(|cx| ws.read(cx).bookmark_list())
+}
+
+fn saved_bookmarks() -> oryn_core::bookmarks::Bookmarks {
+    oryn_core::bookmarks::Bookmarks::load_from(&data_dir().join("bookmarks.json"))
+}
+
+fn cursor_name(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
+    cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(0);
+        let pane = pane.read(cx);
+        pane.rows[pane.cursor].name.to_string()
+    })
+}
+
+fn pane_notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .read(cx)
+            .notice
+            .as_deref()
+            .map(str::to_string)
+    })
+}
+
 fn navigate_pane(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, path: PathBuf) {
     cx.update(|cx| {
         ws.read(cx)
@@ -2402,4 +2433,99 @@ fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppContext) {
             .unwrap_or_default()
             .contains("connection to this server was closed")
     );
+}
+
+#[gpui_kit::test]
+fn a_bookmark_opens_its_folder_and_selects_its_item(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("projects")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::AddBookmark);
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).dialog_kind()),
+        Some("add-bookmark")
+    );
+    assert_eq!(dialog_text(cx, &ws), "notes.txt");
+    type_into_dialog(cx, window, &ws, "Notes");
+    click(cx, window, "dialog-Add");
+    assert!(!overlays(cx, &ws).contains(&"dialog"));
+    assert_eq!(bookmarks(cx, &ws)[0].target(), a.join("notes.txt"));
+    assert_eq!(saved_bookmarks().list, bookmarks(cx, &ws));
+
+    double_click(cx, window, "row-projects");
+    assert_eq!(pane_path(cx, &ws, 0), a.join("projects"));
+    click(cx, window, "bookmark-0");
+    assert_eq!(pane_path(cx, &ws, 0), a);
+    assert_eq!(cursor_name(cx, &ws), "notes.txt");
+}
+
+#[gpui_kit::test]
+fn bookmarks_are_renamed_and_removed_from_their_rows(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::AddBookmark);
+    assert_eq!(dialog_text(cx, &ws), "a");
+    type_into_dialog(cx, window, &ws, "Home");
+    click(cx, window, "dialog-Add");
+
+    click(cx, window, "bookmark-rename-0");
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).dialog_kind()),
+        Some("rename-bookmark")
+    );
+    assert_eq!(dialog_text(cx, &ws), "Home");
+    type_into_dialog(cx, window, &ws, "Desk");
+    click(cx, window, "dialog-Rename");
+    assert_eq!(bookmarks(cx, &ws)[0].name, "Desk");
+    assert_eq!(saved_bookmarks().list[0].name, "Desk");
+
+    click(cx, window, "bookmark-remove-0");
+    assert!(bookmarks(cx, &ws).is_empty());
+    assert!(saved_bookmarks().list.is_empty());
+}
+
+#[gpui_kit::test]
+fn a_bookmark_whose_folder_is_gone_reports_it_and_stays_put(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let gone = a.join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-gone");
+    assert_eq!(pane_path(cx, &ws, 0), gone);
+    send(cx, window, crate::actions::AddBookmark);
+    click(cx, window, "dialog-Add");
+    send(cx, window, crate::actions::GoParent);
+    assert_eq!(pane_path(cx, &ws, 0), a);
+    std::fs::remove_dir(&gone).unwrap();
+
+    click(cx, window, "bookmark-0");
+    assert_eq!(pane_path(cx, &ws, 0), a);
+    assert_eq!(
+        pane_notice(cx, &ws),
+        Some("The folder for \u{201c}gone\u{201d} is gone.".to_string())
+    );
+}
+
+#[gpui_kit::test]
+fn a_duplicate_bookmark_name_keeps_the_dialog_open(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::AddBookmark);
+    type_into_dialog(cx, window, &ws, "Home");
+    click(cx, window, "dialog-Add");
+
+    send(cx, window, crate::actions::AddBookmark);
+    type_into_dialog(cx, window, &ws, "home");
+    click(cx, window, "dialog-Add");
+    assert!(overlays(cx, &ws).contains(&"dialog"));
+    assert_eq!(
+        dialog_error(cx, &ws),
+        Some("A bookmark named \u{201c}home\u{201d} already exists.".to_string())
+    );
+    assert_eq!(bookmarks(cx, &ws).len(), 1);
 }
