@@ -716,6 +716,34 @@ fn office_files_preview_their_text_or_explain_why_not(cx: &mut TestAppContext) {
     send(cx, window, crate::actions::ToggleHex);
 }
 
+#[gpui_kit::test]
+fn markdown_switches_between_rendered_and_source(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, window, view) = quick_doc(cx, "notes.md", b"# Title\n\nSome **bold** text");
+    let state = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let v = view.read(cx);
+            (
+                v.showing_source(),
+                v.text_lines().map(|l| l.first().map(|s| s.to_string())),
+            )
+        })
+    };
+    assert_eq!(state(cx), (false, None));
+
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("r");
+    assert_eq!(state(cx), (true, Some(Some("# Title".to_string()))));
+    frame(cx, window);
+
+    click(cx, window, "qv-preview");
+    assert_eq!(state(cx), (false, None));
+    click(cx, window, "qv-source");
+    assert!(state(cx).0);
+    click(cx, window, "qv-hex");
+    click(cx, window, "qv-source");
+    assert!(state(cx).0);
+}
+
 fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     cx.update(|cx| {
         ws.read(cx)
