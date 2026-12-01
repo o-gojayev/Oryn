@@ -246,7 +246,7 @@ fn git_marks(dir: &Path) -> HashMap<String, char> {
     out
 }
 
-fn git_badge(mark: char, on_accent: bool, p: &Palette) -> AnyElement {
+fn git_badge(mark: char) -> AnyElement {
     let (text, color) = match mark {
         '?' => ("U", 0x34c759),
         'A' => ("A", 0x34c759),
@@ -257,7 +257,7 @@ fn git_badge(mark: char, on_accent: bool, p: &Palette) -> AnyElement {
         .flex_none()
         .text_size(px(10.5))
         .font_weight(FontWeight::BOLD)
-        .text_color(if on_accent { p.on_accent } else { hex(color) })
+        .text_color(hex(color))
         .child(text)
         .into_any_element()
 }
@@ -1167,7 +1167,13 @@ impl FilePane {
             .pt(px(10.0))
             .pb(px(8.0))
             .rounded(px(10.0))
-            .when(marked, |d| d.bg(p.accent_soft))
+            .border_1()
+            .border_color(black_alpha(0.0))
+            .when(marked && is_cursor, |d| d.bg(with_alpha(p.accent, 0.34)))
+            .when(marked && !is_cursor, |d| d.bg(p.accent_soft))
+            .when(is_cursor && active, |d| {
+                d.border_color(with_alpha(p.accent, 0.6))
+            })
             .when(!marked && is_cursor && active, |d| d.bg(white_alpha(0.08)))
             .when(!marked && is_cursor && !active, |d| d.bg(white_alpha(0.05)))
             .when(!marked && !is_cursor, |d| {
@@ -1208,7 +1214,6 @@ impl FilePane {
                 &self.path.join(row.name.as_ref()),
                 &row.name,
                 row.is_dir || row.is_parent,
-                false,
                 36.0,
                 44.0,
                 p,
@@ -1466,7 +1471,6 @@ impl FilePane {
                         &dir.join(row.name.as_ref()),
                         &row.name,
                         false,
-                        false,
                         48.0,
                         120.0,
                         p,
@@ -1616,11 +1620,7 @@ impl FilePane {
                     .child(file_icon(&row.name, row.is_dir, false, p))
                     .child(div().truncate().child(row.name.clone()))
                     .children(self.tags.get(row.name.as_ref()).map(|t| tag_dots(t)))
-                    .children(
-                        self.git
-                            .get(row.name.as_ref())
-                            .map(|m| git_badge(*m, false, p)),
-                    ),
+                    .children(self.git.get(row.name.as_ref()).map(|m| git_badge(*m))),
             )
             .child(
                 div()
