@@ -28,6 +28,7 @@ On macOS, Ctrl in this table means Cmd unless a row says otherwise. Every comman
 | Ctrl+B (Cmd+B) | Show or hide the sidebar |
 | Ctrl+\` or F9 | Toggle the terminal; it moves to the active pane's folder when opened |
 | F2 | Rename |
+| F4 | Open the file in the editor set in Settings (the system text editor when none is set) |
 | F5, F6 | Copy or move to the other pane |
 | Shift+F5 | Duplicate |
 | F7, Shift+F7 | New folder, new file |

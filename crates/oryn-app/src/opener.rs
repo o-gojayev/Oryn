@@ -10,6 +10,33 @@ pub fn open(path: &Path) {
     let _ = open::that_detached(path);
 }
 
+#[cfg(not(test))]
+pub fn launch(program: &str, args: &[String]) -> Result<(), String> {
+    std::process::Command::new(program)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|mut child| {
+            std::thread::spawn(move || child.wait());
+        })
+        .map_err(|e| format!("Could not start {program}: {e}"))
+}
+
+#[cfg(test)]
+pub static LAUNCHED: parking_lot::Mutex<Vec<(String, Vec<String>)>> =
+    parking_lot::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub fn launch(program: &str, args: &[String]) -> Result<(), String> {
+    LAUNCHED.lock().push((program.to_string(), args.to_vec()));
+    if program == "missing-app" || args.iter().any(|a| a == "missing-app") {
+        return Err(format!("Could not start {program}: not found"));
+    }
+    Ok(())
+}
+
 pub fn temp_copy(name: &str) -> Option<PathBuf> {
     let dir = std::env::temp_dir().join("oryn-archive");
     private_dir(&dir)?;

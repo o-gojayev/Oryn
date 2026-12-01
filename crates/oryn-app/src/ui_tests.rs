@@ -23,6 +23,7 @@ fn serial() -> parking_lot::MutexGuard<'static, ()> {
     for name in ["settings.json", "favorites.json", "tags.json"] {
         let _ = std::fs::remove_file(data.join(name));
     }
+    crate::opener::LAUNCHED.lock().clear();
     unsafe {
         std::env::set_var("ORYN_DATA_DIR", data);
     }
@@ -1665,4 +1666,158 @@ fn file_history_follows_the_cursor_not_the_marks(cx: &mut TestAppContext) {
     );
     assert!(cx.update(|cx| tool.read(cx).shown().iter().any(|l| l.text == "hello")));
     assert!(!cx.update(|cx| tool.read(cx).shown().iter().any(|l| l.text == "elsewhere")));
+}
+
+fn launched() -> Vec<(String, Vec<String>)> {
+    crate::opener::LAUNCHED.lock().clone()
+}
+
+fn dialog_kind_of(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<&'static str> {
+    cx.update(|cx| ws.read(cx).dialog_kind())
+}
+
+#[gpui_kit::test]
+fn f4_opens_a_file_in_the_system_editor_and_skips_folders(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("sub")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "sub");
+    send(cx, window, crate::actions::OpenInEditor);
+    assert!(launched().is_empty());
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::OpenInEditor);
+    let expected = oryn_core::tools::launch::editor_command(
+        "",
+        &a.join("notes.txt"),
+        oryn_core::tools::launch::Os::current(),
+    )
+    .unwrap();
+    assert_eq!(launched(), vec![expected]);
+}
+
+#[gpui_kit::test]
+fn a_custom_editor_is_saved_and_used_by_f4(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::SetEditor);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("set-editor"));
+    assert_eq!(dialog_text(cx, &ws), "");
+    type_into_dialog(cx, window, &ws, "myedit --wait");
+    click(cx, window, "dialog-Save");
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    let saved =
+        oryn_core::settings::Settings::load_from(&oryn_core::settings::Settings::path().unwrap());
+    assert_eq!(saved.editor, "myedit --wait");
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::OpenInEditor);
+    assert_eq!(
+        launched(),
+        vec![(
+            "myedit".to_string(),
+            vec![
+                "--wait".to_string(),
+                a.join("notes.txt").to_string_lossy().into_owned()
+            ],
+        )]
+    );
+}
+
+#[gpui_kit::test]
+fn set_editor_rejects_an_unclosed_quote(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::SetEditor);
+    type_into_dialog(cx, window, &ws, "\"code -w");
+    click(cx, window, "dialog-Save");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("set-editor"));
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some("Missing closing quote.")
+    );
+    assert!(
+        oryn_core::settings::Settings::load_from(&oryn_core::settings::Settings::path().unwrap())
+            .editor
+            .is_empty()
+    );
+}
+
+#[gpui_kit::test]
+fn open_with_shows_a_launch_error_and_keeps_the_dialog(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::OpenWith);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("open-with"));
+    type_into_dialog(cx, window, &ws, "");
+    click(cx, window, "dialog-Open");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("open-with"));
+    assert_eq!(dialog_error(cx, &ws).as_deref(), Some("Enter an app name."));
+    type_into_dialog(cx, window, &ws, "missing-app");
+    click(cx, window, "dialog-Open");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("open-with"));
+    assert!(
+        dialog_error(cx, &ws)
+            .unwrap()
+            .starts_with("Could not start")
+    );
+    let attempt = oryn_core::tools::launch::open_with_command(
+        "missing-app",
+        &a.join("notes.txt"),
+        oryn_core::tools::launch::Os::current(),
+    )
+    .unwrap();
+    assert_eq!(launched().last(), Some(&attempt));
+}
+
+#[gpui_kit::test]
+fn open_with_launches_remembers_the_app_and_offers_it_again(cx: &mut TestAppContext) {
+    use oryn_core::tools::launch::{Os, open_with_command};
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let file = a.join("notes.txt");
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::OpenWith);
+    type_into_dialog(cx, window, &ws, "otherapp");
+    click(cx, window, "dialog-Open");
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(
+        launched(),
+        vec![open_with_command("otherapp", &file, Os::current()).unwrap()]
+    );
+
+    send(cx, window, crate::actions::OpenWith);
+    assert_eq!(dialog_text(cx, &ws), "otherapp");
+    type_into_dialog(cx, window, &ws, "thirdapp");
+    click(cx, window, "dialog-Open");
+    send(cx, window, crate::actions::OpenWith);
+    assert_eq!(dialog_text(cx, &ws), "thirdapp");
+    click(cx, window, "dialog-otherapp");
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(
+        launched().last().cloned(),
+        Some(open_with_command("otherapp", &file, Os::current()).unwrap())
+    );
+}
+
+#[gpui_kit::test]
+fn f4_inside_an_archive_asks_to_extract_first(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    make_zip(&a.join("bundle.zip"));
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-bundle.zip");
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::OpenInEditor);
+    cx.run_until_parked();
+    assert!(launched().is_empty());
+    let notice = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).notice.clone());
+    assert_eq!(
+        notice.as_deref(),
+        Some("Extract the file first to open it in another app.")
+    );
 }

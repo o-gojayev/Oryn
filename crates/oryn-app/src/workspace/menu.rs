@@ -66,6 +66,10 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
     let mut v = Vec::new();
     if m.on_item {
         v.push(item("folder-open", "Open", "Enter", OpenEntry));
+        if !m.on_dir && !m.inside_archive {
+            v.push(item("app-window", "Open With\u{2026}", "", OpenWith));
+            v.push(item("file-pen", "Open in Editor", "F4", OpenInEditor));
+        }
         if m.on_dir && !m.inside_archive {
             v.push(if m.favorite {
                 item("star-off", "Remove from Favourites", "", AddFavorite)

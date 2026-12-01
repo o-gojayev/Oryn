@@ -292,6 +292,41 @@ impl Workspace {
                         .child(div().size(px(16.0)).rounded_full().bg(hex(0xffffff))),
                 )
         });
+        let editor = if self.settings.editor.trim().is_empty() {
+            "System text editor".to_string()
+        } else {
+            self.settings.editor.clone()
+        };
+        let editor_row = div()
+            .id("editor-row")
+            .debug_selector(|| "editor-row".into())
+            .role(Role::Button)
+            .aria_label("Editor")
+            .flex()
+            .items_center()
+            .gap(px(12.0))
+            .py(px(8.0))
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, w, cx| this.set_editor(&SetEditor, w, cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(p.text_strong)
+                            .child("Editor"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_muted)
+                            .child(editor),
+                    ),
+            );
         Some(
             div()
                 .id("settings-overlay")
@@ -377,7 +412,8 @@ impl Workspace {
                                 ),
                         )
                         .child(section("Behaviour"))
-                        .children(toggles),
+                        .children(toggles)
+                        .child(editor_row),
                         )
                         .child(
                             div()
