@@ -65,10 +65,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let pane = self.active_pane().read(cx);
+        let targets = if kind == ToolKind::FileHistory {
+            pane.cursor_entry()
+                .map(|(name, _)| vec![pane.op_dir().join(name)])
+                .unwrap_or_default()
+        } else {
+            pane.targets()
+        };
         let ctx = ToolContext {
             dir: pane.op_dir(),
             other: self.other_dir(cx),
-            targets: pane.targets(),
+            targets,
             tag,
         };
         match kind {

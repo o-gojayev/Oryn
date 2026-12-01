@@ -1644,3 +1644,25 @@ fn rename_step_rejects_a_name_already_taken(cx: &mut TestAppContext) {
     );
     assert_eq!(std::fs::read_dir(&b).unwrap().count(), 2);
 }
+
+#[gpui_kit::test]
+fn file_history_follows_the_cursor_not_the_marks(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("notes.txt"), "hello\n").unwrap();
+    std::fs::write(a.join("other.txt"), "elsewhere\n").unwrap();
+    repo_with_first_commit(&a);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "other.txt");
+    send(cx, window, crate::actions::ToggleMark);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::ShowFileHistory);
+    cx.run_until_parked();
+    let tool = file_history(cx, &ws);
+    assert_eq!(
+        cx.update(|cx| tool.read(cx).message().map(str::to_string)),
+        None
+    );
+    assert!(cx.update(|cx| tool.read(cx).shown().iter().any(|l| l.text == "hello")));
+    assert!(!cx.update(|cx| tool.read(cx).shown().iter().any(|l| l.text == "elsewhere")));
+}

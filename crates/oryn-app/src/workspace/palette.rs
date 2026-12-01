@@ -302,7 +302,7 @@ impl Workspace {
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(if on { p.on_accent } else { p.text_muted })
-                                    .child(keys),
+                                    .child(shown_keys(keys, cfg!(target_os = "macos"))),
                             )
                         })
                         .into_any_element()
@@ -391,9 +391,27 @@ impl Workspace {
     }
 }
 
+pub fn shown_keys(keys: &str, mac: bool) -> String {
+    match keys.strip_prefix("Ctrl+") {
+        Some(_) if !mac || keys == "Ctrl+`" => keys.to_string(),
+        Some(_) if keys == "Ctrl+H" => "Cmd+Shift+.".to_string(),
+        Some(rest) => format!("Cmd+{rest}"),
+        None => keys.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::expand;
+    use super::{expand, shown_keys};
+
+    #[test]
+    fn shortcuts_read_cmd_on_macos_and_ctrl_elsewhere() {
+        assert_eq!(shown_keys("Ctrl+Shift+L", true), "Cmd+Shift+L");
+        assert_eq!(shown_keys("Ctrl+Shift+L", false), "Ctrl+Shift+L");
+        assert_eq!(shown_keys("Ctrl+`", true), "Ctrl+`");
+        assert_eq!(shown_keys("Ctrl+H", true), "Cmd+Shift+.");
+        assert_eq!(shown_keys("F5", true), "F5");
+    }
 
     #[test]
     fn expands_home_and_absolute_paths() {

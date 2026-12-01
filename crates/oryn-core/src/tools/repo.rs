@@ -389,10 +389,9 @@ pub fn file_log(file: &Path, limit: usize) -> Result<Vec<FileCommit>, String> {
     let raw = run(
         dir,
         &[
-            "-c",
-            "core.quotePath=false",
             "--literal-pathspecs",
             "log",
+            "-z",
             "--follow",
             "--name-only",
             &n,
@@ -408,7 +407,7 @@ pub fn file_log(file: &Path, limit: usize) -> Result<Vec<FileCommit>, String> {
             let f: Vec<&str> = rec.split('\x1f').collect();
             (f.len() == 6).then(|| FileCommit {
                 id: f[0].trim().into(),
-                path: f[5].trim().lines().next().unwrap_or("").into(),
+                path: path_field(f[5]).into(),
                 commit: Commit {
                     hash: f[1].into(),
                     author: f[2].into(),
@@ -418,6 +417,12 @@ pub fn file_log(file: &Path, limit: usize) -> Result<Vec<FileCommit>, String> {
             })
         })
         .collect())
+}
+
+fn path_field(raw: &str) -> &str {
+    let raw = raw.trim_start_matches('\0');
+    let raw = raw.strip_prefix('\n').unwrap_or(raw);
+    raw.split('\0').next().unwrap_or("")
 }
 
 pub fn blame(file: &Path) -> Result<Vec<GitBlameLine>, String> {
@@ -716,15 +721,15 @@ mod tests {
         let tmp = history_repo();
         let r = tmp.path();
         fs::create_dir(r.join("docs")).unwrap();
-        fs::write(r.join("docs/old name.txt"), "one\n").unwrap();
+        fs::write(r.join("docs/ old \"name\".txt"), "one\n").unwrap();
         commit_all(r, "add old");
-        run(r, &["mv", "docs/old name.txt", "new.txt"]).unwrap();
+        run(r, &["mv", "docs/ old \"name\".txt", "new.txt"]).unwrap();
         commit_all(r, "move");
 
         let file = r.join("new.txt");
         let log = file_log(&file, 10).unwrap();
         assert_eq!(log[0].path, "new.txt");
-        assert_eq!(log[1].path, "docs/old name.txt");
+        assert_eq!(log[1].path, "docs/ old \"name\".txt");
         let old = show_file_at(&file, &log[1]).unwrap();
         assert!(old
             .iter()

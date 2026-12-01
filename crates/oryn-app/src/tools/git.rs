@@ -430,7 +430,7 @@ pub(super) fn diff_view(lines: &[DiffLine], id: &'static str, p: &Palette) -> An
         .py(px(4.0))
         .font_family(mono_font())
         .text_size(px(12.0))
-        .children(lines.iter().take(4000).map(|l| {
+        .children(lines.iter().take(DIFF_LIMIT).map(|l| {
             let (bg, fg, sign) = match l.kind {
                 LineKind::Added => (with_alpha(hex(0x34c759), 0.14), hex(0xc8f7d2), "+"),
                 LineKind::Removed => (with_alpha(hex(0xff453a), 0.14), hex(0xffc9c5), "\u{2212}"),
@@ -475,7 +475,26 @@ pub(super) fn diff_view(lines: &[DiffLine], id: &'static str, p: &Palette) -> An
                         .child(l.text.replace('\t', "    ")),
                 )
         }))
+        .when(lines.len() > DIFF_LIMIT, |d| {
+            d.child(
+                div()
+                    .id("diff-cut")
+                    .debug_selector(|| "diff-cut".to_string())
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .text_color(p.text_dim)
+                    .child(diff_cut_text(lines.len())),
+            )
+        })
         .into_any_element()
+}
+
+const DIFF_LIMIT: usize = 4000;
+
+pub(super) fn diff_cut_text(total: usize) -> String {
+    format!(
+        "Showing the first {DIFF_LIMIT} of {total} lines. Open the file in an editor to see the rest."
+    )
 }
 
 impl Focusable for GitTool {

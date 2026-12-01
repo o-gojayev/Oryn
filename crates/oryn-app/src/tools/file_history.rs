@@ -95,6 +95,9 @@ impl FileHistoryTool {
                     cx,
                     move || repo::file_log(&file, 300),
                     |t, res, cx| {
+                        if t.history.is_some() {
+                            return;
+                        }
                         let first = matches!(&res, Ok(log) if !log.is_empty());
                         t.history = Some(res);
                         if first {
