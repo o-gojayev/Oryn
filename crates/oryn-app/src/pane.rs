@@ -16,7 +16,7 @@ use crate::theme::{Palette, black_alpha, hex, palette, tag_color, white_alpha, w
 
 pub const ROW_HEIGHT: f32 = 30.0;
 const TILE_MIN: f32 = 96.0;
-const TILE_HEIGHT: f32 = 88.0;
+const TILE_HEIGHT: f32 = 100.0;
 const TILE_GAP: f32 = 6.0;
 const GRID_PAD: f32 = 10.0;
 const COLUMN_WIDTH: f32 = 240.0;
@@ -1222,6 +1222,7 @@ impl FilePane {
                 div()
                     .w_full()
                     .max_w(px(90.0))
+                    .flex_none()
                     .h(px(30.0))
                     .overflow_hidden()
                     .text_center()
