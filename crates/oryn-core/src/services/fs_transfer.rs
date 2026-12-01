@@ -105,7 +105,7 @@ pub fn move_path(
     policy: OverwritePolicy,
 ) -> TransferOut {
     let dst_exists = fs::symlink_metadata(dst).is_ok();
-    if dst_exists && policy == OverwritePolicy::Skip {
+    if dst_exists && policy.keeps_existing() {
         let mut out = TransferOut::success(CopyStats {
             skipped_existing: 1,
             ..CopyStats::default()

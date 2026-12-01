@@ -11,9 +11,14 @@ pub enum OverwritePolicy {
     #[default]
     Overwrite,
     Skip,
+    KeepBoth,
 }
 
 impl OverwritePolicy {
+    pub fn keeps_existing(self) -> bool {
+        self != OverwritePolicy::Overwrite
+    }
+
     pub fn parse(raw: Option<&str>) -> Self {
         match raw {
             Some("skip") => OverwritePolicy::Skip,
@@ -169,7 +174,7 @@ impl<'a> CopyEngine<'a> {
     fn copy_symlink(&mut self, src: &Path, dst: &Path) -> Result<(), CopyError> {
         let target = fs::read_link(src)?;
         if fs::symlink_metadata(dst).is_ok() {
-            if self.policy == OverwritePolicy::Skip {
+            if self.policy.keeps_existing() {
                 self.stats.skipped_existing += 1;
                 self.sink
                     .emit(json!({"type": "skip", "path": self.rel_of(src)}));
@@ -201,7 +206,7 @@ impl<'a> CopyEngine<'a> {
         dst: &Path,
         meta: &fs::Metadata,
     ) -> Result<(), CopyError> {
-        if fs::symlink_metadata(dst).is_ok() && self.policy == OverwritePolicy::Skip {
+        if fs::symlink_metadata(dst).is_ok() && self.policy.keeps_existing() {
             self.stats.skipped_existing += 1;
             self.sink
                 .emit(json!({"type": "skip", "path": self.rel_of(src)}));
