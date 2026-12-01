@@ -347,7 +347,37 @@ fn zip_archives_open_like_folders(cx: &mut TestAppContext) {
     send(cx, window, crate::actions::CopyToOther);
     send(cx, window, crate::actions::ConfirmPrompt);
     cx.run_until_parked();
-    assert!(!b.join("docs").exists());
+    assert_eq!(
+        std::fs::read_to_string(b.join("docs").join("guide.txt")).unwrap(),
+        "inside"
+    );
+}
+
+#[gpui_kit::test]
+fn archive_rows_show_their_dates(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = a.join("bundle.zip");
+    make_zip(&zip);
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-bundle.zip");
+    let dates: Vec<(String, String)> = cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .read(cx)
+            .rows
+            .iter()
+            .filter(|r| r.name.as_ref() == "top.txt")
+            .map(|r| {
+                (
+                    r.name.to_string(),
+                    oryn_core::format::list_date_text(&r.mtime),
+                )
+            })
+            .collect()
+    });
+    assert_eq!(dates.len(), 1);
+    assert_ne!(dates[0].1, "\u{2014}");
 }
 
 #[gpui_kit::test]

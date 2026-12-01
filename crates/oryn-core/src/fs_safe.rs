@@ -37,7 +37,11 @@ impl SafeRoot {
         unix_mode: Option<u32>,
     ) -> Result<u64> {
         let safe = sanitize_rel(rel)?;
-        let mut out = self.create_file(rel, unix_mode)?;
+        let name = safe
+            .file_name()
+            .ok_or_else(|| anyhow!("Refusing to write an entry with an empty path"))?;
+        let part = safe.with_file_name(format!(".{}.oryn-part", name.to_string_lossy()));
+        let mut out = self.create_file(&part, unix_mode)?;
 
         let result = (|| -> Result<u64> {
             let mut limited = (&mut *reader).take(max_bytes + 1);
@@ -52,8 +56,14 @@ impl SafeRoot {
         })();
         drop(out);
 
+        let result = result.and_then(|written| {
+            self.dir
+                .rename(&part, &self.dir, &safe)
+                .with_context(|| format!("Failed to put {} in place", safe.display()))?;
+            Ok(written)
+        });
         if result.is_err() {
-            let _ = self.dir.remove_file(&safe);
+            let _ = self.dir.remove_file(&part);
         }
         result
     }
@@ -131,6 +141,23 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let safe = SafeRoot::open(&root).unwrap();
         (tmp, safe)
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_file_that_was_there() {
+        let (tmp, safe) = root();
+        let target = tmp.path().join("root/keep.txt");
+        fs::write(&target, "original").unwrap();
+
+        assert!(safe
+            .write_file(Path::new("keep.txt"), &mut &[7u8; 100][..], 10, None)
+            .is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+
+        safe.write_file(Path::new("keep.txt"), &mut &b"new"[..], 10, None)
+            .unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(fs::read_dir(tmp.path().join("root")).unwrap().count(), 1);
     }
 
     struct FailAfter {

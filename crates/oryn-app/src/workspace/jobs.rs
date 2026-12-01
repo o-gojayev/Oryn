@@ -40,11 +40,23 @@ fn copy_out_of_archive(
             .find(|(path, _)| path == src)
             .map_or_else(|| name.clone(), |(_, new)| new.clone());
         let target = batch::destination(dest, src, &target_name, policy);
-        if target.symlink_metadata().is_ok() && policy.keeps_existing() {
-            report.done += 1;
-            continue;
+        let overwrite = !policy.keeps_existing();
+        let result = if super::dialog::virtual_dir(src) {
+            router
+                .copy_dir_out(&src.to_string_lossy(), &target, overwrite, &|| {
+                    p.is_cancelled()
+                })
+                .map(drop)
+        } else if !overwrite && target.symlink_metadata().is_ok() {
+            Ok(())
+        } else {
+            router.extract_to(&src.to_string_lossy(), &target)
+        };
+        if p.is_cancelled() {
+            report.cancelled = true;
+            break;
         }
-        match router.extract_to(&src.to_string_lossy(), &target) {
+        match result {
             Ok(()) => report.done += 1,
             Err(e) => report.failed.push((name, e.to_string())),
         }
@@ -165,13 +177,6 @@ impl Workspace {
             if kind != BatchKind::Copy {
                 return self
                     .notify_active("Files inside an archive can only be copied out.".into(), cx);
-            }
-            if sources.iter().any(|s| super::dialog::virtual_dir(s)) {
-                return self.notify_active(
-                    "Folders inside an archive can't be copied out yet. Extract the archive instead."
-                        .into(),
-                    cx,
-                );
             }
             let Some(dest) = dest else {
                 return;

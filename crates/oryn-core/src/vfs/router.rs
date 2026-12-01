@@ -1,4 +1,11 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
+use std::path::Path;
+
+use crate::fs_safe::SafeRoot;
+use crate::vfs::types::{ArchiveEntry, MAX_VFS_EXTRACT_BYTES};
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::Read;
 
 use crate::vfs::providers::{local::LocalProvider, tar::TarProvider, zip::ZipProvider};
 use crate::vfs::types::{FileItem, VirtualFileSystem};
@@ -25,6 +32,97 @@ impl VfsRouter {
             RouteKind::Local => &self.local,
         }
     }
+}
+
+impl VfsRouter {
+    pub fn copy_dir_out(
+        &self,
+        src: &str,
+        dst: &Path,
+        overwrite: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<u64> {
+        let (Some(parent), Some(name)) = (dst.parent(), dst.file_name()) else {
+            return Err(anyhow!("Invalid destination {}", dst.display()));
+        };
+        let root = SafeRoot::open(parent)?;
+        let top = Path::new(name);
+        if blocked_by_file(&root, top)? {
+            if overwrite {
+                return Err(anyhow!("A file named {} is already there", top.display()));
+            }
+            return Ok(0);
+        }
+        root.create_dir_all(top)?;
+        let mut copied = 0;
+        let mut written = HashSet::new();
+        let mut kept = HashSet::new();
+        self.provider(src)
+            .walk_under(src, cancelled, &mut |name, entry| {
+                if !name.split('/').all(is_plain_name) {
+                    return Err(anyhow!("Unsafe name inside the archive: {name}"));
+                }
+                let rel = top.join(name);
+                let mut linked;
+                let reader: &mut dyn Read = match entry {
+                    ArchiveEntry::Dir => {
+                        if overwrite || !blocked_by_file(&root, &rel)? {
+                            root.create_dir_all(&rel)?;
+                        }
+                        return Ok(());
+                    }
+                    ArchiveEntry::File(reader) => reader,
+                    ArchiveEntry::HardLink(Some(target)) if written.contains(&target) => {
+                        linked = File::open(root.resolved_path(&top.join(&target))?)?;
+                        &mut linked
+                    }
+                    ArchiveEntry::HardLink(Some(target)) if kept.contains(&target) => {
+                        kept.insert(name.to_string());
+                        return Ok(());
+                    }
+                    ArchiveEntry::HardLink(_) => {
+                        return Err(anyhow!(
+                            "{name} is a hard link to a file outside this folder"
+                        ));
+                    }
+                };
+                if !overwrite
+                    && (root.resolved_path(&rel)?.symlink_metadata().is_ok()
+                        || rel
+                            .parent()
+                            .is_some_and(|dir| blocked_by_file(&root, dir).unwrap_or(true)))
+                {
+                    kept.insert(name.to_string());
+                    return Ok(());
+                }
+                root.write_file(&rel, &mut &mut *reader, MAX_VFS_EXTRACT_BYTES, None)?;
+                written.insert(name.to_string());
+                copied += 1;
+                Ok(())
+            })?;
+        Ok(copied)
+    }
+}
+
+fn blocked_by_file(root: &SafeRoot, rel: &Path) -> Result<bool> {
+    let mut at = std::path::PathBuf::new();
+    for part in rel.components() {
+        at.push(part);
+        if let Ok(meta) = root.resolved_path(&at)?.symlink_metadata() {
+            if !meta.is_dir() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\'])
+        && !(cfg!(windows) && name.contains(':'))
 }
 
 impl Default for VfsRouter {
@@ -89,8 +187,245 @@ impl VirtualFileSystem for VfsRouter {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_archive_file, is_virtual, route_kind, RouteKind};
+    use super::{is_archive_file, is_virtual, route_kind, RouteKind, VfsRouter};
 
+    fn read(path: &std::path::Path) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn folders_copy_out_of_a_zip_with_everything_inside() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("pack.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, body) in [
+            ("site/index.html", "home"),
+            ("site/css/main.css", "body{}"),
+            ("site/css/fonts/a.woff", "font"),
+            ("other.txt", "no"),
+        ] {
+            w.start_file(name, opts).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.add_directory("site/empty/", opts).unwrap();
+        w.finish().unwrap();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let src = format!("{}/site", zip_path.display());
+        let n = VfsRouter::new()
+            .copy_dir_out(&src, &out.join("site"), true, &|| false)
+            .unwrap();
+
+        assert_eq!(n, 3);
+        assert_eq!(read(&out.join("site/index.html")), "home");
+        assert_eq!(read(&out.join("site/css/main.css")), "body{}");
+        assert_eq!(read(&out.join("site/css/fonts/a.woff")), "font");
+        assert!(out.join("site/empty").is_dir());
+        assert!(!out.join("site/other.txt").exists());
+    }
+
+    #[test]
+    fn folders_copy_out_of_a_tar_and_keep_existing_files_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar_path = tmp.path().join("pack.tar");
+        let mut b = tar::Builder::new(std::fs::File::create(&tar_path).unwrap());
+        for (name, body) in [("src/main.rs", "fn main(){}"), ("src/lib/mod.rs", "new")] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, name, body.as_bytes()).unwrap();
+        }
+        b.into_inner().unwrap();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(out.join("src/lib")).unwrap();
+        std::fs::write(out.join("src/lib/mod.rs"), "mine").unwrap();
+        let src = format!("{}/src", tar_path.display());
+        let n = VfsRouter::new()
+            .copy_dir_out(&src, &out.join("src"), false, &|| false)
+            .unwrap();
+
+        assert_eq!(n, 1);
+        assert_eq!(read(&out.join("src/main.rs")), "fn main(){}");
+        assert_eq!(read(&out.join("src/lib/mod.rs")), "mine");
+    }
+
+    #[test]
+    fn a_cancelled_folder_copy_stops_and_keeps_what_it_copied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar_path = tmp.path().join("many.tar");
+        let mut b = tar::Builder::new(std::fs::File::create(&tar_path).unwrap());
+        for i in 0..5 {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(1);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, format!("box/{i}.txt"), &b"x"[..])
+                .unwrap();
+        }
+        b.into_inner().unwrap();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let n = VfsRouter::new()
+            .copy_dir_out(
+                &format!("{}/box", tar_path.display()),
+                &out.join("box"),
+                true,
+                &|| {
+                    asked.set(asked.get() + 1);
+                    asked.get() > 2
+                },
+            )
+            .unwrap();
+
+        assert_eq!(n, 2);
+        assert_eq!(std::fs::read_dir(out.join("box")).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn keep_existing_skips_a_folder_that_is_a_file_here_and_copies_the_rest() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("docs.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, body) in [("docs/a/guide.txt", "g"), ("docs/z.txt", "z")] {
+            w.start_file(name, opts).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(out.join("docs")).unwrap();
+        std::fs::write(out.join("docs/a"), "mine").unwrap();
+        let n = VfsRouter::new()
+            .copy_dir_out(
+                &format!("{}/docs", zip_path.display()),
+                &out.join("docs"),
+                false,
+                &|| false,
+            )
+            .unwrap();
+
+        assert_eq!(n, 1);
+        assert_eq!(read(&out.join("docs/a")), "mine");
+        assert_eq!(read(&out.join("docs/z.txt")), "z");
+    }
+
+    fn tar_with(
+        entries: &[(&str, tar::EntryType, &str, Option<&str>)],
+    ) -> (tempfile::TempDir, String) {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar_path = tmp.path().join("t.tar");
+        let mut b = tar::Builder::new(std::fs::File::create(&tar_path).unwrap());
+        for (name, kind, body, link) in entries {
+            let mut h = tar::Header::new_old();
+            h.set_entry_type(*kind);
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            if let Some(link) = link {
+                h.set_link_name(link).unwrap();
+            }
+            h.set_path(name).unwrap();
+            h.set_cksum();
+            b.append(&h, body.as_bytes()).unwrap();
+        }
+        b.into_inner().unwrap();
+        let src = format!("{}/docs", tar_path.display());
+        (tmp, src)
+    }
+
+    #[test]
+    fn old_tar_folders_with_a_slash_stay_folders() {
+        let (tmp, src) = tar_with(&[("docs/empty/", tar::EntryType::Regular, "", None)]);
+        let out = tmp.path().join("docs");
+        VfsRouter::new()
+            .copy_dir_out(&src, &out, true, &|| false)
+            .unwrap();
+        assert!(out.join("empty").is_dir());
+    }
+
+    #[test]
+    fn hard_links_copy_the_linked_file() {
+        let (tmp, src) = tar_with(&[
+            ("docs/a.txt", tar::EntryType::Regular, "same", None),
+            ("docs/b.txt", tar::EntryType::Link, "", Some("docs/a.txt")),
+        ]);
+        let out = tmp.path().join("docs");
+        let n = VfsRouter::new()
+            .copy_dir_out(&src, &out, true, &|| false)
+            .unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(read(&out.join("b.txt")), "same");
+    }
+
+    #[test]
+    fn a_hard_link_out_of_the_folder_is_an_error() {
+        let (tmp, src) = tar_with(&[
+            ("other.txt", tar::EntryType::Regular, "x", None),
+            ("docs/b.txt", tar::EntryType::Link, "", Some("other.txt")),
+        ]);
+        let err = VfsRouter::new()
+            .copy_dir_out(&src, &tmp.path().join("docs"), true, &|| false)
+            .unwrap_err();
+        assert!(err.to_string().contains("hard link"), "{err}");
+    }
+
+    #[test]
+    fn replace_reports_a_file_where_the_folder_goes() {
+        let (tmp, src) = tar_with(&[("docs/a.txt", tar::EntryType::Regular, "a", None)]);
+        let out = tmp.path().join("docs");
+        std::fs::write(&out, "file").unwrap();
+        let router = VfsRouter::new();
+        assert!(router.copy_dir_out(&src, &out, true, &|| false).is_err());
+        assert_eq!(
+            router.copy_dir_out(&src, &out, false, &|| false).unwrap(),
+            0
+        );
+        assert_eq!(read(&out), "file");
+    }
+
+    #[test]
+    fn unsafe_names_are_not_plain() {
+        for bad in ["", ".", "..", "a/b", "a\\b"] {
+            assert!(!super::is_plain_name(bad), "{bad}");
+        }
+        assert!(super::is_plain_name("report (2).txt"));
+        assert_eq!(super::is_plain_name("C:"), !cfg!(windows));
+    }
+
+    #[test]
+    fn an_archive_cannot_write_outside_the_destination() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("evil.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("docs/ok.txt", opts).unwrap();
+        w.write_all(b"ok").unwrap();
+        w.start_file("docs/../../escaped.txt", opts).unwrap();
+        w.write_all(b"bad").unwrap();
+        w.finish().unwrap();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let result = VfsRouter::new().copy_dir_out(
+            &format!("{}/docs", zip_path.display()),
+            &out.join("docs"),
+            true,
+            &|| false,
+        );
+
+        assert!(result.is_err());
+        assert!(!tmp.path().join("escaped.txt").exists());
+        assert!(!out.join("escaped.txt").exists());
+    }
     #[test]
     fn real_folders_with_archive_names_stay_local() {
         let tmp = tempfile::tempdir().unwrap();
