@@ -8,9 +8,11 @@ use oryn_core::format::{fmt_size, list_date_text, rfc3339_millis, row_date_text}
 use oryn_core::ui::arrange::{
     ArrangeEntry, FoldersOnTop, SortField, SortOrder, arrange, short_extension,
 };
+use oryn_core::ui::marking::{PickMode, RangeMarker};
 use oryn_core::ui::selection::{Entry, Selection};
 
 use crate::actions::*;
+use crate::click_keys::ClickKeys;
 use crate::icons::{file_icon, thumbnail};
 use crate::theme::{Palette, black_alpha, hex, palette, tag_color, white_alpha, with_alpha};
 
@@ -87,7 +89,7 @@ impl DragItem {
     fn paths(&self, cx: &App) -> Vec<PathBuf> {
         if let Some(pane) = self.source.upgrade() {
             let pane = pane.read(cx);
-            if pane.path == self.dir && pane.selection.contains(&self.name) {
+            if pane.marked_in(&self.dir, &self.name) {
                 return pane.targets();
             }
         }
@@ -133,7 +135,17 @@ struct Column {
     rows: Vec<Row>,
     cursor: Option<usize>,
     scroll: UniformListScrollHandle,
+    selection: Selection,
+    marker: RangeMarker,
 }
+
+struct MarkScope<'a> {
+    rows: &'a [Row],
+    selection: &'a mut Selection,
+    marker: &'a mut RangeMarker,
+}
+
+type Step = fn(&mut FilePane, &mut Window, &mut Context<FilePane>);
 
 impl Column {
     fn new(path: PathBuf, rows: Vec<Row>) -> Self {
@@ -142,6 +154,8 @@ impl Column {
             rows,
             cursor: None,
             scroll: UniformListScrollHandle::new(),
+            selection: Selection::default(),
+            marker: RangeMarker::default(),
         }
     }
 
@@ -281,6 +295,7 @@ pub struct FilePane {
     all_rows: Vec<Row>,
     pub cursor: usize,
     pub selection: Selection,
+    marker: RangeMarker,
     pub order: SortOrder,
     pub folders_on_top: FoldersOnTop,
     pub focus: FocusHandle,
@@ -317,6 +332,7 @@ impl FilePane {
             all_rows: Vec::new(),
             cursor: 0,
             selection: Selection::default(),
+            marker: RangeMarker::default(),
             order: SortOrder::default(),
             folders_on_top: FoldersOnTop::default(),
             focus: cx.focus_handle(),
@@ -439,6 +455,7 @@ impl FilePane {
         self.cursor = focus_name
             .and_then(|n| self.rows.iter().position(|r| r.name.as_ref() == n))
             .unwrap_or(0);
+        self.marker.reset();
         self.scroll
             .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
         self.reset_columns();
@@ -447,6 +464,7 @@ impl FilePane {
     pub fn set_view(&mut self, view: ViewMode) {
         if self.view != view {
             self.view = view;
+            self.marker.reset();
             self.reset_columns();
         }
     }
@@ -477,6 +495,11 @@ impl FilePane {
                 .unwrap_or_default()
         };
         let keep_ix = if same_root { self.col_ix } else { 0 };
+        let kept: Vec<(PathBuf, Selection)> = std::mem::take(&mut self.columns)
+            .into_iter()
+            .filter(|_| same_root)
+            .map(|c| (c.path, c.selection))
+            .collect();
         let root: Vec<Row> = self.rows.iter().filter(|r| !r.is_parent).cloned().collect();
         self.columns = vec![Column::new(self.path.clone(), root)];
         for (depth, name) in chain.iter().enumerate() {
@@ -489,6 +512,12 @@ impl FilePane {
             col.cursor = Some(ix);
             col.scroll.scroll_to_item(ix, ScrollStrategy::Center);
             self.expand_from(depth);
+        }
+        for col in self.columns.iter_mut().skip(1) {
+            if let Some((_, sel)) = kept.iter().find(|(path, _)| *path == col.path) {
+                col.selection = sel.clone();
+                col.selection.retain(&col.rows);
+            }
         }
         self.col_ix = keep_ix.min(self.columns.len() - 1);
     }
@@ -667,11 +696,115 @@ impl FilePane {
             .map(|r| (r.name.to_string(), r.is_dir))
     }
 
+    fn marks(&self) -> (&[Row], &Selection) {
+        if self.view == ViewMode::Columns
+            && self.col_ix > 0
+            && let Some(col) = self.columns.get(self.col_ix)
+        {
+            return (&col.rows, &col.selection);
+        }
+        (&self.all_rows, &self.selection)
+    }
+
+    fn marks_mut(&mut self) -> (&[Row], &mut Selection) {
+        let ci = self.col_ix;
+        let in_columns = self.view == ViewMode::Columns && ci > 0;
+        match self.columns.get_mut(ci) {
+            Some(col) if in_columns => (&col.rows, &mut col.selection),
+            _ => (&self.all_rows, &mut self.selection),
+        }
+    }
+
+    fn scope(&mut self) -> Option<MarkScope<'_>> {
+        if self.view != ViewMode::Columns {
+            return Some(MarkScope {
+                rows: &self.rows,
+                selection: &mut self.selection,
+                marker: &mut self.marker,
+            });
+        }
+        let ci = self.col_ix;
+        let col = self.columns.get_mut(ci)?;
+        let (selection, marker) = if ci == 0 {
+            (&mut self.selection, &mut self.marker)
+        } else {
+            (&mut col.selection, &mut col.marker)
+        };
+        Some(MarkScope {
+            rows: &col.rows,
+            selection,
+            marker,
+        })
+    }
+
+    fn active_cursor(&self) -> usize {
+        if self.view == ViewMode::Columns {
+            return self.col_current().unwrap_or(0);
+        }
+        self.cursor
+    }
+
+    fn pick(&mut self, from: usize, target: usize, mode: PickMode) {
+        if let Some(scope) = self.scope() {
+            scope
+                .marker
+                .pick(scope.selection, scope.rows, from, target, mode);
+        }
+    }
+
+    fn reset_anchor(&mut self) {
+        if let Some(scope) = self.scope() {
+            scope.marker.reset();
+        }
+    }
+
+    pub fn has_marks(&self) -> bool {
+        !self.marks().1.is_empty()
+    }
+
+    fn marked_in(&self, dir: &Path, name: &str) -> bool {
+        self.op_dir() == dir && self.marks().1.contains(name)
+    }
+
+    fn column_marked(&self, ci: usize, name: &str) -> bool {
+        if ci == 0 {
+            return self.selection.contains(name);
+        }
+        self.columns
+            .get(ci)
+            .is_some_and(|c| c.selection.contains(name))
+    }
+
+    pub fn click_row(&mut self, ix: usize, modifiers: Modifiers, cx: &mut Context<Self>) {
+        let mode = PickMode::from_keys(&ClickKeys::new(modifiers));
+        self.pick(self.cursor, ix, mode);
+        self.set_cursor(ix, cx);
+    }
+
+    pub fn click_column(
+        &mut self,
+        ci: usize,
+        ri: usize,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if ci >= self.columns.len() {
+            return;
+        }
+        if ci != self.col_ix {
+            self.col_ix = ci;
+            self.reset_anchor();
+        }
+        let mode = PickMode::from_keys(&ClickKeys::new(modifiers));
+        self.pick(self.active_cursor(), ri, mode);
+        self.col_select(ci, ri, cx);
+    }
+
     pub fn targets(&self) -> Vec<PathBuf> {
         let dir = self.op_dir();
-        let in_root = dir == self.path;
-        if in_root && !self.selection.is_empty() {
-            let mut names: Vec<&str> = self.selection.names().collect();
+        let (_, selection) = self.marks();
+        if !selection.is_empty() {
+            let mut names: Vec<&str> = selection.names().collect();
             names.sort_unstable();
             return names.into_iter().map(|n| dir.join(n)).collect();
         }
@@ -715,6 +848,11 @@ impl FilePane {
 
     pub fn clear_marks(&mut self) {
         self.selection.clear();
+        self.marker.reset();
+        for col in &mut self.columns {
+            col.selection.clear();
+            col.marker.reset();
+        }
     }
 
     fn drag_item(&self, dir: PathBuf, row: &Row, cx: &Context<Self>) -> DragItem {
@@ -773,17 +911,22 @@ impl FilePane {
     }
 
     pub fn apply_mask(&mut self, mask: &str, selecting: bool, cx: &mut Context<Self>) {
-        let text = self.selection.apply_mask(&self.all_rows, mask, selecting);
+        let (rows, selection) = self.marks_mut();
+        let text = selection.apply_mask(rows, mask, selecting);
+        self.reset_anchor();
         self.report(text, cx);
     }
 
     fn invert_selection(&mut self, _: &InvertSelection, _: &mut Window, cx: &mut Context<Self>) {
-        let text = self.selection.invert(&self.all_rows);
+        let (rows, selection) = self.marks_mut();
+        let text = selection.invert(rows);
+        self.reset_anchor();
         self.report(text, cx);
     }
 
     fn clear_selection(&mut self, _: &ClearSelection, _: &mut Window, cx: &mut Context<Self>) {
-        let text = self.selection.clear();
+        let text = self.marks_mut().1.clear();
+        self.reset_anchor();
         self.report(text, cx);
     }
 
@@ -793,11 +936,12 @@ impl FilePane {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let cursor = self.rows.get(self.cursor);
-        let text = self
-            .selection
-            .select_by_extension(&self.all_rows, cursor)
+        let cursor = self.cursor_row().cloned();
+        let (rows, selection) = self.marks_mut();
+        let text = selection
+            .select_by_extension(rows, cursor.as_ref())
             .unwrap_or_else(|| "Put the cursor on a file first.".to_string());
+        self.reset_anchor();
         self.report(text, cx);
     }
 
@@ -877,8 +1021,16 @@ impl FilePane {
             .into()
     }
 
+    fn cursor_row(&self) -> Option<&Row> {
+        if self.view == ViewMode::Columns {
+            return self.columns.get(self.col_ix).and_then(Column::selected);
+        }
+        self.rows.get(self.cursor)
+    }
+
     pub fn marked_summary(&self) -> (usize, u64) {
-        let sum = self.selection.summary(&self.all_rows);
+        let (rows, selection) = self.marks();
+        let sum = selection.summary(rows);
         (sum.sel_count, sum.sel_bytes)
     }
 
@@ -946,7 +1098,21 @@ impl FilePane {
         self.cursor_file()
     }
 
-    fn move_up(&mut self, _: &MoveUp, _: &mut Window, cx: &mut Context<Self>) {
+    fn walk(&mut self, step: Step, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !extend {
+            step(self, window, cx);
+            self.reset_anchor();
+            return;
+        }
+        let from = self.active_cursor();
+        step(self, window, cx);
+        let target = self.active_cursor();
+        self.pick(from, target, PickMode::Extend);
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn step_up(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.view == ViewMode::Columns {
             return self.col_step(-1, cx);
         }
@@ -956,7 +1122,7 @@ impl FilePane {
         }
     }
 
-    fn move_down(&mut self, _: &MoveDown, _: &mut Window, cx: &mut Context<Self>) {
+    fn step_down(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.view == ViewMode::Columns {
             return self.col_step(1, cx);
         }
@@ -966,7 +1132,7 @@ impl FilePane {
         }
     }
 
-    fn move_left(&mut self, _: &MoveLeft, _: &mut Window, cx: &mut Context<Self>) {
+    fn step_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         match self.view {
             ViewMode::Grid => self.set_cursor(self.cursor.saturating_sub(1), cx),
             ViewMode::Columns => self.col_left(cx),
@@ -974,7 +1140,7 @@ impl FilePane {
         }
     }
 
-    fn move_right(&mut self, _: &MoveRight, _: &mut Window, cx: &mut Context<Self>) {
+    fn step_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         match self.view {
             ViewMode::Grid => self.set_cursor(self.cursor + 1, cx),
             ViewMode::Columns => self.col_right(cx),
@@ -982,7 +1148,7 @@ impl FilePane {
         }
     }
 
-    fn page_up(&mut self, _: &PageUp, window: &mut Window, cx: &mut Context<Self>) {
+    fn step_page_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.page_rows(window);
         if self.view == ViewMode::Columns {
             return self.col_step(-(n as isize), cx);
@@ -990,7 +1156,7 @@ impl FilePane {
         self.set_cursor(self.cursor.saturating_sub(n), cx);
     }
 
-    fn page_down(&mut self, _: &PageDown, window: &mut Window, cx: &mut Context<Self>) {
+    fn step_page_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let n = self.page_rows(window);
         if self.view == ViewMode::Columns {
             return self.col_step(n as isize, cx);
@@ -998,38 +1164,107 @@ impl FilePane {
         self.set_cursor(self.cursor + n, cx);
     }
 
-    fn home(&mut self, _: &MoveHome, _: &mut Window, cx: &mut Context<Self>) {
+    fn step_home(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.view == ViewMode::Columns {
             return self.col_select(self.col_ix, 0, cx);
         }
         self.set_cursor(0, cx);
     }
 
-    fn end(&mut self, _: &MoveEnd, _: &mut Window, cx: &mut Context<Self>) {
+    fn step_end(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.view == ViewMode::Columns {
             return self.col_select(self.col_ix, self.col_len(), cx);
         }
         self.set_cursor(usize::MAX, cx);
     }
 
-    fn toggle_mark(&mut self, _: &ToggleMark, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(row) = self.rows.get(self.cursor)
-            && !row.is_parent
-        {
-            let name = row.name.clone();
-            self.selection.toggle(&name);
-            self.notice = None;
+    fn move_up(&mut self, _: &MoveUp, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_up, false, w, cx);
+    }
+
+    fn move_down(&mut self, _: &MoveDown, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_down, false, w, cx);
+    }
+
+    fn move_left(&mut self, _: &MoveLeft, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_left, false, w, cx);
+    }
+
+    fn move_right(&mut self, _: &MoveRight, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_right, false, w, cx);
+    }
+
+    fn page_up(&mut self, _: &PageUp, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_page_up, false, w, cx);
+    }
+
+    fn page_down(&mut self, _: &PageDown, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_page_down, false, w, cx);
+    }
+
+    fn home(&mut self, _: &MoveHome, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_home, false, w, cx);
+    }
+
+    fn end(&mut self, _: &MoveEnd, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_end, false, w, cx);
+    }
+
+    fn select_up(&mut self, _: &SelectUp, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_up, true, w, cx);
+    }
+
+    fn select_down(&mut self, _: &SelectDown, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_down, true, w, cx);
+    }
+
+    fn select_left(&mut self, _: &SelectLeft, w: &mut Window, cx: &mut Context<Self>) {
+        if self.view == ViewMode::Grid {
+            self.walk(Self::step_left, true, w, cx);
         }
-        self.set_cursor(self.cursor + 1, cx);
+    }
+
+    fn select_right(&mut self, _: &SelectRight, w: &mut Window, cx: &mut Context<Self>) {
+        if self.view == ViewMode::Grid {
+            self.walk(Self::step_right, true, w, cx);
+        }
+    }
+
+    fn select_page_up(&mut self, _: &SelectPageUp, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_page_up, true, w, cx);
+    }
+
+    fn select_page_down(&mut self, _: &SelectPageDown, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_page_down, true, w, cx);
+    }
+
+    fn select_home(&mut self, _: &SelectHome, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_home, true, w, cx);
+    }
+
+    fn select_end(&mut self, _: &SelectEnd, w: &mut Window, cx: &mut Context<Self>) {
+        self.walk(Self::step_end, true, w, cx);
+    }
+
+    fn toggle_mark(&mut self, _: &ToggleMark, w: &mut Window, cx: &mut Context<Self>) {
+        let at = self.active_cursor();
+        if let Some(scope) = self.scope() {
+            scope.selection.toggle_at(scope.rows, at);
+        }
+        self.notice = None;
+        self.walk(Self::step_down, false, w, cx);
+        cx.notify();
     }
 
     fn mark_all(&mut self, _: &MarkAll, _: &mut Window, cx: &mut Context<Self>) {
-        let sum = self.selection.summary(&self.all_rows);
+        let (rows, selection) = self.marks_mut();
+        let sum = selection.summary(rows);
         if sum.sel_count == sum.total_files + sum.total_dirs {
-            self.selection.clear();
+            selection.clear();
         } else {
-            self.selection.select_all(&self.all_rows);
+            selection.select_all(rows);
         }
+        self.reset_anchor();
         cx.notify();
     }
 
@@ -1181,7 +1416,7 @@ impl FilePane {
             })
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
-                this.set_cursor(ix, cx);
+                this.click_row(ix, ev.modifiers(), cx);
                 if ev.click_count() >= 2 {
                     this.open_at(ix, cx);
                 }
@@ -1305,12 +1540,15 @@ impl FilePane {
         let col = &self.columns[ci];
         let row = &col.rows[ri];
         let selected = col.cursor == Some(ri);
-        let strong = selected && active && ci == self.col_ix;
+        let marked = self.column_marked(ci, &row.name);
+        let lit = marked || (selected && active && ci == self.col_ix);
+        let strong = lit && (marked || !self.has_marks() || ci != self.col_ix);
         div()
             .id(ri)
+            .debug_selector(|| format!("col-{ci}-{}", row.name))
             .role(Role::ListItem)
             .aria_label(row.name.clone())
-            .aria_selected(selected)
+            .aria_selected(selected || marked)
             .flex()
             .items_center()
             .gap(px(6.0))
@@ -1320,11 +1558,16 @@ impl FilePane {
             .px(px(10.0))
             .rounded(px(6.0))
             .when(strong, |d| d.bg(p.accent_soft))
-            .when(selected && !strong, |d| d.bg(white_alpha(0.08)))
-            .when(!selected, |d| d.hover(|s| s.bg(white_alpha(0.04))))
+            .when(lit && !strong, |d| {
+                d.bg(white_alpha(0.08))
+                    .border_1()
+                    .border_color(with_alpha(p.accent, 0.6))
+            })
+            .when(selected && !lit, |d| d.bg(white_alpha(0.08)))
+            .when(!selected && !lit, |d| d.hover(|s| s.bg(white_alpha(0.04))))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
-                this.col_select(ci, ri, cx);
+                this.click_column(ci, ri, ev.modifiers(), cx);
                 if ev.click_count() >= 2 {
                     this.col_open(cx);
                 }
@@ -1580,7 +1823,7 @@ impl FilePane {
             })
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
-                this.set_cursor(ix, cx);
+                this.click_row(ix, ev.modifiers(), cx);
                 if ev.click_count() >= 2 {
                     this.open_at(ix, cx);
                 }
@@ -1763,6 +2006,14 @@ impl Render for FilePane {
             .on_action(cx.listener(Self::page_down))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::select_up))
+            .on_action(cx.listener(Self::select_down))
+            .on_action(cx.listener(Self::select_left))
+            .on_action(cx.listener(Self::select_right))
+            .on_action(cx.listener(Self::select_page_up))
+            .on_action(cx.listener(Self::select_page_down))
+            .on_action(cx.listener(Self::select_home))
+            .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::toggle_mark))
             .on_action(cx.listener(Self::mark_all))
             .on_action(cx.listener(Self::invert_selection))

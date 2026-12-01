@@ -2,6 +2,7 @@
 
 mod actions;
 mod chrome;
+mod click_keys;
 mod document;
 mod icons;
 mod media;
