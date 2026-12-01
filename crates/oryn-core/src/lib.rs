@@ -2,6 +2,7 @@
 
 pub mod archive;
 pub mod batch;
+pub mod bookmarks;
 pub mod compare;
 pub mod disk_space;
 pub mod events;

@@ -116,6 +116,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("star", "Add to Favourites", "Ctrl+D", || {
         Box::new(AddFavorite)
     }),
+    ("bookmark", "Add Bookmark\u{2026}", "Ctrl+Shift+B", || {
+        Box::new(AddBookmark)
+    }),
     ("eye-off", "Show or Hide Hidden Files", "Ctrl+H", || {
         Box::new(ToggleHidden)
     }),

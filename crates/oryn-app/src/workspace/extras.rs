@@ -101,6 +101,64 @@ impl Workspace {
         self.set_favorite(path.to_path_buf(), false, cx);
     }
 
+    pub(super) fn add_bookmark(
+        &mut self,
+        _: &AddBookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only(cx) {
+            return;
+        }
+        let pane = self.active_pane().read(cx);
+        let dir = pane.op_dir();
+        let item = pane.cursor_entry().map(|(name, _)| name);
+        let prefill = oryn_core::bookmarks::suggest_name(&dir, item.as_deref());
+        self.open_dialog(Dialog::AddBookmark { dir, item }, &prefill, window, cx);
+    }
+
+    pub(super) fn open_rename_bookmark(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(name) = self.bookmarks.list.get(index).map(|b| b.name.clone()) else {
+            return;
+        };
+        self.open_dialog(Dialog::RenameBookmark { index }, &name, window, cx);
+    }
+
+    pub(super) fn remove_bookmark(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.bookmarks.remove(index);
+        self.bookmarks.save();
+        cx.notify();
+    }
+
+    pub(super) fn open_bookmark(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bookmark) = self.bookmarks.list.get(index).cloned() else {
+            return;
+        };
+        if !bookmark.dir.is_dir() {
+            self.report(
+                format!("The folder for \u{201c}{}\u{201d} is gone.", bookmark.name),
+                cx,
+            );
+            return;
+        }
+        let target = bookmark.target();
+        if bookmark.item.is_some() && target.symlink_metadata().is_ok() {
+            self.with_pane(window, cx, |p, cx| p.reveal(&target, cx));
+        } else {
+            self.go_to(bookmark.dir, window, cx);
+        }
+    }
+
     pub(super) fn remember_paths(&mut self, cx: &mut Context<Self>) {
         let keep = |p: &Path| (p.is_dir()).then(|| p.to_string_lossy().into_owned());
         let left = keep(&self.pane(0).read(cx).path);
@@ -452,6 +510,11 @@ impl Workspace {
     #[cfg(test)]
     pub fn favorite_paths(&self) -> Vec<PathBuf> {
         self.favorites.paths.clone()
+    }
+
+    #[cfg(test)]
+    pub fn bookmark_list(&self) -> Vec<oryn_core::bookmarks::Bookmark> {
+        self.bookmarks.list.clone()
     }
 
     #[cfg(test)]

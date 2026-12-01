@@ -41,6 +41,7 @@ const TRAFFIC_LIGHTS: f32 = 78.0;
 
 pub struct Workspace {
     favorites: oryn_core::favorites::Favorites,
+    bookmarks: oryn_core::bookmarks::Bookmarks,
     profiles: Vec<oryn_core::services::remote::profile::RemoteProfile>,
     clipboard: Option<(oryn_core::batch::BatchKind, Vec<PathBuf>)>,
     info_task: Option<Task<()>>,
@@ -226,6 +227,7 @@ impl Workspace {
         let check = settings.check_updates;
         let mut this = Self {
             favorites: oryn_core::favorites::Favorites::load(&home_dir()),
+            bookmarks: oryn_core::bookmarks::Bookmarks::load(),
             profiles: oryn_core::services::remote::profile::load_profiles().unwrap_or_default(),
             clipboard: None,
             info_task: None,
@@ -731,6 +733,78 @@ impl Workspace {
                 .into_any_element()
             })
             .collect();
+        let bookmark_hint = if cfg!(target_os = "macos") {
+            "Press Cmd+Shift+B to bookmark a place"
+        } else {
+            "Press Ctrl+Shift+B to bookmark a place"
+        };
+        let bookmarks: Vec<AnyElement> = self
+            .bookmarks
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let group = SharedString::from(format!("bookmark-group-{i}"));
+                let rename_group = group.clone();
+                let remove_group = group.clone();
+                let exists = b.dir.is_dir();
+                Self::sidebar_item(
+                    ("bookmark", i),
+                    b.name.clone().into(),
+                    icon("bookmark", 16.0, p.text_sidebar).into_any_element(),
+                    false,
+                    p,
+                )
+                .debug_selector(|| format!("bookmark-{i}"))
+                .group(group)
+                .when(!exists, |d| d.opacity(0.45))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_bookmark(i, window, cx)))
+                .child(
+                    div()
+                        .id(("bookmark-rename", i))
+                        .debug_selector(|| format!("bookmark-rename-{i}"))
+                        .role(Role::Button)
+                        .aria_label("Rename bookmark")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.0))
+                        .rounded(px(4.0))
+                        .text_color(p.text_muted)
+                        .opacity(0.0)
+                        .group_hover(rename_group, |s| s.opacity(1.0))
+                        .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.open_rename_bookmark(i, window, cx)
+                        }))
+                        .child(icon("pencil", 12.0, p.text_muted)),
+                )
+                .child(
+                    div()
+                        .id(("bookmark-remove", i))
+                        .debug_selector(|| format!("bookmark-remove-{i}"))
+                        .role(Role::Button)
+                        .aria_label("Remove bookmark")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(18.0))
+                        .rounded(px(4.0))
+                        .text_size(px(13.0))
+                        .text_color(p.text_muted)
+                        .opacity(0.0)
+                        .group_hover(remove_group, |s| s.opacity(1.0))
+                        .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.remove_bookmark(i, cx);
+                        }))
+                        .child("\u{00d7}"),
+                )
+                .into_any_element()
+            })
+            .collect();
         let servers: Vec<AnyElement> = self
             .profiles
             .iter()
@@ -842,6 +916,21 @@ impl Workspace {
                         d.children(favs).when(self.favorites.paths.is_empty(), |d| {
                             d.child(Self::sidebar_hint("Press + to add this folder", p))
                         })
+                    })
+                    .child(self.section_header(
+                        "bookmarks",
+                        "Bookmarks",
+                        Some(("Add a bookmark", |this, w, cx| {
+                            this.add_bookmark(&AddBookmark, w, cx)
+                        })),
+                        p,
+                        cx,
+                    ))
+                    .when(!self.is_collapsed("bookmarks"), |d| {
+                        d.children(bookmarks)
+                            .when(self.bookmarks.list.is_empty(), |d| {
+                                d.child(Self::sidebar_hint(bookmark_hint, p))
+                            })
                     })
                     .child(self.section_header("locations", "Locations", None, p, cx))
                     .when(!self.is_collapsed("locations"), |d| {
@@ -1665,6 +1754,7 @@ impl Workspace {
             )
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(Self::add_favorite))
+            .on_action(cx.listener(Self::add_bookmark))
             .on_action(cx.listener(Self::toggle_current_favorite))
             .on_action(cx.listener(Self::toggle_hidden))
             .on_action(cx.listener(|this, _: &SortByName, w, cx| {
