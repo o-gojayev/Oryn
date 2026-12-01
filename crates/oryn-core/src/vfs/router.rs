@@ -1,4 +1,7 @@
-use anyhow::Result;
+use anyhow::{anyhow, Result};
+use std::path::Path;
+
+use crate::fs_safe::SafeRoot;
 
 use crate::vfs::providers::{local::LocalProvider, tar::TarProvider, zip::ZipProvider};
 use crate::vfs::types::{FileItem, VirtualFileSystem};
@@ -25,6 +28,49 @@ impl VfsRouter {
             RouteKind::Local => &self.local,
         }
     }
+}
+
+impl VfsRouter {
+    pub fn copy_dir_out(&self, src: &str, dst: &Path, overwrite: bool) -> Result<u64> {
+        let (Some(parent), Some(name)) = (dst.parent(), dst.file_name()) else {
+            return Err(anyhow!("Invalid destination {}", dst.display()));
+        };
+        let root = SafeRoot::open(parent)?;
+        self.copy_dir_into(&root, src, Path::new(name), overwrite)
+    }
+
+    fn copy_dir_into(
+        &self,
+        root: &SafeRoot,
+        src: &str,
+        rel: &Path,
+        overwrite: bool,
+    ) -> Result<u64> {
+        root.create_dir_all(rel)?;
+        let mut copied = 0;
+        for item in self.read_dir(src)? {
+            if !is_plain_name(&item.base) {
+                return Err(anyhow!("Unsafe name inside the archive: {}", item.base));
+            }
+            let child_src = format!("{}/{}", src.trim_end_matches(['/', '\\']), item.base);
+            let child_rel = rel.join(&item.base);
+            if item.is_dir {
+                copied += self.copy_dir_into(root, &child_src, &child_rel, overwrite)?;
+                continue;
+            }
+            let target = root.resolved_path(&child_rel)?;
+            if !overwrite && target.symlink_metadata().is_ok() {
+                continue;
+            }
+            self.extract_to(&child_src, &target)?;
+            copied += 1;
+        }
+        Ok(copied)
+    }
+}
+
+fn is_plain_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
 }
 
 impl Default for VfsRouter {
@@ -89,7 +135,80 @@ impl VirtualFileSystem for VfsRouter {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_archive_file, is_virtual, route_kind, RouteKind};
+    use super::{is_archive_file, is_virtual, route_kind, RouteKind, VfsRouter};
+
+    fn read(path: &std::path::Path) -> String {
+        std::fs::read_to_string(path).unwrap()
+    }
+
+    #[test]
+    fn folders_copy_out_of_a_zip_with_everything_inside() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("pack.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, body) in [
+            ("site/index.html", "home"),
+            ("site/css/main.css", "body{}"),
+            ("site/css/fonts/a.woff", "font"),
+            ("other.txt", "no"),
+        ] {
+            w.start_file(name, opts).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.add_directory("site/empty/", opts).unwrap();
+        w.finish().unwrap();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let src = format!("{}/site", zip_path.display());
+        let n = VfsRouter::new()
+            .copy_dir_out(&src, &out.join("site"), true)
+            .unwrap();
+
+        assert_eq!(n, 3);
+        assert_eq!(read(&out.join("site/index.html")), "home");
+        assert_eq!(read(&out.join("site/css/main.css")), "body{}");
+        assert_eq!(read(&out.join("site/css/fonts/a.woff")), "font");
+        assert!(out.join("site/empty").is_dir());
+        assert!(!out.join("site/other.txt").exists());
+    }
+
+    #[test]
+    fn folders_copy_out_of_a_tar_and_keep_existing_files_when_asked() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar_path = tmp.path().join("pack.tar");
+        let mut b = tar::Builder::new(std::fs::File::create(&tar_path).unwrap());
+        for (name, body) in [("src/main.rs", "fn main(){}"), ("src/lib/mod.rs", "new")] {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(body.len() as u64);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, name, body.as_bytes()).unwrap();
+        }
+        b.into_inner().unwrap();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(out.join("src/lib")).unwrap();
+        std::fs::write(out.join("src/lib/mod.rs"), "mine").unwrap();
+        let src = format!("{}/src", tar_path.display());
+        let n = VfsRouter::new()
+            .copy_dir_out(&src, &out.join("src"), false)
+            .unwrap();
+
+        assert_eq!(n, 1);
+        assert_eq!(read(&out.join("src/main.rs")), "fn main(){}");
+        assert_eq!(read(&out.join("src/lib/mod.rs")), "mine");
+    }
+
+    #[test]
+    fn unsafe_names_are_not_plain() {
+        for bad in ["", ".", "..", "a/b", "a\\b", "C:"] {
+            assert!(!super::is_plain_name(bad), "{bad}");
+        }
+        assert!(super::is_plain_name("report (2).txt"));
+    }
 
     #[test]
     fn real_folders_with_archive_names_stay_local() {

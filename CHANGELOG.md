@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shift+click marks a range and Cmd+click (Ctrl+click on Windows and Linux) adds or removes a single item, in list, grid and column view. A plain click clears the marks.
 
 ### Fixed
+- Files and folders inside zip and tar archives show their modified date instead of "—".
+- Copying a folder out of an archive (F5, or Cmd+C then Cmd+V) copies everything inside it. "Keep existing" keeps files that are already in the destination and copies the rest.
 - Column view shows marked items, and Space, Cmd+A, invert, select by mask and select by extension work on the focused column, so copy, move, delete and drag act on everything marked there.
 
 ## [0.0.13] - 2026-11-24

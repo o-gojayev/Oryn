@@ -69,12 +69,19 @@ impl VirtualFileSystem for TarProvider {
 
         let mut dirs: Vec<FileItem> = Vec::new();
         let mut files: Vec<FileItem> = Vec::new();
-        let mut seen_dirs = std::collections::HashSet::new();
+        let mut seen_dirs: std::collections::HashMap<String, usize> = Default::default();
 
         for entry in archive.entries()? {
             let entry = entry?;
             let path_buf = entry.path()?;
             let name = path_buf.to_string_lossy().to_string();
+            let mtime = entry
+                .header()
+                .mtime()
+                .ok()
+                .and_then(|secs| chrono::DateTime::from_timestamp(secs as i64, 0))
+                .map(|d| d.to_rfc3339())
+                .unwrap_or_default();
 
             if name.starts_with(&inner_prefix) && name != inner_prefix {
                 let remainder = &name[inner_prefix.len()..];
@@ -84,14 +91,24 @@ impl VirtualFileSystem for TarProvider {
 
                 if let Some(slash_idx) = remainder.find('/') {
                     let dir_name = remainder[..slash_idx].to_string();
-                    if !seen_dirs.contains(&dir_name) {
-                        seen_dirs.insert(dir_name.clone());
+                    let own_entry = slash_idx + 1 == remainder.len();
+                    let date = if own_entry {
+                        mtime.clone()
+                    } else {
+                        String::new()
+                    };
+                    if let Some(known) = seen_dirs.get(&dir_name).map(|&i| &mut dirs[i]) {
+                        if own_entry {
+                            known.mtime = date;
+                        }
+                    } else {
+                        seen_dirs.insert(dir_name.clone(), dirs.len());
                         dirs.push(FileItem {
                             display: format!("/{}", dir_name),
                             base: dir_name,
                             is_dir: true,
                             size: None,
-                            mtime: "".to_string(),
+                            mtime: date,
                         });
                     }
                 } else {
@@ -99,14 +116,17 @@ impl VirtualFileSystem for TarProvider {
                     let base_name = remainder.to_string();
 
                     if is_dir {
-                        if !seen_dirs.contains(&base_name) {
-                            seen_dirs.insert(base_name.clone());
+                        let base_name = base_name.trim_end_matches('/').to_string();
+                        if let Some(known) = seen_dirs.get(&base_name).map(|&i| &mut dirs[i]) {
+                            known.mtime = mtime;
+                        } else {
+                            seen_dirs.insert(base_name.clone(), dirs.len());
                             dirs.push(FileItem {
                                 display: format!("/{}", base_name),
                                 base: base_name,
                                 is_dir: true,
                                 size: None,
-                                mtime: "".to_string(),
+                                mtime,
                             });
                         }
                     } else {
@@ -115,7 +135,7 @@ impl VirtualFileSystem for TarProvider {
                             base: base_name,
                             is_dir: false,
                             size: Some(entry.header().size()?),
-                            mtime: "".to_string(),
+                            mtime,
                         });
                     }
                 }
@@ -195,6 +215,36 @@ mod tests {
 
         builder.into_inner().unwrap().finish().unwrap();
         tar_path
+    }
+
+    #[test]
+    fn tar_entries_carry_their_dates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar_path = tmp.path().join("dated.tar");
+        let mut builder = tar::Builder::new(File::create(&tar_path).unwrap());
+        for (name, kind, body) in [
+            ("docs/", tar::EntryType::Directory, &b""[..]),
+            ("docs/a.txt", tar::EntryType::Regular, &b"a"[..]),
+            ("top.txt", tar::EntryType::Regular, &b"t"[..]),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(body.len() as u64);
+            header.set_mode(0o755);
+            header.set_mtime(1_700_000_000);
+            header.set_cksum();
+            builder.append_data(&mut header, name, body).unwrap();
+        }
+        builder.into_inner().unwrap();
+
+        let items = TarProvider.read_dir(tar_path.to_str().unwrap()).unwrap();
+        let names: Vec<&str> = items.iter().map(|i| i.base.as_str()).collect();
+        assert_eq!(names, vec!["docs", "top.txt"]);
+        for item in &items {
+            let d = chrono::DateTime::parse_from_rfc3339(&item.mtime)
+                .unwrap_or_else(|_| panic!("{} has date {:?}", item.base, item.mtime));
+            assert_eq!(d.timestamp(), 1_700_000_000);
+        }
     }
 
     #[test]
