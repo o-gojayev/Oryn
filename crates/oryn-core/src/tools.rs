@@ -1,5 +1,6 @@
 pub mod checksum;
 pub mod dircmp;
+pub mod filter;
 pub mod find;
 pub mod repo;
 pub mod tags;

@@ -441,6 +441,37 @@ fn the_filter_clears_from_its_button(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn search_shows_an_error_for_a_bad_size_or_date(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ShowSearch);
+    let search = cx.update(|cx| ws.read(cx).search_tool()).unwrap();
+    let size = cx.update(|cx| search.read(cx).size_field());
+    let modified = cx.update(|cx| search.read(cx).modified_field());
+    let status =
+        |cx: &mut TestAppContext| cx.update(|cx| search.read(cx).status_text().map(str::to_owned));
+
+    cx.update_window(window, |_, w, cx| {
+        size.update(cx, |s, cx| s.set_value(">10 XB".to_string(), w, cx))
+    })
+    .unwrap();
+    click(cx, window, "search-go");
+    assert_eq!(
+        status(cx).as_deref(),
+        Some("Size: Unknown size unit. Use B, kB, MB or GB.")
+    );
+
+    cx.update_window(window, |_, w, cx| {
+        size.update(cx, |s, cx| s.set_value(String::new(), w, cx));
+        modified.update(cx, |s, cx| s.set_value("7x".to_string(), w, cx))
+    })
+    .unwrap();
+    click(cx, window, "search-go");
+    assert!(status(cx).unwrap().starts_with("Modified: Use >2026-11-01"));
+}
+
+#[gpui_kit::test]
 fn git_status_and_tags_show_in_the_list(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
