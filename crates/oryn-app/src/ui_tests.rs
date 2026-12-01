@@ -1837,3 +1837,33 @@ fn f4_inside_an_archive_asks_to_extract_first(cx: &mut TestAppContext) {
         Some("Extract the file first to open it in another app.")
     );
 }
+
+#[gpui_kit::test]
+fn sidebar_drive_rows_open_each_mounted_volume(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, a, b) = dirs();
+    let one = tmp.path().join("one");
+    let two = tmp.path().join("two");
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&two).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let volume = |name: &str, mount: &PathBuf| oryn_core::stats::Volume {
+        name: name.into(),
+        mount: mount.clone(),
+        total: 100,
+        free: 40,
+        removable: false,
+    };
+    let volumes = vec![volume("One", &one), volume("Two", &two)];
+    cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes, cx)));
+    click(cx, window, "drive-1");
+    assert_eq!(pane_path(cx, &ws, 0), two);
+}
+
+#[gpui_kit::test]
+fn sidebar_shows_the_system_drive_without_volumes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, _ws) = open(cx, &a, &b);
+    let _ = bounds_of(cx, window, "system-drive");
+}

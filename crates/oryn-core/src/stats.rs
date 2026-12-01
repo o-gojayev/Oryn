@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use sysinfo::{Disks, System};
+use sysinfo::{Disk, Disks, System};
+
+use crate::tools::launch::Os;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
@@ -40,17 +42,7 @@ impl Sampler {
         self.system.refresh_cpu_usage();
         self.system.refresh_memory();
         self.disks.refresh(true);
-        let disks = self
-            .disks
-            .iter()
-            .map(|d| Volume {
-                name: d.name().to_string_lossy().into_owned(),
-                mount: d.mount_point().to_path_buf(),
-                total: d.total_space(),
-                free: d.available_space(),
-                removable: d.is_removable(),
-            })
-            .collect();
+        let disks = self.disks.iter().map(volume_of).collect();
         Snapshot {
             cpu: self.system.global_cpu_usage(),
             cores: self.system.cpus().iter().map(|c| c.usage()).collect(),
@@ -61,6 +53,64 @@ impl Sampler {
             disks: real_volumes(disks),
             uptime_secs: System::uptime().unwrap_or(0),
         }
+    }
+}
+
+fn volume_of(d: &Disk) -> Volume {
+    Volume {
+        name: d.name().to_string_lossy().into_owned(),
+        mount: d.mount_point().to_path_buf(),
+        total: d.total_space(),
+        free: d.available_space(),
+        removable: d.is_removable(),
+    }
+}
+
+pub fn list_volumes() -> Vec<Volume> {
+    match Disks::new_with_refreshed_list() {
+        Ok(disks) => real_volumes(disks.iter().map(volume_of).collect()),
+        Err(_) => Vec::new(),
+    }
+}
+
+pub fn volume_label(v: &Volume, os: Os) -> String {
+    let mount = v.mount.to_string_lossy();
+    let name = v.name.trim();
+    if mount == "/" {
+        match os {
+            Os::Linux => return "File System".into(),
+            Os::Mac if name.is_empty() => return "Macintosh HD".into(),
+            _ => {}
+        }
+    }
+    if let (Os::Windows, Some(letter)) = (os, drive_letter(&mount)) {
+        let base = if name.is_empty() { "Local Disk" } else { name };
+        return format!("{base} ({letter}:)");
+    }
+    if !name.is_empty() {
+        return name.into();
+    }
+    match v.mount.file_name() {
+        Some(folder) => folder.to_string_lossy().into_owned(),
+        None => mount.into_owned(),
+    }
+}
+
+fn drive_letter(mount: &str) -> Option<char> {
+    let mut chars = mount.chars();
+    match (chars.next(), chars.next()) {
+        (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => {
+            Some(letter.to_ascii_uppercase())
+        }
+        _ => None,
+    }
+}
+
+pub fn volume_icon(v: &Volume) -> &'static str {
+    if v.removable {
+        "usb"
+    } else {
+        "hard-drive"
     }
 }
 
@@ -164,6 +214,84 @@ mod tests {
             [PathBuf::from("/Volumes/a"), PathBuf::from("/Volumes/b")]
         );
         assert_eq!(kept[1].total, 10);
+    }
+
+    fn named(name: &str, mount: &str, removable: bool) -> Volume {
+        Volume {
+            name: name.into(),
+            mount: PathBuf::from(mount),
+            total: 100,
+            free: 40,
+            removable,
+        }
+    }
+
+    #[test]
+    fn volume_label_names_the_system_volume_per_os() {
+        assert_eq!(
+            volume_label(&named("", "/", false), Os::Linux),
+            "File System"
+        );
+        assert_eq!(
+            volume_label(&named("Macintosh HD", "/", false), Os::Mac),
+            "Macintosh HD"
+        );
+        assert_eq!(
+            volume_label(&named("", "/", false), Os::Mac),
+            "Macintosh HD"
+        );
+    }
+
+    #[test]
+    fn volume_label_uses_drive_letters_on_windows() {
+        assert_eq!(
+            volume_label(&named("", "C:\\", false), Os::Windows),
+            "Local Disk (C:)"
+        );
+        assert_eq!(
+            volume_label(&named("System", "C:\\", false), Os::Windows),
+            "System (C:)"
+        );
+        assert_eq!(
+            volume_label(&named("", "D:\\", true), Os::Windows),
+            "Local Disk (D:)"
+        );
+    }
+
+    #[test]
+    fn volume_label_falls_back_to_the_folder_name() {
+        assert_eq!(
+            volume_label(&named("USB", "/Volumes/USB", true), Os::Mac),
+            "USB"
+        );
+        assert_eq!(
+            volume_label(&named("", "/Volumes/USB", true), Os::Mac),
+            "USB"
+        );
+        assert_eq!(
+            volume_label(&named("", "/media/user/USB", true), Os::Linux),
+            "USB"
+        );
+        assert_eq!(
+            volume_label(&named("  ", "/mnt/data", false), Os::Linux),
+            "data"
+        );
+    }
+
+    #[test]
+    fn volume_label_shows_the_mount_as_a_last_resort() {
+        assert_eq!(volume_label(&named("", "/", false), Os::Windows), "/");
+    }
+
+    #[test]
+    fn volume_icon_marks_removable_drives() {
+        assert_eq!(volume_icon(&named("USB", "/Volumes/USB", true)), "usb");
+        assert_eq!(volume_icon(&named("", "/", false)), "hard-drive");
+    }
+
+    #[test]
+    fn list_volumes_reads_at_least_one_disk() {
+        assert!(!list_volumes().is_empty());
     }
 
     #[test]
