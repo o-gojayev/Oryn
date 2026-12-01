@@ -171,6 +171,17 @@ pub fn duplicate_name(base: &str, is_dir: bool, exists: impl Fn(&str) -> bool) -
     candidate
 }
 
+pub fn numbered_name(base: &str, is_dir: bool, exists: impl Fn(&str) -> bool) -> String {
+    let (stem, ext) = if is_dir { (base, "") } else { split_name(base) };
+    let mut counter = 2;
+    let mut candidate = format!("{stem} ({counter}){ext}");
+    while exists(&candidate) {
+        counter += 1;
+        candidate = format!("{stem} ({counter}){ext}");
+    }
+    candidate
+}
+
 pub fn validate_name(name: &str) -> Result<&str, String> {
     let name = name.trim();
     if name.is_empty() {
@@ -438,6 +449,22 @@ mod tests {
             problem: None,
         }];
         assert!(apply_plan(tmp.path(), &missing).is_err());
+    }
+
+    #[test]
+    fn numbered_names_count_up() {
+        let taken = ["report (2).txt"];
+        assert_eq!(
+            numbered_name("report.txt", false, |_| false),
+            "report (2).txt"
+        );
+        assert_eq!(
+            numbered_name("report.txt", false, |n| taken.contains(&n)),
+            "report (3).txt"
+        );
+        assert_eq!(numbered_name("dir.d", true, |_| false), "dir.d (2)");
+        assert_eq!(numbered_name("notes", false, |_| false), "notes (2)");
+        assert_eq!(numbered_name(".env", false, |_| false), ".env (2)");
     }
 
     #[test]

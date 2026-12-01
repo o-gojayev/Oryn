@@ -1366,3 +1366,127 @@ fn columns_mark_items_in_the_focused_column(cx: &mut TestAppContext) {
     cx.update(|cx| ws.read(cx).pane_at(0).update(cx, |p, _| p.clear_marks()));
     assert!(marked(cx, &ws).is_empty());
 }
+
+fn type_into_dialog(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    text: &str,
+) {
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.set_dialog_value(text, w, cx))
+    })
+    .unwrap();
+}
+
+fn dialog_error(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
+    cx.update(|cx| ws.read(cx).dialog_error())
+}
+
+fn dialog_text(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
+    cx.update(|cx| ws.read(cx).dialog_input_value(cx))
+}
+
+#[gpui_kit::test]
+fn copy_clash_can_keep_both(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(b.join("notes.txt"), "old").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_kind()), Some("transfer"));
+    assert!(overlays(cx, &ws).contains(&"dialog"));
+
+    click(cx, window, "dialog-Keep both");
+    cx.run_until_parked();
+    assert!(!overlays(cx, &ws).contains(&"dialog"));
+    assert_eq!(std::fs::read_to_string(b.join("notes.txt")).unwrap(), "old");
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes (2).txt")).unwrap(),
+        "hello"
+    );
+}
+
+#[gpui_kit::test]
+fn copy_clash_can_rename_the_copy(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(b.join("notes.txt"), "old").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+
+    click(cx, window, "dialog-Rename\u{2026}");
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).dialog_kind()),
+        Some("transfer-rename")
+    );
+    assert_eq!(dialog_text(cx, &ws), "notes (2).txt");
+
+    type_into_dialog(cx, window, &ws, "renamed.txt");
+    click(cx, window, "dialog-Copy");
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_kind()), None);
+    assert_eq!(
+        std::fs::read_to_string(b.join("renamed.txt")).unwrap(),
+        "hello"
+    );
+    assert_eq!(std::fs::read_to_string(b.join("notes.txt")).unwrap(), "old");
+}
+
+#[gpui_kit::test]
+fn rename_step_rejects_an_invalid_name(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(b.join("notes.txt"), "old").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    click(cx, window, "dialog-Rename\u{2026}");
+
+    type_into_dialog(cx, window, &ws, "bad/name.txt");
+    click(cx, window, "dialog-Copy");
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).dialog_kind()),
+        Some("transfer-rename")
+    );
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some("Names can't contain a slash.")
+    );
+    assert!(!b.join("bad").exists());
+    assert_eq!(std::fs::read_to_string(b.join("notes.txt")).unwrap(), "old");
+}
+
+#[gpui_kit::test]
+fn rename_step_rejects_a_name_already_taken(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(b.join("notes.txt"), "old").unwrap();
+    std::fs::write(b.join("taken.txt"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    click(cx, window, "dialog-Rename\u{2026}");
+
+    type_into_dialog(cx, window, &ws, "taken.txt");
+    click(cx, window, "dialog-Copy");
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).dialog_kind()),
+        Some("transfer-rename")
+    );
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some("\u{201c}taken.txt\u{201d} already exists.")
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.join("taken.txt")).unwrap(),
+        "other"
+    );
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 2);
+}

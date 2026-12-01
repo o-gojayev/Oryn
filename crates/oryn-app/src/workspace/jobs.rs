@@ -19,6 +19,7 @@ fn copy_out_of_archive(
     sources: &[PathBuf],
     dest: &std::path::Path,
     policy: OverwritePolicy,
+    renames: &[(PathBuf, String)],
     p: &Progress,
 ) -> BatchReport {
     use oryn_core::vfs::{VfsRouter, VirtualFileSystem};
@@ -34,8 +35,12 @@ fn copy_out_of_archive(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let target = dest.join(&name);
-        let overwrite = policy != OverwritePolicy::Skip;
+        let target_name = renames
+            .iter()
+            .find(|(path, _)| path == src)
+            .map_or_else(|| name.clone(), |(_, new)| new.clone());
+        let target = batch::destination(dest, src, &target_name, policy);
+        let overwrite = !policy.keeps_existing();
         let result = if super::dialog::virtual_dir(src) {
             router
                 .copy_dir_out(&src.to_string_lossy(), &target, overwrite, &|| {
@@ -147,6 +152,18 @@ impl Workspace {
         policy: OverwritePolicy,
         cx: &mut Context<Self>,
     ) {
+        self.start_batch_renamed(kind, sources, dest, policy, Vec::new(), cx);
+    }
+
+    pub(super) fn start_batch_renamed(
+        &mut self,
+        kind: BatchKind,
+        sources: Vec<PathBuf>,
+        dest: Option<PathBuf>,
+        policy: OverwritePolicy,
+        renames: Vec<(PathBuf, String)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy(cx) {
             return;
         }
@@ -167,7 +184,7 @@ impl Workspace {
             return self.run_job(
                 "Copying".into(),
                 kind,
-                move |p| copy_out_of_archive(&sources, &dest, policy, p),
+                move |p| copy_out_of_archive(&sources, &dest, policy, &renames, p),
                 cx,
             );
         }
@@ -175,7 +192,7 @@ impl Workspace {
         self.run_job(
             label,
             kind,
-            move |p| batch::run(kind, &sources, dest.as_deref(), policy, p),
+            move |p| batch::run_renamed(kind, &sources, dest.as_deref(), policy, &renames, p),
             cx,
         );
     }

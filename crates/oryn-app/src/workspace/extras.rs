@@ -409,6 +409,16 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn dialog_error(&self) -> Option<String> {
+        self.dialog_error.as_ref().map(|e| e.to_string())
+    }
+
+    #[cfg(test)]
+    pub fn dialog_input_value(&self, cx: &App) -> String {
+        self.dialog_input.read(cx).value().to_string()
+    }
+
+    #[cfg(test)]
     pub fn dialog_rows(&self) -> Vec<(String, String)> {
         match &self.dialog {
             Some(Dialog::Info { rows, .. }) => rows
