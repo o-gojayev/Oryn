@@ -50,6 +50,7 @@ On macOS, Ctrl in this table means Cmd unless a row says otherwise. Every comman
 | Ctrl+Shift+U | Find duplicate files |
 | Ctrl+Shift+K | SHA-256 and SHA-512 checksums |
 | Ctrl+Shift+S | Disk space |
+| Ctrl+Shift+Y | System stats: CPU, memory, swap, volumes and uptime |
 | Ctrl+Shift+R | SFTP |
 | Click a sidebar tag | Tag the selection and list tagged files |
 | Context menu, Compress to ZIP | Pack the selection into a `.zip` next to it |

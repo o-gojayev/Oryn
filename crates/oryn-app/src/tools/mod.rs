@@ -17,6 +17,7 @@ pub mod git;
 pub mod replace;
 pub mod search;
 pub mod sftp;
+pub mod stats;
 pub mod tags;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,10 +32,11 @@ pub enum ToolKind {
     Disk,
     Tags,
     Sftp,
+    Stats,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 10] = [
+    pub const ALL: [ToolKind; 11] = [
         ToolKind::Search,
         ToolKind::Replace,
         ToolKind::Git,
@@ -45,6 +47,7 @@ impl ToolKind {
         ToolKind::Disk,
         ToolKind::Tags,
         ToolKind::Sftp,
+        ToolKind::Stats,
     ];
 
     pub fn label(self) -> &'static str {
@@ -59,6 +62,7 @@ impl ToolKind {
             ToolKind::Disk => "Disk Space",
             ToolKind::Tags => "Tags",
             ToolKind::Sftp => "SFTP",
+            ToolKind::Stats => "System Stats",
         }
     }
 
@@ -74,6 +78,7 @@ impl ToolKind {
             ToolKind::Disk => "chart-pie",
             ToolKind::Tags => "tag",
             ToolKind::Sftp => "server",
+            ToolKind::Stats => "activity",
         }
     }
 }

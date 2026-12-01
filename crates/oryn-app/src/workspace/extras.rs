@@ -512,6 +512,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn stats_tool(&self) -> Option<Entity<crate::tools::stats::StatsTool>> {
+        self.tool.as_ref()?.stats()
+    }
+
+    #[cfg(test)]
     pub fn pane_at(&self, side: usize) -> Entity<crate::pane::FilePane> {
         self.pane(side).clone()
     }
