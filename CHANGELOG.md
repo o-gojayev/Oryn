@@ -10,12 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Search filters by size (for example `>10 MB`, `<500 kB` or `1 MB..5 MB`) and by modified date (for example `>2026-11-01`, `2026-11-01..2026-11-30` or `7d`). A size or date filter alone starts a search.
+- Copy and move conflicts offer Keep both, which adds a number to the new name ("name (2).txt"), and Rename…, which lets you type a new name for a single clashing item. Replace and Keep existing work as before, and Enter still picks Replace.
 - Quick View shows Markdown files either rendered or as source text. Use the Source tab or press R to switch.
 - Mark several items from the keyboard: Shift with Up, Down, Page Up, Page Down, Home or End marks a range, and Shift+Left or Shift+Right do the same in grid view.
 - Shift+click marks a range and Cmd+click (Ctrl+click on Windows and Linux) adds or removes a single item, in list, grid and column view. A plain click clears the marks.
 
 ### Fixed
 - Duplicates skips `.git` and other version control folders (`.hg`, `.svn`, `.bzr`, `.jj`, `_darcs`), so their object files no longer flood the results.
+- Files and folders inside zip and tar archives show their modified date instead of "—".
+- Copying a folder out of an archive (F5, or Cmd+C then Cmd+V) copies everything inside it. "Keep existing" keeps files that are already in the destination and copies the rest.
 - Column view shows marked items, and Space, Cmd+A, invert, select by mask and select by extension work on the focused column, so copy, move, delete and drag act on everything marked there.
 
 ## [0.0.13] - 2026-11-24

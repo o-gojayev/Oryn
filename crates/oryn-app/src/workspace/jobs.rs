@@ -19,6 +19,7 @@ fn copy_out_of_archive(
     sources: &[PathBuf],
     dest: &std::path::Path,
     policy: OverwritePolicy,
+    renames: &[(PathBuf, String)],
     p: &Progress,
 ) -> BatchReport {
     use oryn_core::vfs::{VfsRouter, VirtualFileSystem};
@@ -34,12 +35,28 @@ fn copy_out_of_archive(
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let target = dest.join(&name);
-        if target.symlink_metadata().is_ok() && policy == OverwritePolicy::Skip {
-            report.done += 1;
-            continue;
+        let target_name = renames
+            .iter()
+            .find(|(path, _)| path == src)
+            .map_or_else(|| name.clone(), |(_, new)| new.clone());
+        let target = batch::destination(dest, src, &target_name, policy);
+        let overwrite = !policy.keeps_existing();
+        let result = if super::dialog::virtual_dir(src) {
+            router
+                .copy_dir_out(&src.to_string_lossy(), &target, overwrite, &|| {
+                    p.is_cancelled()
+                })
+                .map(drop)
+        } else if !overwrite && target.symlink_metadata().is_ok() {
+            Ok(())
+        } else {
+            router.extract_to(&src.to_string_lossy(), &target)
+        };
+        if p.is_cancelled() {
+            report.cancelled = true;
+            break;
         }
-        match router.extract_to(&src.to_string_lossy(), &target) {
+        match result {
             Ok(()) => report.done += 1,
             Err(e) => report.failed.push((name, e.to_string())),
         }
@@ -135,6 +152,18 @@ impl Workspace {
         policy: OverwritePolicy,
         cx: &mut Context<Self>,
     ) {
+        self.start_batch_renamed(kind, sources, dest, policy, Vec::new(), cx);
+    }
+
+    pub(super) fn start_batch_renamed(
+        &mut self,
+        kind: BatchKind,
+        sources: Vec<PathBuf>,
+        dest: Option<PathBuf>,
+        policy: OverwritePolicy,
+        renames: Vec<(PathBuf, String)>,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy(cx) {
             return;
         }
@@ -149,20 +178,13 @@ impl Workspace {
                 return self
                     .notify_active("Files inside an archive can only be copied out.".into(), cx);
             }
-            if sources.iter().any(|s| super::dialog::virtual_dir(s)) {
-                return self.notify_active(
-                    "Folders inside an archive can't be copied out yet. Extract the archive instead."
-                        .into(),
-                    cx,
-                );
-            }
             let Some(dest) = dest else {
                 return;
             };
             return self.run_job(
                 "Copying".into(),
                 kind,
-                move |p| copy_out_of_archive(&sources, &dest, policy, p),
+                move |p| copy_out_of_archive(&sources, &dest, policy, &renames, p),
                 cx,
             );
         }
@@ -170,7 +192,7 @@ impl Workspace {
         self.run_job(
             label,
             kind,
-            move |p| batch::run(kind, &sources, dest.as_deref(), policy, p),
+            move |p| batch::run_renamed(kind, &sources, dest.as_deref(), policy, &renames, p),
             cx,
         );
     }

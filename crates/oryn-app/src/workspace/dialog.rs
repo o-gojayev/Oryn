@@ -1,11 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oryn_core::batch::{self, BatchKind};
 use oryn_core::services::fs_transfer::OverwritePolicy;
-use oryn_core::ui::rename::validate_name;
+use oryn_core::ui::rename::{numbered_name, validate_name};
 use oryn_core::update::Release;
 
 use super::Workspace;
@@ -30,6 +30,12 @@ pub enum Dialog {
         kind: BatchKind,
         sources: Vec<PathBuf>,
         conflicts: Option<(PathBuf, Vec<String>)>,
+    },
+    TransferRename {
+        kind: BatchKind,
+        sources: Vec<PathBuf>,
+        dest: PathBuf,
+        source: PathBuf,
     },
     Delete {
         sources: Vec<PathBuf>,
@@ -58,6 +64,8 @@ pub enum UpdateStage {
 pub enum Choice {
     Confirm,
     Overwrite,
+    KeepBoth,
+    Rename,
     Skip,
     Browse,
 }
@@ -87,6 +95,15 @@ fn names(sources: &[PathBuf]) -> String {
     text
 }
 
+fn rename_suggestion(dest: &Path, source: &Path) -> String {
+    let name = source
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let is_dir = source.symlink_metadata().is_ok_and(|m| m.is_dir());
+    numbered_name(&name, is_dir, |n| dest.join(n).symlink_metadata().is_ok())
+}
+
 fn count(n: usize) -> String {
     if n == 1 {
         "1 item".into()
@@ -110,6 +127,10 @@ impl Dialog {
                 "{} already exist{}",
                 count(c.len()),
                 if c.len() == 1 { "s" } else { "" }
+            ),
+            Dialog::TransferRename { source, .. } => format!(
+                "Rename \u{201c}{}\u{201d}",
+                names(std::slice::from_ref(source))
             ),
             Dialog::Transfer { kind, sources, .. } => format!(
                 "{} {}",
@@ -149,6 +170,7 @@ impl Dialog {
             Dialog::NewFile { .. } => "new-file",
             Dialog::Rename { .. } => "rename",
             Dialog::Transfer { .. } => "transfer",
+            Dialog::TransferRename { .. } => "transfer-rename",
             Dialog::Delete { .. } => "delete",
             Dialog::GoTo => "goto",
             Dialog::Info { .. } => "info",
@@ -170,6 +192,9 @@ impl Dialog {
                 names(&c.iter().map(PathBuf::from).collect::<Vec<_>>()),
                 dir.display()
             ),
+            Dialog::TransferRename { dest, .. } => {
+                format!("Type a new name for this item in {}.", dest.display())
+            }
             Dialog::Transfer { sources, .. } => format!("{} to this folder:", names(sources)),
             Dialog::Delete {
                 sources,
@@ -236,11 +261,28 @@ impl Dialog {
             }
             Dialog::Rename { .. } => vec![("Rename", Choice::Confirm, Tone::Primary)],
             Dialog::Transfer {
-                conflicts: Some(_), ..
-            } => vec![
-                ("Keep existing", Choice::Skip, Tone::Plain),
-                ("Replace", Choice::Overwrite, Tone::Primary),
-            ],
+                conflicts: Some((_, clash)),
+                ..
+            } => {
+                let mut buttons = vec![
+                    ("Keep existing", Choice::Skip, Tone::Plain),
+                    ("Keep both", Choice::KeepBoth, Tone::Plain),
+                ];
+                if clash.len() == 1 {
+                    buttons.push(("Rename\u{2026}", Choice::Rename, Tone::Plain));
+                }
+                buttons.push(("Replace", Choice::Overwrite, Tone::Primary));
+                buttons
+            }
+            Dialog::TransferRename { kind, .. } => vec![(
+                if *kind == BatchKind::Copy {
+                    "Copy"
+                } else {
+                    "Move"
+                },
+                Choice::Confirm,
+                Tone::Primary,
+            )],
             Dialog::Transfer { kind, .. } => vec![(
                 if *kind == BatchKind::Copy {
                     "Copy"
@@ -393,6 +435,18 @@ impl Workspace {
                 sources,
                 conflicts,
             } => {
+                let rename_source =
+                    conflicts
+                        .as_ref()
+                        .and_then(|(_, clash)| match clash.as_slice() {
+                            [only] => sources
+                                .iter()
+                                .find(|s| {
+                                    s.file_name().is_some_and(|n| n.to_string_lossy() == *only)
+                                })
+                                .cloned(),
+                            _ => None,
+                        });
                 let dest = match conflicts {
                     Some((dir, _)) => dir,
                     None => PathBuf::from(&value),
@@ -415,7 +469,26 @@ impl Workspace {
                 }
                 let policy = match choice {
                     Choice::Skip => OverwritePolicy::Skip,
+                    Choice::KeepBoth => OverwritePolicy::KeepBoth,
                     Choice::Overwrite => OverwritePolicy::Overwrite,
+                    Choice::Rename => {
+                        let Some(source) = rename_source else {
+                            return self.close_prompt(window, cx);
+                        };
+                        let suggestion = rename_suggestion(&dest, &source);
+                        self.open_dialog(
+                            Dialog::TransferRename {
+                                kind,
+                                sources,
+                                dest,
+                                source,
+                            },
+                            &suggestion,
+                            window,
+                            cx,
+                        );
+                        return;
+                    }
                     Choice::Confirm | Choice::Browse => {
                         let clash = batch::conflicts(&sources, &dest);
                         if !clash.is_empty() {
@@ -434,6 +507,44 @@ impl Workspace {
                 self.close_prompt(window, cx);
                 self.start_batch(kind, sources, Some(dest), policy, cx);
             }
+            Dialog::TransferRename {
+                kind,
+                sources,
+                dest,
+                source,
+            } => match validate_name(&value) {
+                Err(e) => {
+                    self.dialog = Some(Dialog::TransferRename {
+                        kind,
+                        sources,
+                        dest,
+                        source,
+                    });
+                    self.fail(e, cx);
+                }
+                Ok(name) if dest.join(name).symlink_metadata().is_ok() => {
+                    let taken = format!("\u{201c}{name}\u{201d} already exists.");
+                    self.dialog = Some(Dialog::TransferRename {
+                        kind,
+                        sources,
+                        dest,
+                        source,
+                    });
+                    self.fail(taken, cx);
+                }
+                Ok(name) => {
+                    let renames = vec![(source, name.to_string())];
+                    self.close_prompt(window, cx);
+                    self.start_batch_renamed(
+                        kind,
+                        sources,
+                        Some(dest),
+                        OverwritePolicy::Skip,
+                        renames,
+                        cx,
+                    );
+                }
+            },
             Dialog::GoTo => {
                 let here = self.active_pane().read(cx).path.clone();
                 let target = super::palette::expand(&value).unwrap_or_else(|| here.join(&value));

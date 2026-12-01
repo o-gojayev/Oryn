@@ -7,6 +7,7 @@ use crate::services::fs_delete::delete_path;
 use crate::services::fs_size::path_size;
 use crate::services::fs_transfer::sink::ProgressSink;
 use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
+use crate::ui::rename::numbered_name;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchKind {
@@ -151,11 +152,33 @@ pub fn same_place(sources: &[PathBuf], dest_dir: &Path) -> bool {
     sources.iter().all(|s| s.parent() == Some(dest_dir))
 }
 
+pub fn destination(dir: &Path, src: &Path, name: &str, policy: OverwritePolicy) -> PathBuf {
+    let dst = dir.join(name);
+    if policy != OverwritePolicy::KeepBoth || dst.symlink_metadata().is_err() {
+        return dst;
+    }
+    let is_dir = src.symlink_metadata().is_ok_and(|m| m.is_dir());
+    dir.join(numbered_name(name, is_dir, |n| {
+        dir.join(n).symlink_metadata().is_ok()
+    }))
+}
+
 pub fn run(
     kind: BatchKind,
     sources: &[PathBuf],
     dest_dir: Option<&Path>,
     policy: OverwritePolicy,
+    progress: &Progress,
+) -> BatchReport {
+    run_renamed(kind, sources, dest_dir, policy, &[], progress)
+}
+
+pub fn run_renamed(
+    kind: BatchKind,
+    sources: &[PathBuf],
+    dest_dir: Option<&Path>,
+    policy: OverwritePolicy,
+    renames: &[(PathBuf, String)],
     progress: &Progress,
 ) -> BatchReport {
     if kind == BatchKind::Compress {
@@ -184,7 +207,11 @@ pub fn run(
         let before = progress.done.load(Ordering::Relaxed);
         let result: Result<Option<TransferOut>, String> = match (kind, dest_dir) {
             (BatchKind::Copy | BatchKind::Move, Some(dir)) => {
-                let dst = dir.join(&name);
+                let target = renames
+                    .iter()
+                    .find(|(path, _)| path == src)
+                    .map_or_else(|| name.clone(), |(_, new)| new.clone());
+                let dst = destination(dir, src, &target, policy);
                 if dst.starts_with(src) {
                     Err("can't put a folder inside itself".into())
                 } else if kind == BatchKind::Copy {
@@ -463,6 +490,93 @@ mod tests {
         p.emit(serde_json::json!({"type": "done", "path": "z"}));
         assert_eq!(p.bytes_done(), 50);
         assert_eq!(*p.current.lock(), "z");
+    }
+
+    #[test]
+    fn keep_both_copies_beside_existing_file_and_folder() {
+        let (_tmp, src, dst) = tree();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        fs::create_dir_all(dst.join("folder")).unwrap();
+        fs::write(dst.join("folder/keep.txt"), "keep").unwrap();
+        let items = vec![src.join("a.txt"), src.join("folder")];
+        let report = run(
+            BatchKind::Copy,
+            &items,
+            Some(&dst),
+            OverwritePolicy::KeepBoth,
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 2);
+        assert_eq!(report.skipped, 0);
+        assert!(report.failed.is_empty());
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(dst.join("a (2).txt")).unwrap(), "a");
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/keep.txt")).unwrap(),
+            "keep"
+        );
+        assert_eq!(
+            fs::read_to_string(dst.join("folder (2)/inner/c.txt")).unwrap(),
+            "ccc"
+        );
+        assert!(src.join("folder/inner/c.txt").exists());
+    }
+
+    #[test]
+    fn keep_both_moves_beside_existing_file() {
+        let (_tmp, src, dst) = tree();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        let items = vec![src.join("a.txt")];
+        let report = run(
+            BatchKind::Move,
+            &items,
+            Some(&dst),
+            OverwritePolicy::KeepBoth,
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 1);
+        assert!(!src.join("a.txt").exists());
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(dst.join("a (2).txt")).unwrap(), "a");
+    }
+
+    #[test]
+    fn engine_never_overwrites_under_keep_both() {
+        let (_tmp, src, dst) = tree();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        let out = copy(
+            &Progress::default(),
+            &src.join("a.txt"),
+            &dst.join("a.txt"),
+            OverwritePolicy::KeepBoth,
+        );
+        assert!(out.ok);
+        assert_eq!(out.skipped, Some(1));
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+    }
+
+    #[test]
+    fn renamed_source_lands_under_its_new_name() {
+        let (_tmp, src, dst) = tree();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        let items = vec![src.join("a.txt"), src.join("folder")];
+        let renames = vec![(src.join("a.txt"), "renamed.txt".to_string())];
+        let report = run_renamed(
+            BatchKind::Copy,
+            &items,
+            Some(&dst),
+            OverwritePolicy::Skip,
+            &renames,
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 2);
+        assert!(report.failed.is_empty());
+        assert_eq!(fs::read_to_string(dst.join("renamed.txt")).unwrap(), "a");
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/inner/c.txt")).unwrap(),
+            "ccc"
+        );
     }
 
     #[test]
