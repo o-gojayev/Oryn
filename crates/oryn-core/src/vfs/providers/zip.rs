@@ -42,6 +42,35 @@ fn local_or_utc(
 pub struct ZipProvider;
 
 impl VirtualFileSystem for ZipProvider {
+    fn walk_under(
+        &self,
+        src_path: &str,
+        cancelled: &dyn Fn() -> bool,
+        visit: &mut dyn FnMut(&str, bool, &mut dyn std::io::Read) -> Result<()>,
+    ) -> Result<()> {
+        let (host_path, inner_path) =
+            split_zip_path(src_path).ok_or_else(|| anyhow!("Not a zip path"))?;
+        let prefix = format!("{}/", inner_path.trim_matches('/'));
+        let mut archive = ZipArchive::new(File::open(&host_path)?)?;
+        for index in 0..archive.len() {
+            if cancelled() {
+                break;
+            }
+            let mut file = archive.by_index(index)?;
+            let name = file.name()?.replace('\\', "/");
+            let Some(rel) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            let rel = rel.trim_end_matches('/').to_string();
+            if rel.is_empty() || file.is_symlink() {
+                continue;
+            }
+            let is_dir = file.is_dir();
+            visit(&rel, is_dir, &mut file)?;
+        }
+        Ok(())
+    }
+
     fn read_dir(&self, path: &str) -> Result<Vec<FileItem>> {
         let (host_path, mut inner_path) =
             split_zip_path(path).ok_or_else(|| anyhow!("Not a zip path"))?;

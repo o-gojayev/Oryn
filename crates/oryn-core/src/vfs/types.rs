@@ -19,6 +19,17 @@ pub trait VirtualFileSystem: Send + Sync {
             "extract_to is not supported by this provider"
         ))
     }
+
+    fn walk_under(
+        &self,
+        _src_path: &str,
+        _cancelled: &dyn Fn() -> bool,
+        _visit: &mut dyn FnMut(&str, bool, &mut dyn std::io::Read) -> Result<()>,
+    ) -> Result<()> {
+        Err(anyhow::anyhow!(
+            "walk_under is not supported by this provider"
+        ))
+    }
 }
 
 pub(crate) const MAX_VFS_EXTRACT_BYTES: u64 = 2 * 1024 * 1024 * 1024;

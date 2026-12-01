@@ -184,6 +184,44 @@ impl VirtualFileSystem for TarProvider {
 
         Err(anyhow!("File not found in tar archive"))
     }
+
+    fn walk_under(
+        &self,
+        src_path: &str,
+        cancelled: &dyn Fn() -> bool,
+        visit: &mut dyn FnMut(&str, bool, &mut dyn std::io::Read) -> Result<()>,
+    ) -> Result<()> {
+        let (host_path, inner_path) =
+            split_tar_path(src_path).ok_or_else(|| anyhow!("Not a tar path"))?;
+        let prefix = format!("{}/", inner_path.trim_matches('/'));
+        let file = File::open(&host_path)?;
+        let mut archive = if host_path.ends_with(".gz") || host_path.ends_with(".tgz") {
+            Archive::new(Box::new(GzDecoder::new(file)) as Box<dyn std::io::Read>)
+        } else {
+            Archive::new(Box::new(file) as Box<dyn std::io::Read>)
+        };
+        for entry in archive.entries()? {
+            if cancelled() {
+                break;
+            }
+            let mut entry = entry?;
+            let name = entry.path()?.to_string_lossy().replace('\\', "/");
+            let Some(rel) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            let rel = rel.trim_end_matches('/').to_string();
+            if rel.is_empty() {
+                continue;
+            }
+            let kind = entry.header().entry_type();
+            if kind.is_dir() {
+                visit(&rel, true, &mut std::io::empty())?;
+            } else if kind.is_file() {
+                visit(&rel, false, &mut entry)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@ use anyhow::{anyhow, Result};
 use std::path::Path;
 
 use crate::fs_safe::SafeRoot;
+use crate::vfs::types::MAX_VFS_EXTRACT_BYTES;
 
 use crate::vfs::providers::{local::LocalProvider, tar::TarProvider, zip::ZipProvider};
 use crate::vfs::types::{FileItem, VirtualFileSystem};
@@ -42,45 +43,60 @@ impl VfsRouter {
             return Err(anyhow!("Invalid destination {}", dst.display()));
         };
         let root = SafeRoot::open(parent)?;
-        self.copy_dir_into(&root, src, Path::new(name), overwrite, cancelled)
-    }
-
-    fn copy_dir_into(
-        &self,
-        root: &SafeRoot,
-        src: &str,
-        rel: &Path,
-        overwrite: bool,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<u64> {
-        root.create_dir_all(rel)?;
-        let mut copied = 0;
-        for item in self.read_dir(src)? {
-            if cancelled() {
-                break;
-            }
-            if !is_plain_name(&item.base) {
-                return Err(anyhow!("Unsafe name inside the archive: {}", item.base));
-            }
-            let child_src = format!("{}/{}", src.trim_end_matches(['/', '\\']), item.base);
-            let child_rel = rel.join(&item.base);
-            if item.is_dir {
-                copied += self.copy_dir_into(root, &child_src, &child_rel, overwrite, cancelled)?;
-                continue;
-            }
-            let target = root.resolved_path(&child_rel)?;
-            if !overwrite && target.symlink_metadata().is_ok() {
-                continue;
-            }
-            self.extract_to(&child_src, &target)?;
-            copied += 1;
+        let top = Path::new(name);
+        if blocked_by_file(&root, top)? {
+            return Ok(0);
         }
+        root.create_dir_all(top)?;
+        let mut copied = 0;
+        self.provider(src)
+            .walk_under(src, cancelled, &mut |rel, is_dir, reader| {
+                if !rel.split('/').all(is_plain_name) {
+                    return Err(anyhow!("Unsafe name inside the archive: {rel}"));
+                }
+                let rel = top.join(rel);
+                if is_dir {
+                    if !overwrite && blocked_by_file(&root, &rel)? {
+                        return Ok(());
+                    }
+                    root.create_dir_all(&rel)?;
+                    return Ok(());
+                }
+                if !overwrite
+                    && (root.resolved_path(&rel)?.symlink_metadata().is_ok()
+                        || rel
+                            .parent()
+                            .is_some_and(|dir| blocked_by_file(&root, dir).unwrap_or(true)))
+                {
+                    return Ok(());
+                }
+                root.write_file(&rel, &mut &mut *reader, MAX_VFS_EXTRACT_BYTES, None)?;
+                copied += 1;
+                Ok(())
+            })?;
         Ok(copied)
     }
 }
 
+fn blocked_by_file(root: &SafeRoot, rel: &Path) -> Result<bool> {
+    let mut at = std::path::PathBuf::new();
+    for part in rel.components() {
+        at.push(part);
+        if let Ok(meta) = root.resolved_path(&at)?.symlink_metadata() {
+            if !meta.is_dir() {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn is_plain_name(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':'])
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\'])
+        && !(cfg!(windows) && name.contains(':'))
 }
 
 impl Default for VfsRouter {
@@ -247,13 +263,70 @@ mod tests {
     }
 
     #[test]
+    fn keep_existing_skips_a_folder_that_is_a_file_here_and_copies_the_rest() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("docs.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, body) in [("docs/a/guide.txt", "g"), ("docs/z.txt", "z")] {
+            w.start_file(name, opts).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir_all(out.join("docs")).unwrap();
+        std::fs::write(out.join("docs/a"), "mine").unwrap();
+        let n = VfsRouter::new()
+            .copy_dir_out(
+                &format!("{}/docs", zip_path.display()),
+                &out.join("docs"),
+                false,
+                &|| false,
+            )
+            .unwrap();
+
+        assert_eq!(n, 1);
+        assert_eq!(read(&out.join("docs/a")), "mine");
+        assert_eq!(read(&out.join("docs/z.txt")), "z");
+    }
+
+    #[test]
     fn unsafe_names_are_not_plain() {
-        for bad in ["", ".", "..", "a/b", "a\\b", "C:"] {
+        for bad in ["", ".", "..", "a/b", "a\\b"] {
             assert!(!super::is_plain_name(bad), "{bad}");
         }
         assert!(super::is_plain_name("report (2).txt"));
+        assert_eq!(super::is_plain_name("C:"), !cfg!(windows));
     }
 
+    #[test]
+    fn an_archive_cannot_write_outside_the_destination() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("evil.zip");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("docs/ok.txt", opts).unwrap();
+        w.write_all(b"ok").unwrap();
+        w.start_file("docs/../../escaped.txt", opts).unwrap();
+        w.write_all(b"bad").unwrap();
+        w.finish().unwrap();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let result = VfsRouter::new().copy_dir_out(
+            &format!("{}/docs", zip_path.display()),
+            &out.join("docs"),
+            true,
+            &|| false,
+        );
+
+        assert!(result.is_err());
+        assert!(!tmp.path().join("escaped.txt").exists());
+        assert!(!out.join("escaped.txt").exists());
+    }
     #[test]
     fn real_folders_with_archive_names_stay_local() {
         let tmp = tempfile::tempdir().unwrap();
