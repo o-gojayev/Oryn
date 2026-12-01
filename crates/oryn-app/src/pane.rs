@@ -276,15 +276,14 @@ fn git_badge(mark: char) -> AnyElement {
         .into_any_element()
 }
 
-fn tag_dots(tags: &[String]) -> AnyElement {
+fn tag_dots(tags: &[String], cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_none()
         .gap(px(3.0))
         .children(
             tags.iter()
-                .filter_map(|t| tag_color(t))
-                .map(|c| div().size(px(8.0)).rounded_full().bg(hex(c))),
+                .map(|t| div().size(px(8.0)).rounded_full().bg(hex(tag_color(t, cx)))),
         )
         .into_any_element()
 }
@@ -1863,7 +1862,7 @@ impl FilePane {
                     .text_color(name_color)
                     .child(file_icon(&row.name, row.is_dir, false, p))
                     .child(div().truncate().child(row.name.clone()))
-                    .children(self.tags.get(row.name.as_ref()).map(|t| tag_dots(t)))
+                    .children(self.tags.get(row.name.as_ref()).map(|t| tag_dots(t, cx)))
                     .children(self.git.get(row.name.as_ref()).map(|m| git_badge(*m))),
             )
             .child(

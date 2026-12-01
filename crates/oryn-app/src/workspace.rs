@@ -13,7 +13,8 @@ use crate::icons::{icon, oryn_icon};
 use crate::pane::{FilePane, ViewMode};
 use crate::terminal::TerminalView;
 use crate::theme::{
-    OrynTheme, Palette, TAGS, TRAYS, black_alpha, hex, palette, ui_font, white_alpha, with_alpha,
+    OrynTheme, Palette, TRAYS, black_alpha, hex, palette, tag_list, ui_font, white_alpha,
+    with_alpha,
 };
 use crate::tooltip::tip;
 
@@ -694,24 +695,26 @@ impl Workspace {
                 .into_any_element()
             })
             .collect();
-        let tags: Vec<AnyElement> = TAGS
-            .iter()
+        let tags: Vec<AnyElement> = tag_list(cx)
+            .into_iter()
             .enumerate()
-            .map(|(i, (label, color))| {
+            .map(|(i, def)| {
+                let color = def.color;
+                let selector = format!("tag-{}", def.name);
                 Self::sidebar_item(
                     ("tag", i),
-                    (*label).into(),
+                    def.name.clone().into(),
                     div()
                         .size(px(9.0))
                         .rounded_full()
-                        .bg(hex(*color))
+                        .bg(hex(color))
                         .mx(px(3.5))
                         .into_any_element(),
                     false,
                     p,
                 )
-                .debug_selector(|| format!("tag-{label}"))
-                .on_click(cx.listener(move |this, _, w, cx| this.click_tag(label, w, cx)))
+                .debug_selector(move || selector)
+                .on_click(cx.listener(move |this, _, w, cx| this.click_tag(&def.name, w, cx)))
                 .into_any_element()
             })
             .collect();

@@ -22,7 +22,7 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 
-use crate::theme::OrynTheme;
+use crate::theme::{OrynTheme, TagStyles};
 use crate::workspace::Workspace;
 
 fn start_dir(arg: Option<String>) -> PathBuf {
@@ -48,6 +48,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.set_global(OrynTheme { tray });
+            cx.set_global(TagStyles(oryn_core::tools::tag_defs::TagDefs::load()));
             actions::bind_keys(cx);
             let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
             let options = WindowOptions {
