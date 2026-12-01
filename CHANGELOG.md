@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Search filters by size (for example `>10 MB`, `<500 kB` or `1 MB..5 MB`) and by modified date (for example `>2026-11-01`, `2026-11-01..2026-11-30` or `7d`). A size or date filter alone starts a search.
 - Quick View shows Markdown files either rendered or as source text. Use the Source tab or press R to switch.
 - Mark several items from the keyboard: Shift with Up, Down, Page Up, Page Down, Home or End marks a range, and Shift+Left or Shift+Right do the same in grid view.
 - Shift+click marks a range and Cmd+click (Ctrl+click on Windows and Linux) adds or removes a single item, in list, grid and column view. A plain click clears the marks.

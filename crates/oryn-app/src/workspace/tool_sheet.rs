@@ -19,6 +19,11 @@ impl ToolHost {
     pub fn kind(&self) -> ToolKind {
         self.kind
     }
+
+    #[cfg(test)]
+    pub fn search(&self) -> Option<Entity<search::SearchTool>> {
+        self.view.clone().downcast().ok()
+    }
 }
 
 impl Workspace {

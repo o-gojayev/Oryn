@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::input::InputState;
 use oryn_core::format::fmt_size;
+use oryn_core::tools::filter::{parse_modified, parse_size};
 use oryn_core::tools::find::{FindQuery, Hit, find};
 use parking_lot::Mutex;
 
@@ -15,6 +16,8 @@ pub struct SearchTool {
     root: PathBuf,
     name: Entity<InputState>,
     content: Entity<InputState>,
+    size: Entity<InputState>,
+    modified: Entity<InputState>,
     case: bool,
     regex: bool,
     hidden: bool,
@@ -37,6 +40,15 @@ impl SearchTool {
         let content = input("Text inside files (optional)", window, cx, |t, _, cx| {
             t.start(cx)
         });
+        let size = input("Size, like >10 MB or 1 MB..5 MB", window, cx, |t, _, cx| {
+            t.start(cx)
+        });
+        let modified = input(
+            "Modified, like >2026-11-01 or 7d",
+            window,
+            cx,
+            |t, _, cx| t.start(cx),
+        );
         let first = name.clone();
         cx.defer_in(window, move |_, window, cx| {
             first.update(cx, |s, cx| s.focus(window, cx));
@@ -45,6 +57,8 @@ impl SearchTool {
             root: ctx.dir.clone(),
             name,
             content,
+            size,
+            modified,
             case: false,
             regex: false,
             hidden: false,
@@ -59,7 +73,14 @@ impl SearchTool {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        self.cancel.store(true, Ordering::Relaxed);
+        let (size, modified) = match (
+            parse_size(&value(&self.size, cx)),
+            parse_modified(&value(&self.modified, cx)),
+        ) {
+            (Ok(size), Ok(modified)) => (size, modified),
+            (Err(e), _) => return self.fail(format!("Size: {e}"), cx),
+            (_, Err(e)) => return self.fail(format!("Modified: {e}"), cx),
+        };
         let q = FindQuery {
             root: self.root.clone(),
             name: value(&self.name, cx).trim().to_string(),
@@ -68,12 +89,16 @@ impl SearchTool {
             regex: self.regex,
             hidden: self.hidden,
             limit: 5000,
+            size,
+            modified,
         };
-        if q.name.is_empty() && q.content.is_empty() {
-            self.status = Some(("Type a name or some text to search for.".into(), true));
-            cx.notify();
-            return;
+        if q.name.is_empty() && q.content.is_empty() && size.is_none() && modified.is_none() {
+            return self.fail(
+                "Type a name, some text, a size or a date to search for.".into(),
+                cx,
+            );
         }
+        self.cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
         self.hits = Arc::default();
@@ -98,6 +123,11 @@ impl SearchTool {
                 });
             },
         ));
+        cx.notify();
+    }
+
+    fn fail(&mut self, message: String, cx: &mut Context<Self>) {
+        self.status = Some((message, true));
         cx.notify();
     }
 
@@ -196,6 +226,21 @@ impl SearchTool {
     }
 }
 
+#[cfg(test)]
+impl SearchTool {
+    pub fn size_field(&self) -> Entity<InputState> {
+        self.size.clone()
+    }
+
+    pub fn modified_field(&self) -> Entity<InputState> {
+        self.modified.clone()
+    }
+
+    pub fn status_text(&self) -> Option<&str> {
+        self.status.as_ref().map(|(text, _)| text.as_str())
+    }
+}
+
 impl Focusable for SearchTool {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -244,6 +289,7 @@ impl Render for SearchTool {
                             .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
                     } else {
                         button("search-go", "Search", Tone::Primary, &p)
+                            .debug_selector(|| "search-go".into())
                             .on_click(cx.listener(|this, _, _, cx| this.start(cx)))
                     }),
             )
@@ -278,6 +324,13 @@ impl Render for SearchTool {
                     )
                     .child(div().flex_1())
                     .children(status.map(|(s, e)| status_line(s, e, &p))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.0))
+                    .child(field(&self.size, &p))
+                    .child(field(&self.modified, &p)),
             )
             .child(if count == 0 {
                 list_box(&p).child(empty(

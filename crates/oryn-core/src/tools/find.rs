@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use regex::{Regex, RegexBuilder};
 
 use crate::search::matcher::build_name_matcher;
+use crate::tools::filter::{unix_secs, DateRange, SizeRange};
 
 const MAX_CONTENT_BYTES: u64 = 20 * 1024 * 1024;
 
@@ -18,6 +19,8 @@ pub struct FindQuery {
     pub regex: bool,
     pub hidden: bool,
     pub limit: usize,
+    pub size: Option<SizeRange>,
+    pub modified: Option<DateRange>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +55,23 @@ fn content_regex(q: &FindQuery) -> Result<Option<Regex>, String> {
         .build()
         .map(Some)
         .map_err(|e| e.to_string())
+}
+
+fn passes_filters(q: &FindQuery, entry: &walkdir::DirEntry, meta: Option<&fs::Metadata>) -> bool {
+    if let Some(range) = q.size {
+        match meta {
+            Some(m) if entry.file_type().is_file() && range.contains(m.len()) => {}
+            _ => return false,
+        }
+    }
+    if let Some(range) = q.modified {
+        let modified = meta.and_then(|m| m.modified().ok());
+        match modified {
+            Some(t) if range.contains(unix_secs(t)) => {}
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn looks_binary(path: &Path) -> bool {
@@ -95,7 +115,7 @@ pub fn find(
         )?)
     };
     let content = content_regex(q)?;
-    if name_match.is_none() && content.is_none() {
+    if name_match.is_none() && content.is_none() && q.size.is_none() && q.modified.is_none() {
         return Ok(0);
     }
     let limit = if q.limit == 0 { 5000 } else { q.limit };
@@ -117,6 +137,9 @@ pub fn find(
             }
         }
         let meta = entry.metadata().ok();
+        if !passes_filters(q, &entry, meta.as_ref()) {
+            continue;
+        }
         let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
         let line = match &content {
             None => None,
@@ -147,6 +170,10 @@ pub fn find(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::filter::{parse_modified_at, parse_size};
+    use chrono::{DateTime, Local, TimeZone};
+    use std::path::Path;
+    use std::time::{Duration, UNIX_EPOCH};
 
     fn run(q: &FindQuery) -> Vec<String> {
         let mut v = Vec::new();
@@ -227,5 +254,84 @@ mod tests {
             ..q
         };
         assert_eq!(find(&q, &AtomicBool::new(true), |_| {}).unwrap(), 0);
+    }
+
+    fn set_mtime(path: &Path, when: DateTime<Local>) {
+        let t = UNIX_EPOCH + Duration::from_secs(when.timestamp() as u64);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(t)
+            .unwrap();
+    }
+
+    #[test]
+    fn size_filter_matches_files_only_and_works_without_a_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir_all(root.join("big")).unwrap();
+        fs::write(root.join("small.txt"), "x").unwrap();
+        fs::write(root.join("big/large.bin"), vec![0u8; 2048]).unwrap();
+        fs::write(root.join("old.log"), vec![0u8; 3000]).unwrap();
+
+        let mut q = FindQuery {
+            root: root.to_path_buf(),
+            size: parse_size(">1 kB").unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(run(&q), ["big/large.bin", "old.log"]);
+
+        q.name = "*.log".into();
+        assert_eq!(run(&q), ["old.log"]);
+
+        q.name.clear();
+        q.size = parse_size("<2 kB").unwrap();
+        assert_eq!(run(&q), ["small.txt"]);
+    }
+
+    #[test]
+    fn modified_filter_uses_the_entry_time_without_a_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let now = Local.with_ymd_and_hms(2026, 12, 1, 12, 0, 0).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(root.join(name), "x").unwrap();
+        }
+        set_mtime(
+            &root.join("a.txt"),
+            Local.with_ymd_and_hms(2026, 11, 30, 12, 0, 0).unwrap(),
+        );
+        set_mtime(
+            &root.join("b.txt"),
+            Local.with_ymd_and_hms(2026, 11, 20, 12, 0, 0).unwrap(),
+        );
+        set_mtime(
+            &root.join("c.txt"),
+            Local.with_ymd_and_hms(2026, 10, 15, 12, 0, 0).unwrap(),
+        );
+
+        let mut q = FindQuery {
+            root: root.to_path_buf(),
+            modified: parse_modified_at(">2026-11-01", now).unwrap(),
+            ..Default::default()
+        };
+        assert_eq!(run(&q), ["a.txt", "b.txt"]);
+
+        q.modified = parse_modified_at("<2026-11-25", now).unwrap();
+        assert_eq!(run(&q), ["b.txt", "c.txt"]);
+
+        q.modified = parse_modified_at("2026-11-10..2026-11-20", now).unwrap();
+        assert_eq!(run(&q), ["b.txt"]);
+
+        q.modified = parse_modified_at("2d", now).unwrap();
+        assert_eq!(run(&q), ["a.txt"]);
+
+        q.modified = parse_modified_at("3w", now).unwrap();
+        assert_eq!(run(&q), ["a.txt", "b.txt"]);
+
+        q.name = "*.txt".into();
+        q.size = parse_size("1 B..1 kB").unwrap();
+        assert_eq!(run(&q), ["a.txt", "b.txt"]);
     }
 }
