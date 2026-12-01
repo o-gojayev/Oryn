@@ -1,11 +1,13 @@
 use std::ops::Range;
 use std::path::PathBuf;
 
+use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oryn_core::format::{fmt_size, time_text};
 use oryn_core::office::OfficeDoc;
 use oryn_core::preview::{self, Block, Kind, Lang, Span, Tok};
+use oryn_core::ui::edit_text;
 
 use crate::actions::*;
 use crate::document::{DocumentServices, PdfPanel};
@@ -20,6 +22,11 @@ pub enum QuickEvent {
     Step(isize),
 }
 
+enum Next {
+    Leave,
+    Event(QuickEvent),
+}
+
 enum Body {
     Image,
     Lines {
@@ -27,7 +34,7 @@ enum Body {
         lang: Option<Lang>,
         truncated: bool,
     },
-    Markdown(Vec<Block>),
+    Markdown(Vec<Block>, bool),
     Office(OfficeDoc),
     Audio(Entity<AudioPanel>),
     Video(Entity<VideoPanel>),
@@ -47,7 +54,36 @@ pub struct QuickView {
     highlights: Vec<Vec<(Range<usize>, HighlightStyle)>>,
     services: MediaServices,
     documents: DocumentServices,
+    editor: Option<Entity<TextareaState>>,
+    original: String,
+    disk: String,
+    refocus: bool,
+    pending: Option<Next>,
+    edit_error: Option<String>,
     pub focus: FocusHandle,
+}
+
+fn button(id: &'static str, label: &'static str, primary: bool, p: &Palette) -> Stateful<Div> {
+    let base = div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .flex()
+        .items_center()
+        .px(px(10.0))
+        .h(px(26.0))
+        .rounded(px(6.0))
+        .text_size(px(12.0))
+        .cursor_pointer()
+        .child(label);
+    if primary {
+        base.bg(p.accent)
+            .text_color(p.on_accent)
+            .hover(|s| s.bg(p.accent_hover))
+    } else {
+        base.bg(white_alpha(0.06))
+            .text_color(p.text_strong)
+            .hover(|s| s.bg(white_alpha(0.12)))
+    }
 }
 
 impl EventEmitter<QuickEvent> for QuickView {}
@@ -81,6 +117,12 @@ impl QuickView {
             highlights: Vec::new(),
             services: MediaServices::from_app(cx),
             documents: DocumentServices::from_app(cx),
+            editor: None,
+            original: String::new(),
+            disk: String::new(),
+            refocus: false,
+            pending: None,
+            edit_error: None,
             focus: cx.focus_handle(),
         };
         view.load(path, cx);
@@ -96,6 +138,13 @@ impl QuickView {
             .unwrap_or_default();
         self.kind = preview::kind_of(&path);
         self.highlights.clear();
+        if self.editor.take().is_some() {
+            self.refocus = true;
+        }
+        self.original.clear();
+        self.disk.clear();
+        self.pending = None;
+        self.edit_error = None;
         let text = |lang: Option<Lang>| match preview::read_text(&path, MAX_TEXT) {
             Ok((t, truncated)) => Body::Lines {
                 lines: t
@@ -113,7 +162,7 @@ impl QuickView {
             Kind::Text => text(None),
             Kind::Markdown if self.raw => text(None),
             Kind::Markdown => match preview::read_text(&path, MAX_TEXT) {
-                Ok((t, _)) => Body::Markdown(preview::markdown(&t)),
+                Ok((t, truncated)) => Body::Markdown(preview::markdown(&t), truncated),
                 Err(e) => Body::Error(e.to_string()),
             },
             Kind::Office => match self.documents.office.read(&path) {
@@ -562,7 +611,148 @@ impl QuickView {
         cx.notify();
     }
 
+    fn can_edit(&self) -> bool {
+        if crate::opener::is_temp_copy(&self.path) {
+            return false;
+        }
+        match &self.body {
+            Body::Lines { truncated, .. } | Body::Markdown(_, truncated) => {
+                edit_text::editable(self.kind, *truncated)
+            }
+            _ => false,
+        }
+    }
+
+    fn dirty(&self, cx: &App) -> bool {
+        self.editor
+            .as_ref()
+            .is_some_and(|e| e.read(cx).value().as_ref() != self.original.as_str())
+    }
+
+    pub fn request(&mut self, event: QuickEvent, cx: &mut Context<Self>) {
+        if self.dirty(cx) {
+            self.pending = Some(Next::Event(event));
+            cx.notify();
+        } else {
+            cx.emit(event);
+        }
+    }
+
+    fn start_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.is_some() || !self.can_edit() {
+            return;
+        }
+        let disk = match edit_text::read_for_edit(&self.path, MAX_TEXT as u64) {
+            Ok(disk) => disk,
+            Err(e) => {
+                self.edit_error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let text = disk.replace("\r\n", "\n");
+        let editor = cx.new(|cx| TextareaState::new(window, cx));
+        editor.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+        editor.update(cx, |s, cx| s.focus(window, cx));
+        self.original = text;
+        self.disk = disk;
+        self.hex = false;
+        self.editor = Some(editor);
+        cx.notify();
+    }
+
+    fn leave_edit(&mut self) {
+        if self.editor.take().is_some() {
+            self.refocus = true;
+        }
+        self.original.clear();
+        self.disk.clear();
+        self.pending = None;
+        self.edit_error = None;
+    }
+
+    fn stop_editing(&mut self, cx: &mut Context<Self>) {
+        if self.dirty(cx) {
+            self.pending = Some(Next::Leave);
+        } else {
+            self.leave_edit();
+        }
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        let edited = editor.read(cx).value().to_string();
+        let text = edit_text::to_disk(&edited, &self.disk);
+        match edit_text::save_text(&self.path, &text) {
+            Ok(()) => {
+                let path = self.path.clone();
+                self.load(path, cx);
+                cx.notify();
+                true
+            }
+            Err(e) => {
+                self.edit_error = Some(e);
+                cx.notify();
+                false
+            }
+        }
+    }
+
+    fn finish(&mut self, next: Option<Next>, cx: &mut Context<Self>) {
+        if let Some(Next::Event(event)) = next {
+            cx.emit(event);
+        }
+    }
+
+    fn save_pending(&mut self, cx: &mut Context<Self>) {
+        let next = self.pending.take();
+        if self.save(cx) {
+            self.finish(next, cx);
+        } else {
+            self.pending = next;
+            cx.notify();
+        }
+    }
+
+    fn discard_pending(&mut self, cx: &mut Context<Self>) {
+        let next = self.pending.take();
+        self.leave_edit();
+        self.finish(next, cx);
+        cx.notify();
+    }
+
+    fn keep_editing(&mut self, cx: &mut Context<Self>) {
+        self.pending = None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn editing(&self) -> bool {
+        self.editor.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn prompting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn edit_error(&self) -> Option<&str> {
+        self.edit_error.as_deref()
+    }
+
     fn footer(&self, can_hex: bool) -> String {
+        if self.editor.is_some() {
+            let save = if cfg!(target_os = "macos") {
+                "\u{2318}S"
+            } else {
+                "Ctrl+S"
+            };
+            return format!("{save} saves \u{00b7} Esc stops editing");
+        }
         let mut parts = vec!["\u{2191} \u{2193} previous or next file"];
         match self.body {
             Body::Audio(_) => {
@@ -573,6 +763,9 @@ impl QuickView {
         }
         if self.kind == Kind::Markdown {
             parts.push("R shows the source");
+        }
+        if self.can_edit() {
+            parts.push("E edits");
         }
         if can_hex {
             parts.push("Tab switches to Hex");
@@ -629,7 +822,10 @@ impl Focusable for QuickView {
 }
 
 impl Render for QuickView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            window.focus(&self.focus, cx);
+        }
         let p = palette(cx);
         let name = self
             .path
@@ -637,7 +833,16 @@ impl Render for QuickView {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let can_hex = !matches!(self.body, Body::Image) && self.size > 0;
-        let body = if self.hex && can_hex {
+        let editing = self.editor.is_some();
+        let body = if let Some(editor) = &self.editor {
+            Textarea::new(editor)
+                .appearance(false)
+                .bordered(false)
+                .font_family(mono_font())
+                .text_size(px(12.5))
+                .size_full()
+                .into_any_element()
+        } else if self.hex && can_hex {
             self.render_hex(cx)
         } else {
             match &self.body {
@@ -663,7 +868,7 @@ impl Render for QuickView {
                     )
                     .into_any_element(),
                 Body::Lines { .. } => self.render_lines(&p, cx),
-                Body::Markdown(blocks) => self.render_markdown(blocks, &p),
+                Body::Markdown(blocks, _) => self.render_markdown(blocks, &p),
                 Body::Office(doc) => self.render_office(doc, &p),
                 Body::Audio(panel) => panel.clone().into_any_element(),
                 Body::Video(panel) => panel.clone().into_any_element(),
@@ -697,14 +902,32 @@ impl Render for QuickView {
                 .child(label)
         };
         let path = self.path.clone();
+        let context = if editing {
+            "QuickViewEdit"
+        } else {
+            "QuickView"
+        };
         div()
             .id("quick-view")
-            .key_context("QuickView")
+            .key_context(context)
             .track_focus(&self.focus)
-            .on_action(cx.listener(|_, _: &CancelPrompt, _, cx| cx.emit(QuickEvent::Close)))
-            .on_action(cx.listener(|_, _: &QuickLook, _, cx| cx.emit(QuickEvent::Close)))
-            .on_action(cx.listener(|_, _: &MoveUp, _, cx| cx.emit(QuickEvent::Step(-1))))
-            .on_action(cx.listener(|_, _: &MoveDown, _, cx| cx.emit(QuickEvent::Step(1))))
+            .on_action(
+                cx.listener(|this, _: &CancelPrompt, _, cx| this.request(QuickEvent::Close, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &QuickLook, _, cx| this.request(QuickEvent::Close, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveUp, _, cx| this.request(QuickEvent::Step(-1), cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &MoveDown, _, cx| this.request(QuickEvent::Step(1), cx)),
+            )
+            .on_action(cx.listener(|this, _: &EditText, window, cx| this.start_edit(window, cx)))
+            .on_action(cx.listener(|this, _: &SaveText, _, cx| {
+                this.save(cx);
+            }))
+            .on_action(cx.listener(|this, _: &StopEditing, _, cx| this.stop_editing(cx)))
             .on_action(cx.listener(|this, _: &TogglePlayback, _, cx| this.toggle_playback(cx)))
             .on_action(cx.listener(|this, _: &SeekForward, _, cx| this.seek_step(true, cx)))
             .on_action(cx.listener(|this, _: &SeekBackward, _, cx| this.seek_step(false, cx)))
@@ -766,7 +989,7 @@ impl Render for QuickView {
                                 ),
                             )),
                     )
-                    .when(can_hex, |d| {
+                    .when(can_hex && !editing, |d| {
                         d.child(
                             div()
                                 .flex()
@@ -795,6 +1018,26 @@ impl Render for QuickView {
                                 ))),
                         )
                     })
+                    .when(editing, |d| {
+                        d.child(button("qv-save", "Save", true, &p).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.save(cx);
+                            },
+                        )))
+                        .child(
+                            button("qv-discard", "Discard", false, &p).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.leave_edit();
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
+                    .when(self.can_edit() && !editing, |d| {
+                        d.child(button("qv-edit", "Edit", false, &p).on_click(
+                            cx.listener(|this, _, window, cx| this.start_edit(window, cx)),
+                        ))
+                    })
                     .child(
                         div()
                             .id("qv-open")
@@ -815,6 +1058,7 @@ impl Render for QuickView {
                     .child(
                         div()
                             .id("qv-close")
+                            .debug_selector(|| "qv-close".to_string())
                             .size(px(26.0))
                             .flex()
                             .items_center()
@@ -822,11 +1066,58 @@ impl Render for QuickView {
                             .rounded(px(6.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(white_alpha(0.08)))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(QuickEvent::Close)))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.request(QuickEvent::Close, cx)),
+                            )
                             .child(icon("x", 14.0, p.text_muted)),
                     ),
             )
+            .when(self.pending.is_some(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(14.0))
+                        .h(px(40.0))
+                        .border_b_1()
+                        .border_color(white_alpha(0.08))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(12.5))
+                                .text_color(p.text_strong)
+                                .child("You have unsaved changes."),
+                        )
+                        .child(
+                            button("qv-unsaved-save", "Save", true, &p)
+                                .on_click(cx.listener(|this, _, _, cx| this.save_pending(cx))),
+                        )
+                        .child(
+                            button("qv-unsaved-discard", "Discard", false, &p)
+                                .on_click(cx.listener(|this, _, _, cx| this.discard_pending(cx))),
+                        )
+                        .child(
+                            button("qv-unsaved-keep", "Keep editing", false, &p)
+                                .on_click(cx.listener(|this, _, _, cx| this.keep_editing(cx))),
+                        ),
+                )
+            })
             .child(div().flex_1().min_h_0().child(body))
+            .when_some(self.edit_error.clone(), |d, error| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .px(px(14.0))
+                        .py(px(5.0))
+                        .text_size(px(11.5))
+                        .text_color(hex(0xff6961))
+                        .border_t_1()
+                        .border_color(white_alpha(0.06))
+                        .child(error),
+                )
+            })
             .child(
                 div()
                     .flex_none()

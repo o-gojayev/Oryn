@@ -69,7 +69,11 @@ impl Workspace {
                 .justify_center()
                 .p(px(40.0))
                 .bg(black_alpha(0.5))
-                .on_click(cx.listener(|this, _, w, cx| this.close_quick(w, cx)))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some((view, _)) = &this.quick {
+                        view.update(cx, |v, cx| v.request(QuickEvent::Close, cx));
+                    }
+                }))
                 .child(
                     div()
                         .id("quick-frame")

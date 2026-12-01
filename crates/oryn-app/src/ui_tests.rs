@@ -807,6 +807,142 @@ fn markdown_switches_between_rendered_and_source(cx: &mut TestAppContext) {
     assert!(state(cx).0);
 }
 
+fn quick_text(
+    cx: &mut TestAppContext,
+    body: &[u8],
+) -> (
+    tempfile::TempDir,
+    AnyWindowHandle,
+    Entity<Workspace>,
+    Entity<crate::quick_view::QuickView>,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::write(a.join("notes.txt"), body).unwrap();
+    let (window, ws) = open(cx, &a, tmp.path());
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::QuickLook);
+    let view = cx
+        .update(|cx| ws.read(cx).quick_view())
+        .expect("quick view");
+    (tmp, window, ws, view)
+}
+
+#[gpui_kit::test]
+fn quick_view_edits_a_text_file_and_saves_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, window, _ws, view) = quick_text(cx, b"hello\n");
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("e");
+    assert!(cx.update(|cx| view.read(cx).editing()));
+    VisualTestContext::from_window(window, cx).simulate_input("Hi ");
+    cx.run_until_parked();
+    click(cx, window, "qv-save");
+    let file = tmp.path().join("a").join("notes.txt");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "Hi hello\n");
+    cx.update(|cx| {
+        let v = view.read(cx);
+        assert!(!v.editing());
+        assert_eq!(
+            v.text_lines().map(|l| l[0].to_string()),
+            Some("Hi hello".into())
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn closing_with_unsaved_edits_asks_first(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, window, ws, view) = quick_text(cx, b"hello\n");
+    send(cx, window, crate::actions::EditText);
+    VisualTestContext::from_window(window, cx).simulate_input("x");
+    cx.run_until_parked();
+    click(cx, window, "qv-close");
+    assert_eq!(overlays(cx, &ws), ["quick"]);
+    assert!(cx.update(|cx| view.read(cx).prompting()));
+    click(cx, window, "qv-unsaved-keep");
+    assert!(!cx.update(|cx| view.read(cx).prompting()));
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_click(Point::new(px(5.0), px(5.0)), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(overlays(cx, &ws), ["quick"]);
+    assert!(cx.update(|cx| view.read(cx).prompting()));
+    click(cx, window, "qv-unsaved-discard");
+    assert_eq!(overlays(cx, &ws), Vec::<&str>::new());
+    let file = tmp.path().join("a").join("notes.txt");
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "hello\n");
+}
+
+#[gpui_kit::test]
+fn escape_leaves_edit_mode_and_warns_first(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, window, ws, view) = quick_text(cx, b"hello\n");
+    send(cx, window, crate::actions::EditText);
+    VisualTestContext::from_window(window, cx).simulate_input("x");
+    cx.run_until_parked();
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("escape");
+    assert!(cx.update(|cx| view.read(cx).prompting()));
+    assert!(cx.update(|cx| view.read(cx).editing()));
+    click(cx, window, "qv-unsaved-discard");
+    assert!(!cx.update(|cx| view.read(cx).editing()));
+    assert_eq!(overlays(cx, &ws), ["quick"]);
+    frame(cx, window);
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("escape");
+    assert_eq!(overlays(cx, &ws), Vec::<&str>::new());
+}
+
+#[gpui_kit::test]
+fn saving_keeps_windows_line_endings(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, window, _ws, view) = quick_text(cx, b"one\r\ntwo\r\n");
+    send(cx, window, crate::actions::EditText);
+    assert!(cx.update(|cx| view.read(cx).editing()));
+    VisualTestContext::from_window(window, cx).simulate_input("zero ");
+    cx.run_until_parked();
+    click(cx, window, "qv-save");
+    let file = tmp.path().join("a").join("notes.txt");
+    assert_eq!(std::fs::read(file).unwrap(), b"zero one\r\ntwo\r\n");
+}
+
+#[gpui_kit::test]
+fn a_file_that_is_not_utf8_does_not_open_for_editing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, window, _ws, view) = quick_text(cx, &[0x61, 0xff, 0x62, 0x0a]);
+    send(cx, window, crate::actions::EditText);
+    assert!(!cx.update(|cx| view.read(cx).editing()));
+    assert_eq!(
+        cx.update(|cx| view.read(cx).edit_error().map(str::to_string)),
+        Some("This file is not UTF-8 text, so it can't be edited here.".to_string())
+    );
+    let file = tmp.path().join("a").join("notes.txt");
+    assert_eq!(std::fs::read(file).unwrap(), [0x61, 0xff, 0x62, 0x0a]);
+}
+
+#[gpui_kit::test]
+fn only_text_files_offer_an_edit_button(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, window, _ws, _view) = quick_text(cx, b"hello\n");
+    frame(cx, window);
+    assert!(
+        VisualTestContext::from_window(window, cx)
+            .debug_bounds("qv-edit")
+            .is_some()
+    );
+    let tmp = tempfile::tempdir().unwrap();
+    let a = tmp.path().join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::write(a.join("blob.bin"), [0u8, 1, 2, 255, 0, 7]).unwrap();
+    let (window, ws) = open(cx, &a, tmp.path());
+    cursor_to(cx, &ws, "blob.bin");
+    send(cx, window, crate::actions::QuickLook);
+    frame(cx, window);
+    assert!(
+        VisualTestContext::from_window(window, cx)
+            .debug_bounds("qv-edit")
+            .is_none()
+    );
+}
+
 fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     cx.update(|cx| {
         ws.read(cx)
@@ -1835,5 +1971,23 @@ fn f4_inside_an_archive_asks_to_extract_first(cx: &mut TestAppContext) {
     assert_eq!(
         notice.as_deref(),
         Some("Extract the file first to open it in another app.")
+    );
+}
+
+#[gpui_kit::test]
+fn a_text_file_inside_an_archive_is_not_editable(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    make_zip(&a.join("bundle.zip"));
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-bundle.zip");
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::QuickLook);
+    frame(cx, window);
+    assert_eq!(overlays(cx, &ws), ["quick"]);
+    assert!(
+        VisualTestContext::from_window(window, cx)
+            .debug_bounds("qv-edit")
+            .is_none()
     );
 }
