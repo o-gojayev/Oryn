@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use std::fs::{self, File};
 use zip::ZipArchive;
 
-use crate::vfs::types::{FileItem, VirtualFileSystem};
+use crate::vfs::types::{ArchiveEntry, FileItem, VirtualFileSystem};
 
 fn split_zip_path(full_path: &str) -> Option<(String, String)> {
     let lower = full_path.to_lowercase();
@@ -46,7 +46,7 @@ impl VirtualFileSystem for ZipProvider {
         &self,
         src_path: &str,
         cancelled: &dyn Fn() -> bool,
-        visit: &mut dyn FnMut(&str, bool, &mut dyn std::io::Read) -> Result<()>,
+        visit: &mut dyn FnMut(&str, ArchiveEntry<'_>) -> Result<()>,
     ) -> Result<()> {
         let (host_path, inner_path) =
             split_zip_path(src_path).ok_or_else(|| anyhow!("Not a zip path"))?;
@@ -65,8 +65,11 @@ impl VirtualFileSystem for ZipProvider {
             if rel.is_empty() || file.is_symlink() {
                 continue;
             }
-            let is_dir = file.is_dir();
-            visit(&rel, is_dir, &mut file)?;
+            if file.is_dir() {
+                visit(&rel, ArchiveEntry::Dir)?;
+            } else {
+                visit(&rel, ArchiveEntry::File(&mut file))?;
+            }
         }
         Ok(())
     }

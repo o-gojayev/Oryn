@@ -3,7 +3,7 @@ use flate2::read::GzDecoder;
 use std::fs::File;
 use tar::Archive;
 
-use crate::vfs::types::{FileItem, VirtualFileSystem};
+use crate::vfs::types::{ArchiveEntry, FileItem, VirtualFileSystem};
 
 fn split_tar_path(full_path: &str) -> Option<(String, String)> {
     let lower = full_path.to_lowercase();
@@ -189,7 +189,7 @@ impl VirtualFileSystem for TarProvider {
         &self,
         src_path: &str,
         cancelled: &dyn Fn() -> bool,
-        visit: &mut dyn FnMut(&str, bool, &mut dyn std::io::Read) -> Result<()>,
+        visit: &mut dyn FnMut(&str, ArchiveEntry<'_>) -> Result<()>,
     ) -> Result<()> {
         let (host_path, inner_path) =
             split_tar_path(src_path).ok_or_else(|| anyhow!("Not a tar path"))?;
@@ -209,15 +209,22 @@ impl VirtualFileSystem for TarProvider {
             let Some(rel) = name.strip_prefix(&prefix) else {
                 continue;
             };
+            let slash_dir = rel.ends_with('/');
             let rel = rel.trim_end_matches('/').to_string();
             if rel.is_empty() {
                 continue;
             }
             let kind = entry.header().entry_type();
-            if kind.is_dir() {
-                visit(&rel, true, &mut std::io::empty())?;
+            if kind.is_dir() || slash_dir {
+                visit(&rel, ArchiveEntry::Dir)?;
+            } else if kind.is_hard_link() {
+                let target = entry
+                    .link_name()?
+                    .map(|t| t.to_string_lossy().replace('\\', "/"))
+                    .and_then(|t| t.strip_prefix(&prefix).map(str::to_string));
+                visit(&rel, ArchiveEntry::HardLink(target))?;
             } else if kind.is_file() {
-                visit(&rel, false, &mut entry)?;
+                visit(&rel, ArchiveEntry::File(&mut entry))?;
             }
         }
         Ok(())

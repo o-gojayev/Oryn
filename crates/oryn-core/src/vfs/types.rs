@@ -11,6 +11,12 @@ pub struct FileItem {
     pub mtime: String,
 }
 
+pub enum ArchiveEntry<'a> {
+    Dir,
+    File(&'a mut dyn std::io::Read),
+    HardLink(Option<String>),
+}
+
 pub trait VirtualFileSystem: Send + Sync {
     fn read_dir(&self, path: &str) -> Result<Vec<FileItem>>;
 
@@ -24,7 +30,7 @@ pub trait VirtualFileSystem: Send + Sync {
         &self,
         _src_path: &str,
         _cancelled: &dyn Fn() -> bool,
-        _visit: &mut dyn FnMut(&str, bool, &mut dyn std::io::Read) -> Result<()>,
+        _visit: &mut dyn FnMut(&str, ArchiveEntry<'_>) -> Result<()>,
     ) -> Result<()> {
         Err(anyhow::anyhow!(
             "walk_under is not supported by this provider"
