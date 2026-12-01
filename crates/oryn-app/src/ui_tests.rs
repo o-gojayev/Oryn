@@ -1588,7 +1588,13 @@ fn open_with_shows_a_launch_error_and_keeps_the_dialog(cx: &mut TestAppContext) 
             .unwrap()
             .starts_with("Could not start")
     );
-    assert!(launched().iter().all(|(p, _)| p != "missing-app"));
+    let attempt = oryn_core::tools::launch::open_with_command(
+        "missing-app",
+        &a.join("notes.txt"),
+        oryn_core::tools::launch::Os::current(),
+    )
+    .unwrap();
+    assert_eq!(launched().last(), Some(&attempt));
 }
 
 #[gpui_kit::test]
