@@ -485,7 +485,7 @@ impl Workspace {
                     Some((dir, _)) => dir,
                     None => PathBuf::from(&value),
                 };
-                if !dest.is_dir() {
+                if !dest.is_dir() && oryn_core::services::remote::mount::parse(&dest).is_none() {
                     self.dialog = Some(Dialog::Transfer {
                         kind,
                         sources,

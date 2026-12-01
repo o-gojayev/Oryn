@@ -67,6 +67,21 @@ pub fn get_profiles_file_path() -> Result<PathBuf> {
     Ok(config_dir)
 }
 
+fn new_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    format!(
+        "{nanos:x}-{:x}-{:x}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 pub fn load_profiles() -> Result<Vec<RemoteProfile>> {
     let path = get_profiles_file_path()?;
     if !path.exists() {
@@ -74,7 +89,13 @@ pub fn load_profiles() -> Result<Vec<RemoteProfile>> {
     }
     let content = fs::read_to_string(&path)
         .with_context(|| format!("Failed to read profiles from {}", path.display()))?;
-    let profiles: Vec<RemoteProfile> = serde_json::from_str(&content).unwrap_or_default();
+    let mut profiles: Vec<RemoteProfile> = serde_json::from_str(&content).unwrap_or_default();
+    if profiles.iter().any(|p| p.id.is_empty()) {
+        for profile in profiles.iter_mut().filter(|p| p.id.is_empty()) {
+            profile.id = new_id();
+        }
+        save_profiles(&profiles)?;
+    }
     Ok(profiles)
 }
 
@@ -105,6 +126,9 @@ pub fn save_profiles(profiles: &[RemoteProfile]) -> Result<()> {
 }
 
 pub fn save_profile(mut profile: RemoteProfile) -> Result<Vec<RemoteProfile>> {
+    if profile.id.is_empty() {
+        profile.id = new_id();
+    }
     let mut profiles = load_profiles().unwrap_or_default();
     if let Some(pos) = profiles.iter().position(|p| p.id == profile.id) {
         if profile.password.as_deref() == Some("••••••••") {

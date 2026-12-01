@@ -2116,3 +2116,290 @@ fn a_text_file_inside_an_archive_is_not_editable(cx: &mut TestAppContext) {
             .is_none()
     );
 }
+
+struct HomeGuard {
+    old: Option<std::ffi::OsString>,
+    _dir: tempfile::TempDir,
+}
+
+impl HomeGuard {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var_os("HOME");
+        unsafe { std::env::set_var("HOME", dir.path()) };
+        Self { old, _dir: dir }
+    }
+}
+
+impl Drop for HomeGuard {
+    fn drop(&mut self) {
+        unsafe {
+            match &self.old {
+                Some(home) => std::env::set_var("HOME", home),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+    }
+}
+
+struct TestServer {
+    child: std::process::Child,
+    profile: oryn_core::services::remote::profile::RemoteProfile,
+}
+
+impl Drop for TestServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn keygen(dir: &Path, name: &str) -> PathBuf {
+    let key = dir.join(name);
+    let ok = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+        .arg(&key)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    key
+}
+
+fn host_fingerprint(host_pub: &Path) -> String {
+    let out = std::process::Command::new("ssh-keygen")
+        .arg("-lf")
+        .arg(host_pub)
+        .args(["-E", "sha256"])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .find_map(|t| t.strip_prefix("SHA256:"))
+        .unwrap()
+        .to_string()
+}
+
+fn test_server(dir: &Path) -> Option<TestServer> {
+    use oryn_core::services::remote::profile::{AuthMethod, RemoteProfile};
+    use std::net::{TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+    let sshd = Path::new("/usr/sbin/sshd");
+    let have_keygen = std::process::Command::new("ssh-keygen")
+        .arg("-V")
+        .output()
+        .is_ok();
+    if !sshd.exists() || !have_keygen {
+        eprintln!("skipped: sshd or ssh-keygen is not available on this machine");
+        return None;
+    }
+    let host = keygen(dir, "host");
+    let user = keygen(dir, "user");
+    std::fs::copy(dir.join("user.pub"), dir.join("auth")).unwrap();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let config = dir.join("sshd_config");
+    std::fs::write(
+        &config,
+        format!(
+            "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile {}\nAuthorizedKeysFile {}\nStrictModes no\nUsePAM no\nPasswordAuthentication no\nSubsystem sftp internal-sftp\n",
+            host.display(),
+            dir.join("pid").display(),
+            dir.join("auth").display(),
+        ),
+    )
+    .unwrap();
+    let child = std::process::Command::new(sshd)
+        .arg("-D")
+        .arg("-f")
+        .arg(&config)
+        .arg("-E")
+        .arg(dir.join("sshd.log"))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut server = TestServer {
+        child,
+        profile: RemoteProfile::default(),
+    };
+    let started = Instant::now();
+    loop {
+        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            break;
+        }
+        let exited = server.child.try_wait().ok().flatten().is_some();
+        if exited || started.elapsed() > Duration::from_secs(5) {
+            eprintln!("skipped: sshd did not start within 5 seconds");
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let username = String::from_utf8_lossy(
+        &std::process::Command::new("id")
+            .arg("-un")
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .trim()
+    .to_string();
+    server.profile = RemoteProfile {
+        id: "ui-server".into(),
+        name: "Test server".into(),
+        host: "127.0.0.1".into(),
+        port,
+        username,
+        auth_type: AuthMethod::Key,
+        key_path: Some(user.to_string_lossy().into_owned()),
+        expected_fingerprint: Some(format!(
+            "SHA256:{}",
+            host_fingerprint(&dir.join("host.pub"))
+        )),
+        ..RemoteProfile::default()
+    };
+    Some(server)
+}
+
+const SERVER_ONLY_COPY: &str = "This is a server folder. For now you can only copy from it.";
+
+fn notice_of(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> Option<String> {
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(side)
+            .read(cx)
+            .notice
+            .as_deref()
+            .map(str::to_string)
+    })
+}
+
+fn navigate_pane(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, path: PathBuf) {
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(side)
+            .update(cx, |p, cx| p.navigate(path, cx));
+    });
+}
+
+#[gpui_kit::test]
+fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let Some(server) = test_server(_tmp.path()) else {
+        return;
+    };
+    let served = a.join("served");
+    std::fs::create_dir_all(served.join("docs")).unwrap();
+    std::fs::write(served.join("hello.txt"), "hello server").unwrap();
+    std::fs::write(served.join("docs/inner.txt"), "inner bytes").unwrap();
+    let id = server.profile.id.clone();
+    let session =
+        oryn_core::services::remote::session::RemoteSession::connect(&server.profile).unwrap();
+    oryn_core::services::remote::mount::mount(
+        &id,
+        std::sync::Arc::new(parking_lot::Mutex::new(session)),
+    );
+
+    let (window, ws) = open(cx, &a, &b);
+    let folder = oryn_core::services::remote::mount::remote_path(&id, &served.to_string_lossy());
+    navigate_pane(cx, &ws, 0, folder.clone());
+    assert_eq!(pane_path(cx, &ws, 0), folder);
+    assert_eq!(row_names(cx, &ws), vec!["docs", "hello.txt"]);
+    let has_parent_row = cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .read(cx)
+            .rows
+            .iter()
+            .any(|r| r.is_parent)
+    });
+    assert!(has_parent_row);
+
+    cursor_to(cx, &ws, "docs");
+    send(cx, window, crate::actions::OpenEntry);
+    assert_eq!(
+        pane_path(cx, &ws, 0),
+        oryn_core::services::remote::mount::remote_path(
+            &id,
+            &served.join("docs").to_string_lossy()
+        )
+    );
+    assert_eq!(row_names(cx, &ws), vec!["inner.txt"]);
+    send(cx, window, crate::actions::GoParent);
+    assert_eq!(pane_path(cx, &ws, 0), folder);
+
+    cursor_to(cx, &ws, "hello.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(
+        std::fs::read_to_string(b.join("hello.txt")).unwrap(),
+        "hello server"
+    );
+
+    cursor_to(cx, &ws, "docs");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(
+        std::fs::read_to_string(b.join("docs/inner.txt")).unwrap(),
+        "inner bytes"
+    );
+
+    cursor_to(cx, &ws, "hello.txt");
+    send(cx, window, crate::actions::DeleteItems);
+    let notice = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).notice.clone());
+    assert_eq!(notice.as_deref(), Some(SERVER_ONLY_COPY));
+    assert!(served.join("hello.txt").exists());
+
+    send(cx, window, crate::actions::MoveToOther);
+    assert_eq!(notice_of(cx, &ws, 0).as_deref(), Some(SERVER_ONLY_COPY));
+    send(cx, window, crate::actions::RenameItem);
+    assert_eq!(notice_of(cx, &ws, 0).as_deref(), Some(SERVER_ONLY_COPY));
+
+    navigate_pane(cx, &ws, 0, a.clone());
+    navigate_pane(cx, &ws, 1, folder.clone());
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(notice_of(cx, &ws, 0).as_deref(), Some(SERVER_ONLY_COPY));
+    assert!(!served.join("notes.txt").exists());
+
+    navigate_pane(cx, &ws, 1, b.clone());
+    navigate_pane(cx, &ws, 0, folder.clone());
+    cursor_to(cx, &ws, "hello.txt");
+    send(cx, window, crate::actions::OpenWith);
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_kind()), Some("open-with"));
+    assert_eq!(notice_of(cx, &ws, 0), None);
+    send(cx, window, crate::actions::CancelPrompt);
+    navigate_pane(
+        cx,
+        &ws,
+        0,
+        oryn_core::services::remote::mount::remote_path(&id, "/"),
+    );
+    let (title, root_has_parent) = cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(0);
+        let pane = pane.read(cx);
+        (
+            pane.title().to_string(),
+            pane.rows.iter().any(|r| r.is_parent),
+        )
+    });
+    assert_eq!(title, "Test server");
+    assert!(!root_has_parent);
+    navigate_pane(cx, &ws, 0, folder.clone());
+    oryn_core::services::remote::mount::unmount(&id);
+    send(cx, window, crate::actions::RefreshPanes);
+    let error = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).error.clone());
+    assert!(
+        error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("connection to this server was closed")
+    );
+}
