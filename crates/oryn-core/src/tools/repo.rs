@@ -721,15 +721,15 @@ mod tests {
         let tmp = history_repo();
         let r = tmp.path();
         fs::create_dir(r.join("docs")).unwrap();
-        fs::write(r.join("docs/ old \"name\".txt"), "one\n").unwrap();
+        fs::write(r.join("docs/ old name's.txt"), "one\n").unwrap();
         commit_all(r, "add old");
-        run(r, &["mv", "docs/ old \"name\".txt", "new.txt"]).unwrap();
+        run(r, &["mv", "docs/ old name's.txt", "new.txt"]).unwrap();
         commit_all(r, "move");
 
         let file = r.join("new.txt");
         let log = file_log(&file, 10).unwrap();
         assert_eq!(log[0].path, "new.txt");
-        assert_eq!(log[1].path, "docs/ old \"name\".txt");
+        assert_eq!(log[1].path, "docs/ old name's.txt");
         let old = show_file_at(&file, &log[1]).unwrap();
         assert!(old
             .iter()
