@@ -1,12 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::tools::ToolKind;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use oryn_core::disk_space::{DiskSpace, disk_space};
+use oryn_core::disk_space::DiskSpace;
 use oryn_core::format::fmt_size;
 use oryn_core::settings::Settings;
+use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label};
+use oryn_core::tools::launch::Os;
 
 use crate::actions::*;
 use crate::icons::{icon, oryn_icon};
@@ -67,6 +70,8 @@ pub struct Workspace {
     updates: std::sync::Arc<dyn crate::update::UpdateSource>,
     _update_task: Option<Task<()>>,
     watch: Option<watch::Watch>,
+    volumes: Vec<Volume>,
+    _volumes_task: Option<Task<()>>,
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
     drag_armed: bool,
 }
@@ -250,16 +255,24 @@ impl Workspace {
             updates: std::sync::Arc::new(crate::update::GitHubUpdates::default()),
             _update_task: None,
             watch: None,
+            volumes: Vec::new(),
+            _volumes_task: None,
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
             drag_armed: false,
         };
         if std::env::var_os("ORYN_NO_WATCH").is_none() {
             this.watch = Some(Self::start_watch(cx));
+            this._volumes_task = Some(Self::start_volumes(cx));
         }
         if check {
             this.check_updates(cx);
         }
         this
+    }
+
+    #[cfg(test)]
+    pub fn set_volumes_for_test(&mut self, volumes: Vec<Volume>, cx: &mut Context<Self>) {
+        self.set_volumes(volumes, cx);
     }
 
     #[cfg(test)]
@@ -608,6 +621,61 @@ impl Workspace {
             .child(div().flex_1().min_w_0().truncate().child(label))
     }
 
+    fn volume_rows(&self, current: &Path, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let os = Os::current();
+        self.volumes
+            .iter()
+            .enumerate()
+            .flat_map(|(i, v)| {
+                let target = v.mount.clone();
+                let row = Self::sidebar_item(
+                    ("drive", i),
+                    volume_label(v, os).into(),
+                    icon(volume_icon(v), 16.0, p.accent).into_any_element(),
+                    current == v.mount,
+                    p,
+                )
+                .debug_selector(|| format!("drive-{i}"))
+                .on_click(
+                    cx.listener(move |this, _, window, cx| this.go_to(target.clone(), window, cx)),
+                );
+                let space = DiskSpace {
+                    total: v.total,
+                    free: v.free,
+                };
+                [
+                    row.into_any_element(),
+                    disk_usage(space, p).into_any_element(),
+                ]
+            })
+            .collect()
+    }
+
+    fn start_volumes(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                let volumes = cx
+                    .background_executor()
+                    .spawn(async { list_volumes() })
+                    .await;
+                if this
+                    .update(cx, |ws, cx| ws.set_volumes(volumes, cx))
+                    .is_err()
+                {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+            }
+        })
+    }
+
+    fn set_volumes(&mut self, volumes: Vec<Volume>, cx: &mut Context<Self>) {
+        if self.volumes != volumes {
+            self.volumes = volumes;
+            cx.notify();
+        }
+    }
+
     fn render_sidebar(
         &self,
         current: &Path,
@@ -662,18 +730,6 @@ impl Workspace {
                 .into_any_element()
             })
             .collect();
-        let drive = system_drive();
-        let drive_target = drive.path.clone();
-        let drive_item = Self::sidebar_item(
-            ("drive", 0usize),
-            drive.label.into(),
-            icon(drive.icon, 16.0, p.accent).into_any_element(),
-            current == drive.path,
-            p,
-        )
-        .on_click(
-            cx.listener(move |this, _, window, cx| this.go_to(drive_target.clone(), window, cx)),
-        );
         let servers: Vec<AnyElement> = self
             .profiles
             .iter()
@@ -786,8 +842,27 @@ impl Workspace {
                     })
                     .child(self.section_header("locations", "Locations", None, p, cx))
                     .when(!self.is_collapsed("locations"), |d| {
-                        d.child(drive_item)
-                            .children(disk_space(&drive.path).map(|s| disk_usage(s, p)))
+                        if self.volumes.is_empty() {
+                            let drive = system_drive();
+                            let target = drive.path.clone();
+                            d.child(
+                                Self::sidebar_item(
+                                    ("drive", 0usize),
+                                    drive.label.into(),
+                                    icon(drive.icon, 16.0, p.accent).into_any_element(),
+                                    current == drive.path,
+                                    p,
+                                )
+                                .debug_selector(|| "system-drive".into())
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.go_to(target.clone(), window, cx)
+                                    },
+                                )),
+                            )
+                        } else {
+                            d.children(self.volume_rows(current, p, cx))
+                        }
                     })
                     .child(self.section_header(
                         "remote",
