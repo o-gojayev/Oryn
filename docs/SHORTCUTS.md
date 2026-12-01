@@ -41,6 +41,7 @@ On macOS, Ctrl in this table means Cmd unless a row says otherwise. Every comman
 | Ctrl+P (Cmd+P) | Command palette; type a path such as `~/Downloads` to jump |
 | Ctrl+, (Cmd+,) | Settings |
 | F3, Ctrl+Y (Cmd+Y), Preview button | Quick View: code, Markdown, images, office documents, hex; arrows step through files, Tab toggles hex, R switches Markdown between the rendered view and its source |
+| E (Quick View, text and Markdown files) | Edit the file; Ctrl+S (Cmd+S) saves, Esc stops editing, and closing with unsaved changes asks first |
 | Ctrl+Shift+F | Search by name or contents |
 | Ctrl+Shift+H | Find and replace in files |
 | Ctrl+Shift+G | Git: stage, commit, diff, branches, pull and push |

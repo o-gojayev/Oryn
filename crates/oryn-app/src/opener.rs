@@ -37,8 +37,16 @@ pub fn launch(program: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn temp_root() -> PathBuf {
+    std::env::temp_dir().join("oryn-archive")
+}
+
+pub fn is_temp_copy(path: &Path) -> bool {
+    path.starts_with(temp_root())
+}
+
 pub fn temp_copy(name: &str) -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join("oryn-archive");
+    let dir = temp_root();
     private_dir(&dir)?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

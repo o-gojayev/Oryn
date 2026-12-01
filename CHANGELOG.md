@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Search filters by size (for example `>10 MB`, `<500 kB` or `1 MB..5 MB`) and by modified date (for example `>2026-11-01`, `2026-11-01..2026-11-30` or `7d`). A size or date filter alone starts a search.
 - Copy and move conflicts offer Keep both, which adds a number to the new name ("name (2).txt"), and Rename…, which lets you type a new name for a single clashing item. Replace and Keep existing work as before, and Enter still picks Replace.
 - Quick View shows Markdown files either rendered or as source text. Use the Source tab or press R to switch.
+- Quick View edits text, code and Markdown files. Press E or click Edit, then save with Ctrl+S (Cmd+S on macOS) or Save. Closing with unsaved changes asks before it discards them.
 - Mark several items from the keyboard: Shift with Up, Down, Page Up, Page Down, Home or End marks a range, and Shift+Left or Shift+Right do the same in grid view.
 - Shift+click marks a range and Cmd+click (Ctrl+click on Windows and Linux) adds or removes a single item, in list, grid and column view. A plain click clears the marks.
 - File History shows the Git history, blame and diff against HEAD of one file. Open it from the context menu (Git History…) or with Ctrl+Shift+L (Cmd+Shift+L on macOS).
