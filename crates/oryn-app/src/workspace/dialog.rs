@@ -56,6 +56,13 @@ pub enum Dialog {
         recent: Vec<String>,
     },
     SetEditor,
+    AddBookmark {
+        dir: PathBuf,
+        item: Option<String>,
+    },
+    RenameBookmark {
+        index: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -173,6 +180,8 @@ impl Dialog {
                 )
             }
             Dialog::SetEditor => "Editor".into(),
+            Dialog::AddBookmark { .. } => "Add Bookmark".into(),
+            Dialog::RenameBookmark { .. } => "Rename Bookmark".into(),
         }
     }
 
@@ -191,15 +200,19 @@ impl Dialog {
             Dialog::Update { .. } => "update",
             Dialog::OpenWith { .. } => "open-with",
             Dialog::SetEditor => "set-editor",
+            Dialog::AddBookmark { .. } => "add-bookmark",
+            Dialog::RenameBookmark { .. } => "rename-bookmark",
         }
     }
 
     fn subtitle(&self) -> String {
         match self {
             Dialog::Mask { .. } => "Use * and ? as wildcards, for example *.png".into(),
-            Dialog::NewFolder { .. } | Dialog::NewFile { .. } | Dialog::Rename { .. } => {
-                String::new()
-            }
+            Dialog::NewFolder { .. }
+            | Dialog::NewFile { .. }
+            | Dialog::Rename { .. }
+            | Dialog::AddBookmark { .. }
+            | Dialog::RenameBookmark { .. } => String::new(),
             Dialog::Transfer {
                 conflicts: Some((dir, c)),
                 ..
@@ -279,6 +292,10 @@ impl Dialog {
                 vec![("Create".into(), Choice::Confirm, Tone::Primary)]
             }
             Dialog::Rename { .. } => vec![("Rename".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::AddBookmark { .. } => vec![("Add".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::RenameBookmark { .. } => {
+                vec![("Rename".into(), Choice::Confirm, Tone::Primary)]
+            }
             Dialog::Transfer {
                 conflicts: Some((_, clash)),
                 ..
@@ -432,6 +449,28 @@ impl Workspace {
             }
             Dialog::NewFolder { dir } => self.create_entry(dir, value, true, window, cx),
             Dialog::NewFile { dir } => self.create_entry(dir, value, false, window, cx),
+            Dialog::AddBookmark { dir, item } => {
+                match self.bookmarks.add(&value, &dir, item.as_deref()) {
+                    Ok(_) => {
+                        self.bookmarks.save();
+                        self.close_prompt(window, cx);
+                    }
+                    Err(e) => {
+                        self.dialog = Some(Dialog::AddBookmark { dir, item });
+                        self.fail(e, cx);
+                    }
+                }
+            }
+            Dialog::RenameBookmark { index } => match self.bookmarks.rename(index, &value) {
+                Ok(()) => {
+                    self.bookmarks.save();
+                    self.close_prompt(window, cx);
+                }
+                Err(e) => {
+                    self.dialog = Some(Dialog::RenameBookmark { index });
+                    self.fail(e, cx);
+                }
+            },
             Dialog::Rename { dir, old } => match validate_name(&value) {
                 Err(e) => {
                     self.dialog = Some(Dialog::Rename { dir, old });
