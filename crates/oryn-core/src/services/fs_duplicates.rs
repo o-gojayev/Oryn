@@ -58,6 +58,7 @@ pub fn scan_duplicates(opts: DuplicateScanOptions) -> Result<DuplicateScanResult
     for entry in WalkDir::new(root)
         .follow_links(false)
         .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !is_vcs_dir(e))
         .filter_map(|e| e.ok())
     {
         if entry.file_type().is_file() {
@@ -183,6 +184,16 @@ pub fn scan_duplicates(opts: DuplicateScanOptions) -> Result<DuplicateScanResult
     })
 }
 
+const VCS_DIRS: [&str; 6] = [".git", ".hg", ".svn", ".bzr", ".jj", "_darcs"];
+
+fn is_vcs_dir(entry: &walkdir::DirEntry) -> bool {
+    entry.file_type().is_dir()
+        && entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| VCS_DIRS.contains(&name))
+}
+
 fn compute_file_hash(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let meta = file.metadata()?;
@@ -251,6 +262,30 @@ mod tests {
         assert_eq!(res.duplicate_groups.len(), 1);
         assert_eq!(res.duplicate_groups[0].files.len(), 3);
         assert_eq!(res.duplicate_files_count, 3);
+    }
+
+    #[test]
+    fn version_control_folders_are_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let body = b"same bytes in every copy of this file";
+        for vcs in [".git", ".hg", ".svn", ".jj"] {
+            let dir = tmp.path().join(vcs).join("objects");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("a"), body).unwrap();
+            fs::write(dir.join("b"), body).unwrap();
+        }
+        fs::write(tmp.path().join("one.txt"), body).unwrap();
+        fs::write(tmp.path().join(".gitignore"), body).unwrap();
+
+        let res = scan_duplicates(DuplicateScanOptions {
+            path: tmp.path().to_string_lossy().to_string(),
+            min_size_bytes: Some(1),
+            max_results: None,
+        })
+        .unwrap();
+
+        assert_eq!(res.total_scanned, 2);
+        assert_eq!(res.duplicate_files_count, 2);
     }
 
     #[test]

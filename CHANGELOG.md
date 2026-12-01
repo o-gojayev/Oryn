@@ -9,10 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Quick View shows Markdown files either rendered or as source text. Use the Source tab or press R to switch.
 - Mark several items from the keyboard: Shift with Up, Down, Page Up, Page Down, Home or End marks a range, and Shift+Left or Shift+Right do the same in grid view.
 - Shift+click marks a range and Cmd+click (Ctrl+click on Windows and Linux) adds or removes a single item, in list, grid and column view. A plain click clears the marks.
 
 ### Fixed
+- Duplicates skips `.git` and other version control folders (`.hg`, `.svn`, `.bzr`, `.jj`, `_darcs`), so their object files no longer flood the results.
 - Files and folders inside zip and tar archives show their modified date instead of "—".
 - Copying a folder out of an archive (F5, or Cmd+C then Cmd+V) copies everything inside it. "Keep existing" keeps files that are already in the destination and copies the rest.
 - Column view shows marked items, and Space, Cmd+A, invert, select by mask and select by extension work on the focused column, so copy, move, delete and drag act on everything marked there.
