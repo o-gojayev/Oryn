@@ -5,7 +5,6 @@ pub mod fs_config;
 pub mod fs_delete;
 pub mod fs_duplicates;
 pub mod fs_listing;
-pub mod fs_office;
 pub mod fs_props;
 pub mod fs_rename;
 pub mod fs_size;

@@ -4,6 +4,7 @@ use crate::tools::ToolKind;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use oryn_core::disk_space::{DiskSpace, disk_space};
 use oryn_core::format::fmt_size;
 use oryn_core::settings::Settings;
 
@@ -14,6 +15,7 @@ use crate::terminal::TerminalView;
 use crate::theme::{
     OrynTheme, Palette, TAGS, TRAYS, black_alpha, hex, palette, ui_font, white_alpha, with_alpha,
 };
+use crate::tooltip::tip;
 
 mod batch_rename;
 mod dialog;
@@ -114,6 +116,63 @@ fn system_drive() -> Place {
         icon: "hard-drive",
         path: PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }),
     }
+}
+
+fn crumbs(path: &Path, home: &Path, root_label: &str) -> Vec<(String, PathBuf)> {
+    use std::path::Component;
+    let mut out = Vec::new();
+    let mut acc = PathBuf::new();
+    let rest = match path.strip_prefix(home) {
+        Ok(rest) if home.parent().is_some() => {
+            acc.push(home);
+            out.push(("Home".to_string(), acc.clone()));
+            rest
+        }
+        _ => path,
+    };
+    for comp in rest.components() {
+        acc.push(comp.as_os_str());
+        match comp {
+            Component::RootDir if !out.is_empty() => {
+                if let Some(last) = out.last_mut() {
+                    last.1 = acc.clone();
+                }
+            }
+            Component::RootDir => out.push((root_label.to_string(), acc.clone())),
+            other => out.push((other.as_os_str().to_string_lossy().to_string(), acc.clone())),
+        }
+    }
+    out
+}
+
+fn disk_usage(space: DiskSpace, p: &Palette) -> Div {
+    let used = space.used_fraction();
+    let fill = if used >= 0.9 { hex(0xff9f0a) } else { p.accent };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .pl(px(38.0))
+        .pr(px(12.0))
+        .pb(px(6.0))
+        .child(
+            div()
+                .h(px(3.0))
+                .w_full()
+                .rounded_full()
+                .bg(white_alpha(0.08))
+                .child(div().h_full().w(relative(used)).rounded_full().bg(fill)),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(p.text_dim)
+                .child(format!(
+                    "{} free of {}",
+                    fmt_size(Some(space.free)),
+                    fmt_size(Some(space.total))
+                )),
+        )
 }
 
 impl Workspace {
@@ -713,7 +772,7 @@ impl Workspace {
                     .px(px(8.0))
                     .child(self.section_header(
                         "favorites",
-                        "FAVORITES",
+                        "Favorites",
                         Some(("Add this folder to favourites", |this, w, cx| {
                             this.add_current_favorite(w, cx)
                         })),
@@ -725,11 +784,14 @@ impl Workspace {
                             d.child(Self::sidebar_hint("Press + to add this folder", p))
                         })
                     })
-                    .child(self.section_header("locations", "LOCATIONS", None, p, cx))
-                    .when(!self.is_collapsed("locations"), |d| d.child(drive_item))
+                    .child(self.section_header("locations", "Locations", None, p, cx))
+                    .when(!self.is_collapsed("locations"), |d| {
+                        d.child(drive_item)
+                            .children(disk_space(&drive.path).map(|s| disk_usage(s, p)))
+                    })
                     .child(self.section_header(
                         "remote",
-                        "REMOTE (SFTP)",
+                        "Remote (SFTP)",
                         Some(("Add a server", |this, w, cx| {
                             this.open_tool(ToolKind::Sftp, w, cx)
                         })),
@@ -743,7 +805,7 @@ impl Workspace {
                     })
                     .child(self.section_header(
                         "tags",
-                        "TAGS",
+                        "Tags",
                         Some(("Tag the selection", |this, w, cx| {
                             this.open_tool(ToolKind::Tags, w, cx)
                         })),
@@ -824,15 +886,7 @@ impl Workspace {
             .border_1()
             .cursor_pointer()
             .when(active, |d| {
-                d.bg(p.accent)
-                    .border_color(p.accent)
-                    .shadow(vec![BoxShadow {
-                        color: with_alpha(p.accent, 0.35),
-                        offset: point(px(0.0), px(2.0)),
-                        blur_radius: px(8.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    }])
+                d.bg(p.accent_soft).border_color(with_alpha(p.accent, 0.4))
             })
             .when(!active, |d| {
                 d.bg(white_alpha(0.06))
@@ -843,7 +897,7 @@ impl Workspace {
                 name,
                 15.0,
                 if active {
-                    p.on_accent
+                    p.text_strong
                 } else {
                     p.text_secondary
                 },
@@ -1011,7 +1065,7 @@ impl Workspace {
             let pane = pane.read(cx);
             let name = pane.title();
             let full = pane.path.display().to_string();
-            let fg = if active { p.on_accent } else { hex(0xa0a0a5) };
+            let fg = if active { p.text_strong } else { hex(0xa0a0a5) };
             div()
                 .id(("tab", ix))
                 .debug_selector(move || format!("tab-{ix}"))
@@ -1031,16 +1085,9 @@ impl Workspace {
                 .text_color(fg)
                 .cursor_pointer()
                 .when(active, |d| {
-                    d.bg(p.accent)
-                        .border_color(p.accent)
+                    d.bg(p.accent_soft)
+                        .border_color(with_alpha(p.accent, 0.4))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .shadow(vec![BoxShadow {
-                            color: with_alpha(p.accent, 0.35),
-                            offset: point(px(0.0), px(2.0)),
-                            blur_radius: px(8.0),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }])
                 })
                 .when(!active, |d| {
                     d.bg(white_alpha(0.05))
@@ -1087,9 +1134,7 @@ impl Workspace {
     fn tool(
         id: &'static str,
         name: &'static str,
-        label: Option<&'static str>,
         aria: &'static str,
-        last: bool,
         active: bool,
         p: &Palette,
     ) -> Stateful<Div> {
@@ -1101,19 +1146,11 @@ impl Workspace {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(6.0))
-            .h(px(28.0))
-            .px(px(12.0))
-            .text_size(px(12.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if active {
-                p.text_strong
-            } else {
-                p.text_secondary
-            })
+            .size(px(28.0))
+            .rounded(px(6.0))
             .cursor_pointer()
-            .when(!last, |d| d.border_r_1().border_color(white_alpha(0.06)))
-            .when(active, |d| d.bg(white_alpha(0.14)))
+            .tooltip(tip(aria))
+            .when(active, |d| d.bg(white_alpha(0.1)))
             .when(!active, |d| {
                 d.hover(|s| s.bg(white_alpha(0.09)).text_color(p.text_strong))
             })
@@ -1126,27 +1163,10 @@ impl Workspace {
                     p.text_secondary
                 },
             ))
-            .when_some(label, |d, l| d.child(l))
     }
 
-    fn group(p: &Palette) -> Div {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(px(30.0))
-            .rounded(px(6.0))
-            .bg(p.control)
-            .border_1()
-            .border_color(p.control_border)
-            .overflow_hidden()
-            .shadow(vec![BoxShadow {
-                color: black_alpha(0.2),
-                offset: point(px(0.0), px(1.0)),
-                blur_radius: px(3.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+    fn group() -> Div {
+        div().flex().flex_none().items_center().gap(px(2.0))
     }
 
     fn render_toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1165,23 +1185,23 @@ impl Workspace {
             .h(px(46.0))
             .px(px(18.0))
             .child(
-                Self::group(p)
+                Self::group()
                     .child(
-                        Self::tool("back", "nav-back", None, "Back", false, false, p)
+                        Self::tool("back", "nav-back", "Back", false, p)
                             .when(!back, |d| d.opacity(0.45))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.with_pane(w, cx, |p, cx| p.go_back(cx))
                             })),
                     )
                     .child(
-                        Self::tool("forward", "nav-forward", None, "Forward", false, false, p)
+                        Self::tool("forward", "nav-forward", "Forward", false, p)
                             .when(!fwd, |d| d.opacity(0.45))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.with_pane(w, cx, |p, cx| p.go_forward(cx))
                             })),
                     )
                     .child(
-                        Self::tool("up", "nav-up", None, "Parent folder", true, false, p).on_click(
+                        Self::tool("up", "nav-up", "Parent folder", false, p).on_click(
                             cx.listener(|this, _, w, cx| {
                                 this.with_pane(w, cx, |p, cx| p.go_parent(cx))
                             }),
@@ -1189,95 +1209,42 @@ impl Workspace {
                     ),
             )
             .child(
-                Self::group(p)
+                Self::group()
                     .child(
-                        Self::tool(
-                            "new-file",
-                            "new-file",
-                            Some("New File"),
-                            "New file",
-                            false,
-                            false,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.new_file(&NewFile, w, cx))),
+                        Self::tool("new-file", "new-file", "New file", false, p)
+                            .on_click(cx.listener(|this, _, w, cx| this.new_file(&NewFile, w, cx))),
                     )
                     .child(
-                        Self::tool(
-                            "new-folder",
-                            "new-folder",
-                            Some("Folder"),
-                            "New folder",
-                            false,
-                            false,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.new_folder(&NewFolder, w, cx))),
-                    )
-                    .child(
-                        Self::tool(
-                            "rename",
-                            "rename",
-                            Some("Rename"),
-                            "Rename",
-                            false,
-                            false,
-                            p,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, w, cx| this.rename_item(&RenameItem, w, cx)),
+                        Self::tool("new-folder", "new-folder", "New folder", false, p).on_click(
+                            cx.listener(|this, _, w, cx| this.new_folder(&NewFolder, w, cx)),
                         ),
                     )
+                    .child(Self::tool("rename", "rename", "Rename", false, p).on_click(
+                        cx.listener(|this, _, w, cx| this.rename_item(&RenameItem, w, cx)),
+                    ))
                     .child(
-                        Self::tool(
-                            "duplicate",
-                            "duplicate",
-                            Some("Duplicate"),
-                            "Duplicate",
-                            false,
-                            false,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.duplicate_items(&DuplicateItems, w, cx)
-                        })),
-                    )
-                    .child(
-                        Self::tool(
-                            "delete",
-                            "delete",
-                            Some("Delete"),
-                            "Delete",
-                            false,
-                            false,
-                            p,
-                        )
-                        .on_click(
-                            cx.listener(|this, _, w, cx| this.delete_items(&DeleteItems, w, cx)),
+                        Self::tool("duplicate", "duplicate", "Duplicate", false, p).on_click(
+                            cx.listener(|this, _, w, cx| {
+                                this.duplicate_items(&DuplicateItems, w, cx)
+                            }),
                         ),
                     )
+                    .child(Self::tool("delete", "delete", "Delete", false, p).on_click(
+                        cx.listener(|this, _, w, cx| this.delete_items(&DeleteItems, w, cx)),
+                    ))
                     .child(
-                        Self::tool(
-                            "preview",
-                            "preview",
-                            Some("Preview"),
-                            "Preview",
-                            true,
-                            false,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.quick_look(&QuickLook, w, cx))),
+                        Self::tool("preview", "preview", "Preview", false, p).on_click(
+                            cx.listener(|this, _, w, cx| this.quick_look(&QuickLook, w, cx)),
+                        ),
                     ),
             )
             .child(
-                Self::group(p)
+                Self::group()
                     .child(
                         Self::tool(
                             "view-list",
                             "view-list",
-                            None,
                             "List view",
-                            false,
                             self.view == ViewMode::List,
                             p,
                         )
@@ -1289,9 +1256,7 @@ impl Workspace {
                         Self::tool(
                             "view-grid",
                             "view-grid",
-                            None,
                             "Grid view",
-                            false,
                             self.view == ViewMode::Grid,
                             p,
                         )
@@ -1303,9 +1268,7 @@ impl Workspace {
                         Self::tool(
                             "view-columns",
                             "view-columns",
-                            None,
                             "Columns view",
-                            true,
                             self.view == ViewMode::Columns,
                             p,
                         )
@@ -1314,37 +1277,19 @@ impl Workspace {
                         ),
                     ),
             )
-            .child(
-                Self::group(p).child(
-                    Self::tool(
-                        "more",
-                        "more",
-                        None,
-                        "More options",
-                        true,
-                        self.menu.is_some(),
-                        p,
-                    )
-                    .on_click(cx.listener(|this, ev: &ClickEvent, w, cx| {
+            .child(Self::group().child(
+                Self::tool("more", "more", "More options", self.menu.is_some(), p).on_click(
+                    cx.listener(|this, ev: &ClickEvent, w, cx| {
                         let at = ev.position();
                         let at = point(at.x - px(200.0), at.y + px(14.0));
                         this.open_more_menu(at, w, cx)
-                    })),
+                    }),
                 ),
-            )
+            ))
     }
 
     fn render_nav_bar(&self, path: &Path, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut acc = PathBuf::new();
-        let mut crumbs = Vec::new();
-        for comp in path.components() {
-            acc.push(comp.as_os_str());
-            let label = match comp {
-                std::path::Component::RootDir => "Root (/)".to_string(),
-                other => other.as_os_str().to_string_lossy().to_string(),
-            };
-            crumbs.push((label, acc.clone()));
-        }
+        let crumbs = crumbs(path, &home_dir(), system_drive().label);
         let last = crumbs.len().saturating_sub(1);
         let children = crumbs
             .into_iter()
@@ -1707,5 +1652,61 @@ impl Workspace {
             .children(self.render_quick(cx))
             .children(self.render_menu(&p, cx))
             .children(self.render_dialog(&p, cx))
+    }
+}
+
+#[cfg(test)]
+mod crumb_tests {
+    use super::crumbs;
+    use std::path::{Path, PathBuf};
+
+    fn labels(path: &str, home: &str) -> Vec<String> {
+        crumbs(Path::new(path), Path::new(home), "Disk")
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect()
+    }
+
+    #[test]
+    fn paths_under_home_start_at_home() {
+        assert_eq!(
+            labels("/Users/me/Documents/Work", "/Users/me"),
+            ["Home", "Documents", "Work"]
+        );
+        assert_eq!(labels("/Users/me", "/Users/me"), ["Home"]);
+        let last = crumbs(
+            Path::new("/Users/me/Documents"),
+            Path::new("/Users/me"),
+            "Disk",
+        );
+        assert_eq!(last[0].1, PathBuf::from("/Users/me"));
+        assert_eq!(last[1].1, PathBuf::from("/Users/me/Documents"));
+    }
+
+    #[test]
+    fn paths_outside_home_start_at_the_drive() {
+        assert_eq!(
+            labels("/Users/Shared/Demo", "/Users/me"),
+            ["Disk", "Users", "Shared", "Demo"]
+        );
+        assert_eq!(labels("/", "/Users/me"), ["Disk"]);
+        assert_eq!(labels("/etc", "/"), ["Disk", "etc"]);
+        assert_eq!(
+            labels("/Users/meadow", "/Users/me"),
+            ["Disk", "Users", "meadow"]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_is_one_crumb() {
+        let c = crumbs(
+            Path::new(r"D:\Projects\Oryn"),
+            Path::new(r"C:\Users\me"),
+            "Disk",
+        );
+        let names: Vec<_> = c.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(names, ["D:", "Projects", "Oryn"]);
+        assert_eq!(c[0].1, PathBuf::from(r"D:\"));
     }
 }

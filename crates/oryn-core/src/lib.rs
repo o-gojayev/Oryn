@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod batch;
 pub mod compare;
+pub mod disk_space;
 pub mod events;
 pub mod favorites;
 pub mod format;
@@ -10,7 +11,9 @@ pub mod fs_safe;
 pub mod git;
 pub mod icons;
 pub mod media;
+pub mod office;
 pub mod paths;
+pub mod pdf;
 pub mod preview;
 pub mod replace;
 pub mod search;

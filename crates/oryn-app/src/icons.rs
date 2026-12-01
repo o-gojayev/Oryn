@@ -21,7 +21,6 @@ pub fn thumbnail(
     path: &std::path::Path,
     name: &str,
     is_dir: bool,
-    on_accent: bool,
     size: f32,
     image: f32,
     p: &Palette,
@@ -32,7 +31,7 @@ pub fn thumbnail(
     );
     let small = raster && std::fs::metadata(path).is_ok_and(|m| m.len() < 40 * 1024 * 1024);
     if is_dir || !small {
-        return file_icon(name, is_dir, on_accent, p)
+        return file_icon(name, is_dir, false, p)
             .size(px(size))
             .into_any_element();
     }
@@ -40,7 +39,7 @@ pub fn thumbnail(
         let name = name.to_string();
         let p = *p;
         move || {
-            file_icon(&name, false, on_accent, &p)
+            file_icon(&name, false, false, &p)
                 .size(px(size))
                 .into_any_element()
         }

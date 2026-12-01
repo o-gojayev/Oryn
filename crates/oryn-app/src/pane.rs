@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use oryn_core::format::{fmt_size, rfc3339_millis, row_date_text};
+use oryn_core::format::{fmt_size, list_date_text, rfc3339_millis, row_date_text};
 use oryn_core::ui::arrange::{
     ArrangeEntry, FoldersOnTop, SortField, SortOrder, arrange, short_extension,
 };
@@ -18,7 +18,7 @@ use crate::theme::{Palette, black_alpha, hex, palette, tag_color, white_alpha, w
 
 pub const ROW_HEIGHT: f32 = 30.0;
 const TILE_MIN: f32 = 96.0;
-const TILE_HEIGHT: f32 = 88.0;
+const TILE_HEIGHT: f32 = 100.0;
 const TILE_GAP: f32 = 6.0;
 const GRID_PAD: f32 = 10.0;
 const COLUMN_WIDTH: f32 = 240.0;
@@ -260,7 +260,7 @@ fn git_marks(dir: &Path) -> HashMap<String, char> {
     out
 }
 
-fn git_badge(mark: char, on_accent: bool, p: &Palette) -> AnyElement {
+fn git_badge(mark: char) -> AnyElement {
     let (text, color) = match mark {
         '?' => ("U", 0x34c759),
         'A' => ("A", 0x34c759),
@@ -271,7 +271,7 @@ fn git_badge(mark: char, on_accent: bool, p: &Palette) -> AnyElement {
         .flex_none()
         .text_size(px(10.5))
         .font_weight(FontWeight::BOLD)
-        .text_color(if on_accent { p.on_accent } else { hex(color) })
+        .text_color(hex(color))
         .child(text)
         .into_any_element()
 }
@@ -1343,13 +1343,12 @@ impl FilePane {
             .px(px(16.0))
             .border_b_1()
             .border_color(p.divider)
-            .bg(white_alpha(0.02))
-            .text_size(px(11.0))
-            .font_weight(FontWeight::SEMIBOLD)
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
             .text_color(p.text_muted)
             .child(div().flex_1().child(self.header_cell(
                 "sort-name",
-                "NAME",
+                "Name",
                 SortField::Name,
                 p,
                 cx,
@@ -1359,14 +1358,14 @@ impl FilePane {
                     .w(px(DATE_COL))
                     .flex()
                     .justify_end()
-                    .child(self.header_cell("sort-date", "DATE MODIFIED", SortField::Date, p, cx)),
+                    .child(self.header_cell("sort-date", "Date modified", SortField::Date, p, cx)),
             )
             .child(
                 div()
                     .w(px(SIZE_COL))
                     .flex()
                     .justify_end()
-                    .child(self.header_cell("sort-size", "SIZE", SortField::Size, p, cx)),
+                    .child(self.header_cell("sort-size", "Size", SortField::Size, p, cx)),
             )
     }
 
@@ -1403,13 +1402,15 @@ impl FilePane {
             .pt(px(10.0))
             .pb(px(8.0))
             .rounded(px(10.0))
-            .when(marked, |d| d.bg(p.accent))
-            .when(!marked && is_cursor && active, |d| {
-                d.bg(p.accent_soft)
-                    .border_1()
-                    .border_color(with_alpha(p.accent, 0.45))
+            .border_1()
+            .border_color(black_alpha(0.0))
+            .when(marked && is_cursor, |d| d.bg(with_alpha(p.accent, 0.34)))
+            .when(marked && !is_cursor, |d| d.bg(p.accent_soft))
+            .when(is_cursor && active, |d| {
+                d.border_color(with_alpha(p.accent, 0.6))
             })
-            .when(!marked && is_cursor && !active, |d| d.bg(white_alpha(0.08)))
+            .when(!marked && is_cursor && active, |d| d.bg(white_alpha(0.08)))
+            .when(!marked && is_cursor && !active, |d| d.bg(white_alpha(0.05)))
             .when(!marked && !is_cursor, |d| {
                 d.hover(|s| s.bg(white_alpha(0.06)))
             })
@@ -1448,7 +1449,6 @@ impl FilePane {
                 &self.path.join(row.name.as_ref()),
                 &row.name,
                 row.is_dir || row.is_parent,
-                marked,
                 36.0,
                 44.0,
                 p,
@@ -1457,12 +1457,13 @@ impl FilePane {
                 div()
                     .w_full()
                     .max_w(px(90.0))
+                    .flex_none()
                     .h(px(30.0))
                     .overflow_hidden()
                     .text_center()
                     .text_size(px(11.0))
                     .line_height(px(14.3))
-                    .text_color(if marked { p.on_accent } else { p.text })
+                    .text_color(if marked { p.text_strong } else { p.text })
                     .child(row.name.clone()),
             )
     }
@@ -1556,11 +1557,11 @@ impl FilePane {
             .mb(px(1.0))
             .px(px(10.0))
             .rounded(px(6.0))
-            .when(strong, |d| d.bg(p.accent))
+            .when(strong, |d| d.bg(p.accent_soft))
             .when(lit && !strong, |d| {
-                d.bg(p.accent_soft)
+                d.bg(white_alpha(0.08))
                     .border_1()
-                    .border_color(with_alpha(p.accent, 0.45))
+                    .border_color(with_alpha(p.accent, 0.6))
             })
             .when(selected && !lit, |d| d.bg(white_alpha(0.08)))
             .when(!selected && !lit, |d| d.hover(|s| s.bg(white_alpha(0.04))))
@@ -1584,7 +1585,7 @@ impl FilePane {
                 self.drag_item(col.path.clone(), row, cx),
                 Self::drag_preview,
             )
-            .child(file_icon(&row.name, row.is_dir, strong, p))
+            .child(file_icon(&row.name, row.is_dir, false, p))
             .child(
                 div()
                     .flex_1()
@@ -1604,7 +1605,11 @@ impl FilePane {
                         .flex_none()
                         .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if strong { p.on_accent } else { p.text_muted })
+                        .text_color(if strong {
+                            p.text_secondary
+                        } else {
+                            p.text_muted
+                        })
                         .child("\u{203a}"),
                 )
             })
@@ -1710,7 +1715,6 @@ impl FilePane {
                         &dir.join(row.name.as_ref()),
                         &row.name,
                         false,
-                        false,
                         48.0,
                         120.0,
                         p,
@@ -1774,9 +1778,7 @@ impl FilePane {
         let row = &self.rows[ix];
         let marked = self.is_marked(ix);
         let is_cursor = ix == self.cursor;
-        let (name_color, meta_color) = if marked {
-            (p.on_accent, p.on_accent)
-        } else if is_cursor {
+        let (name_color, meta_color) = if marked || is_cursor {
             (p.text_strong, p.text_secondary)
         } else {
             (p.text, p.text_secondary)
@@ -1784,12 +1786,10 @@ impl FilePane {
         let date = if row.is_parent {
             String::new()
         } else {
-            row_date_text(&row.mtime)
+            list_date_text(&row.mtime)
         };
-        let size = if row.is_parent {
-            "\u{2014}".to_string()
-        } else if row.is_dir {
-            "<DIR>".to_string()
+        let size = if row.is_parent || row.is_dir {
+            String::new()
         } else {
             fmt_size(row.size)
         };
@@ -1814,22 +1814,10 @@ impl FilePane {
             .h(px(ROW_HEIGHT))
             .px(px(16.0))
             .rounded(px(6.0))
-            .when(marked && is_cursor, |d| d.bg(p.accent_hover))
-            .when(marked && !is_cursor, |d| {
-                d.bg(p.accent).shadow(vec![BoxShadow {
-                    color: with_alpha(p.accent, 0.35),
-                    offset: point(px(0.0), px(2.0)),
-                    blur_radius: px(8.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-            })
-            .when(!marked && is_cursor && active, |d| {
-                d.bg(p.accent_soft)
-                    .border_1()
-                    .border_color(with_alpha(p.accent, 0.45))
-            })
-            .when(!marked && is_cursor && !active, |d| d.bg(white_alpha(0.06)))
+            .when(marked && is_cursor, |d| d.bg(with_alpha(p.accent, 0.34)))
+            .when(marked && !is_cursor, |d| d.bg(p.accent_soft))
+            .when(!marked && is_cursor && active, |d| d.bg(white_alpha(0.08)))
+            .when(!marked && is_cursor && !active, |d| d.bg(white_alpha(0.04)))
             .when(!marked && !is_cursor, |d| {
                 d.hover(|s| s.bg(white_alpha(0.04)))
             })
@@ -1873,14 +1861,10 @@ impl FilePane {
                     .gap(px(8.0))
                     .text_size(px(13.0))
                     .text_color(name_color)
-                    .child(file_icon(&row.name, row.is_dir, marked, p))
+                    .child(file_icon(&row.name, row.is_dir, false, p))
                     .child(div().truncate().child(row.name.clone()))
                     .children(self.tags.get(row.name.as_ref()).map(|t| tag_dots(t)))
-                    .children(
-                        self.git
-                            .get(row.name.as_ref())
-                            .map(|m| git_badge(*m, marked, p)),
-                    ),
+                    .children(self.git.get(row.name.as_ref()).map(|m| git_badge(*m))),
             )
             .child(
                 div()
@@ -2048,33 +2032,8 @@ impl Render for FilePane {
             .rounded(px(10.0))
             .border_1()
             .overflow_hidden()
-            .when(highlight, |d| {
-                d.border_color(with_alpha(p.accent, 0.65)).shadow(vec![
-                    BoxShadow {
-                        color: with_alpha(p.accent, 0.3),
-                        offset: point(px(0.0), px(0.0)),
-                        blur_radius: px(0.0),
-                        spread_radius: px(1.0),
-                        inset: false,
-                    },
-                    BoxShadow {
-                        color: black_alpha(0.4),
-                        offset: point(px(0.0), px(8.0)),
-                        blur_radius: px(24.0),
-                        spread_radius: px(0.0),
-                        inset: false,
-                    },
-                ])
-            })
-            .when(!highlight, |d| {
-                d.border_color(p.card_border).shadow(vec![BoxShadow {
-                    color: black_alpha(0.25),
-                    offset: point(px(0.0), px(4.0)),
-                    blur_radius: px(20.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-            })
+            .when(highlight, |d| d.border_color(with_alpha(p.accent, 0.55)))
+            .when(!highlight, |d| d.border_color(p.card_border))
             .when(self.dual && !active, |d| d.opacity(0.92))
             .when(self.view == ViewMode::List, |d| {
                 d.child(self.render_header(&p, cx))
