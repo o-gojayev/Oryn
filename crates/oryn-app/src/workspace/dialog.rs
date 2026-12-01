@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oryn_core::batch::{self, BatchKind};
 use oryn_core::services::fs_transfer::OverwritePolicy;
+use oryn_core::tools::launch::{Os, open_with_command, remember, split_command};
 use oryn_core::ui::rename::{numbered_name, validate_name};
 use oryn_core::update::Release;
 
@@ -50,6 +51,11 @@ pub enum Dialog {
         release: Release,
         stage: UpdateStage,
     },
+    OpenWith {
+        path: PathBuf,
+        recent: Vec<String>,
+    },
+    SetEditor,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +74,7 @@ pub enum Choice {
     Rename,
     Skip,
     Browse,
+    Recent(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -159,6 +166,13 @@ impl Dialog {
                 stage: UpdateStage::Working,
             } => format!("Updating to Oryn {}\u{2026}", release.version),
             Dialog::Update { release, .. } => format!("Oryn {} is available", release.version),
+            Dialog::OpenWith { path, .. } => {
+                format!(
+                    "Open \u{201c}{}\u{201d} with",
+                    names(std::slice::from_ref(path))
+                )
+            }
+            Dialog::SetEditor => "Editor".into(),
         }
     }
 
@@ -175,6 +189,8 @@ impl Dialog {
             Dialog::GoTo => "goto",
             Dialog::Info { .. } => "info",
             Dialog::Update { .. } => "update",
+            Dialog::OpenWith { .. } => "open-with",
+            Dialog::SetEditor => "set-editor",
         }
     }
 
@@ -209,7 +225,10 @@ impl Dialog {
                 permanent: true,
             } => format!("{}. This can't be undone.", names(sources)),
             Dialog::GoTo => "Type or paste a path. ~ stands for your home folder.".into(),
-            Dialog::Info { .. } => String::new(),
+            Dialog::Info { .. } | Dialog::OpenWith { .. } => String::new(),
+            Dialog::SetEditor => {
+                "Editor command, like code -w. Leave empty for the system text editor.".into()
+            }
             Dialog::Update { stage, .. } => match stage {
                 UpdateStage::Offer => format!(
                     "You have {}. Oryn downloads the update, checks it and restarts.",
@@ -249,29 +268,29 @@ impl Dialog {
         )
     }
 
-    fn buttons(&self) -> Vec<(&'static str, Choice, Tone)> {
+    fn buttons(&self) -> Vec<(SharedString, Choice, Tone)> {
         match self {
             Dialog::Mask { selecting } => vec![(
-                if *selecting { "Select" } else { "Deselect" },
+                if *selecting { "Select" } else { "Deselect" }.into(),
                 Choice::Confirm,
                 Tone::Primary,
             )],
             Dialog::NewFolder { .. } | Dialog::NewFile { .. } => {
-                vec![("Create", Choice::Confirm, Tone::Primary)]
+                vec![("Create".into(), Choice::Confirm, Tone::Primary)]
             }
-            Dialog::Rename { .. } => vec![("Rename", Choice::Confirm, Tone::Primary)],
+            Dialog::Rename { .. } => vec![("Rename".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Transfer {
                 conflicts: Some((_, clash)),
                 ..
             } => {
                 let mut buttons = vec![
-                    ("Keep existing", Choice::Skip, Tone::Plain),
-                    ("Keep both", Choice::KeepBoth, Tone::Plain),
+                    ("Keep existing".into(), Choice::Skip, Tone::Plain),
+                    ("Keep both".into(), Choice::KeepBoth, Tone::Plain),
                 ];
                 if clash.len() == 1 {
-                    buttons.push(("Rename\u{2026}", Choice::Rename, Tone::Plain));
+                    buttons.push(("Rename\u{2026}".into(), Choice::Rename, Tone::Plain));
                 }
-                buttons.push(("Replace", Choice::Overwrite, Tone::Primary));
+                buttons.push(("Replace".into(), Choice::Overwrite, Tone::Primary));
                 buttons
             }
             Dialog::TransferRename { kind, .. } => vec![(
@@ -279,7 +298,8 @@ impl Dialog {
                     "Copy"
                 } else {
                     "Move"
-                },
+                }
+                .into(),
                 Choice::Confirm,
                 Tone::Primary,
             )],
@@ -288,32 +308,46 @@ impl Dialog {
                     "Copy"
                 } else {
                     "Move"
-                },
+                }
+                .into(),
                 Choice::Confirm,
                 Tone::Primary,
             )],
             Dialog::Delete {
                 permanent: false, ..
-            } => vec![("Move to Trash", Choice::Confirm, Tone::Danger)],
+            } => vec![("Move to Trash".into(), Choice::Confirm, Tone::Danger)],
             Dialog::Delete {
                 permanent: true, ..
-            } => vec![("Delete", Choice::Confirm, Tone::Danger)],
-            Dialog::GoTo => vec![("Go", Choice::Confirm, Tone::Primary)],
+            } => vec![("Delete".into(), Choice::Confirm, Tone::Danger)],
+            Dialog::GoTo => vec![("Go".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Info { .. } => Vec::new(),
             Dialog::Update { stage, .. } => match stage {
                 UpdateStage::Offer => vec![
-                    ("Release notes", Choice::Browse, Tone::Plain),
-                    ("Update and restart", Choice::Confirm, Tone::Primary),
+                    ("Release notes".into(), Choice::Browse, Tone::Plain),
+                    ("Update and restart".into(), Choice::Confirm, Tone::Primary),
                 ],
                 UpdateStage::Manual(_) => {
-                    vec![("Open release page", Choice::Browse, Tone::Primary)]
+                    vec![("Open release page".into(), Choice::Browse, Tone::Primary)]
                 }
                 UpdateStage::Working => Vec::new(),
                 UpdateStage::Failed => vec![
-                    ("Open release page", Choice::Browse, Tone::Plain),
-                    ("Try again", Choice::Confirm, Tone::Primary),
+                    ("Open release page".into(), Choice::Browse, Tone::Plain),
+                    ("Try again".into(), Choice::Confirm, Tone::Primary),
                 ],
             },
+            Dialog::OpenWith { recent, .. } => recent
+                .iter()
+                .enumerate()
+                .skip(1)
+                .take(4)
+                .map(|(k, app)| (app.clone().into(), Choice::Recent(k), Tone::Plain))
+                .chain(std::iter::once((
+                    "Open".into(),
+                    Choice::Confirm,
+                    Tone::Primary,
+                )))
+                .collect(),
+            Dialog::SetEditor => vec![("Save".into(), Choice::Confirm, Tone::Primary)],
         }
     }
 }
@@ -489,7 +523,7 @@ impl Workspace {
                         );
                         return;
                     }
-                    Choice::Confirm | Choice::Browse => {
+                    Choice::Confirm | Choice::Browse | Choice::Recent(_) => {
                         let clash = batch::conflicts(&sources, &dest);
                         if !clash.is_empty() {
                             self.dialog = Some(Dialog::Transfer {
@@ -565,6 +599,39 @@ impl Workspace {
                 }
             }
             Dialog::Info { .. } => self.close_prompt(window, cx),
+            Dialog::OpenWith { path, recent } => {
+                let app = match choice {
+                    Choice::Recent(k) => recent.get(k).cloned().unwrap_or_default(),
+                    _ => value,
+                };
+                let launched = open_with_command(&app, &path, Os::current())
+                    .and_then(|(program, args)| crate::opener::launch(&program, &args));
+                match launched {
+                    Ok(()) => {
+                        remember(&mut self.settings.open_with, &app);
+                        self.persist(cx);
+                        self.close_prompt(window, cx);
+                    }
+                    Err(e) => {
+                        self.dialog = Some(Dialog::OpenWith { path, recent });
+                        self.fail(e, cx);
+                    }
+                }
+            }
+            Dialog::SetEditor => {
+                let blank = value.is_empty();
+                match split_command(&value) {
+                    Err(e) if !blank => {
+                        self.dialog = Some(Dialog::SetEditor);
+                        self.fail(e, cx);
+                    }
+                    _ => {
+                        self.settings.editor = value;
+                        self.persist(cx);
+                        self.close_prompt(window, cx);
+                    }
+                }
+            }
             Dialog::Update { release, stage } => {
                 self.choose_update(release, stage, choice, window, cx)
             }
@@ -629,12 +696,13 @@ impl Workspace {
 
     pub(super) fn render_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
-        let button = |id: usize, label: &'static str, tone: Tone| {
+        let button = |id: usize, label: SharedString, tone: Tone| {
+            let selector = format!("dialog-{label}");
             div()
                 .id(("dialog-btn", id))
-                .debug_selector(|| format!("dialog-{label}"))
+                .debug_selector(move || selector.clone())
                 .role(Role::Button)
-                .aria_label(label)
+                .aria_label(label.clone())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -818,7 +886,7 @@ impl Workspace {
                                 .flex()
                                 .justify_end()
                                 .gap(px(10.0))
-                                .child(button(0, close_label, Tone::Plain).on_click(
+                                .child(button(0, close_label.into(), Tone::Plain).on_click(
                                     cx.listener(|this, _, w, cx| this.close_prompt(w, cx)),
                                 ))
                                 .children(buttons.into_iter().enumerate().map(

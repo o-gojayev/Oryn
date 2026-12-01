@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Open With… in the context menu and command palette opens the selected file in another app, and remembers recent apps. Open in Editor (F4) opens it in the editor set under Settings, or in the system text editor when none is set.
 - Copy and move conflicts offer Keep both, which adds a number to the new name ("name (2).txt"), and Rename…, which lets you type a new name for a single clashing item. Replace and Keep existing work as before, and Enter still picks Replace.
 - Quick View shows Markdown files either rendered or as source text. Use the Source tab or press R to switch.
 - Mark several items from the keyboard: Shift with Up, Down, Page Up, Page Down, Home or End marks a range, and Shift+Left or Shift+Right do the same in grid view.
