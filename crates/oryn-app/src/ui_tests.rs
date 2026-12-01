@@ -1043,3 +1043,65 @@ fn settings_fit_a_small_window_and_scroll(cx: &mut TestAppContext) {
     click(cx, window, "btn-settings-done");
     assert!(overlays(cx, &ws).is_empty());
 }
+
+#[gpui_kit::test]
+fn grid_cursor_stays_visible_after_mark_all(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("second.txt"), "x").unwrap();
+    let (window, _ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ViewGrid);
+    send(cx, window, crate::actions::MoveRight);
+    send(cx, window, crate::actions::MarkAll);
+    let (cursor_bg, cursor_border) = cx.update(|cx| {
+        let p = crate::theme::palette(cx);
+        (
+            gpui_kit::Background::from(crate::theme::with_alpha(p.accent, 0.34)),
+            crate::theme::with_alpha(p.accent, 0.6),
+        )
+    });
+    let quads = cx
+        .update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.painted_quads()
+        })
+        .unwrap();
+    let cursor_tiles: Vec<_> = quads
+        .iter()
+        .filter(|q| q.background == cursor_bg)
+        .map(|q| q.bounds)
+        .collect();
+    let borders: Vec<_> = quads
+        .iter()
+        .filter(|q| cursor_tiles.contains(&q.bounds) && q.border_widths.top.0 > 0.0)
+        .map(|q| q.border_color)
+        .collect();
+    assert!(!borders.is_empty());
+    assert!(borders.iter().all(|c| *c == cursor_border));
+}
+
+#[gpui_kit::test]
+fn tooltip_view_renders_its_text(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let window = cx.update(|cx| {
+        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+            let view = crate::tooltip::tip("Back")(window, cx);
+            cx.new(|_| Holder(view))
+        })
+        .expect("open window")
+    });
+    cx.update_window(window.0, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+}
+
+struct Holder(gpui_kit::AnyView);
+
+impl gpui_kit::Render for Holder {
+    fn render(
+        &mut self,
+        _: &mut gpui_kit::Window,
+        _: &mut gpui_kit::Context<Self>,
+    ) -> impl gpui_kit::IntoElement {
+        self.0.clone()
+    }
+}

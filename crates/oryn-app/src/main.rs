@@ -11,6 +11,7 @@ mod quick_view;
 mod terminal;
 mod theme;
 mod tools;
+mod tooltip;
 #[cfg(test)]
 mod ui_tests;
 mod update;
