@@ -25,9 +25,18 @@ fn entry_mtime_iso<R: std::io::Read + ?Sized>(file: &zip::read::ZipFile<'_, R>) 
             chrono::NaiveDate::from_ymd_opt(dt.year().into(), dt.month().into(), dt.day().into())?
                 .and_hms_opt(dt.hour().into(), dt.minute().into(), dt.second().into())
         })
-        .and_then(|naive| chrono::Local.from_local_datetime(&naive).earliest())
-        .map(|d| d.to_rfc3339())
+        .map(|naive| local_or_utc(naive, chrono::Local.from_local_datetime(&naive)))
         .unwrap_or_default()
+}
+
+fn local_or_utc(
+    naive: chrono::NaiveDateTime,
+    local: chrono::LocalResult<chrono::DateTime<chrono::Local>>,
+) -> String {
+    local
+        .earliest()
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_else(|| naive.and_utc().to_rfc3339())
 }
 
 pub struct ZipProvider;
@@ -200,6 +209,18 @@ mod tests {
             );
         }
         assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn a_time_skipped_by_daylight_saving_keeps_its_date() {
+        let naive = chrono::NaiveDate::from_ymd_opt(2025, 3, 9)
+            .unwrap()
+            .and_hms_opt(2, 30, 0)
+            .unwrap();
+        assert_eq!(
+            local_or_utc(naive, chrono::LocalResult::None),
+            "2025-03-09T02:30:00+00:00"
+        );
     }
 
     #[test]
