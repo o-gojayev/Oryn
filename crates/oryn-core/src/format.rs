@@ -1,4 +1,4 @@
-use chrono::{DateTime, Local};
+use chrono::{DateTime, Datelike, Local};
 
 pub fn fmt_size(bytes: Option<u64>) -> String {
     let Some(bytes) = bytes else {
@@ -34,6 +34,27 @@ pub fn row_date_text(mtime: &str) -> String {
     }
 }
 
+pub fn list_date_text(mtime: &str) -> String {
+    list_date_at(mtime, Local::now())
+}
+
+pub fn list_date_at(mtime: &str, now: DateTime<Local>) -> String {
+    let Ok(d) = DateTime::parse_from_rfc3339(mtime) else {
+        return "\u{2014}".to_string();
+    };
+    let d = d.with_timezone(&Local);
+    let days = now
+        .date_naive()
+        .signed_duration_since(d.date_naive())
+        .num_days();
+    match days {
+        0 => d.format("Today %H:%M").to_string(),
+        1 => d.format("Yesterday %H:%M").to_string(),
+        _ if d.year() == now.year() => d.format("%-d %b %H:%M").to_string(),
+        _ => d.format("%-d %b %Y").to_string(),
+    }
+}
+
 pub fn time_text(t: std::time::SystemTime) -> String {
     DateTime::<Local>::from(t)
         .format("%-d %b %Y at %H:%M")
@@ -62,5 +83,25 @@ mod tests {
     #[test]
     fn bad_dates_render_a_dash() {
         assert_eq!(row_date_text("not a date"), "\u{2014}");
+        assert_eq!(list_date_text("not a date"), "\u{2014}");
+    }
+
+    #[test]
+    fn list_dates_are_short_and_relative() {
+        use chrono::TimeZone;
+        let now = Local.with_ymd_and_hms(2026, 9, 25, 18, 0, 0).unwrap();
+        let at = |y, mo, d, h, mi| {
+            Local
+                .with_ymd_and_hms(y, mo, d, h, mi, 0)
+                .unwrap()
+                .to_rfc3339()
+        };
+        assert_eq!(list_date_at(&at(2026, 9, 25, 9, 5), now), "Today 09:05");
+        assert_eq!(
+            list_date_at(&at(2026, 9, 24, 23, 59), now),
+            "Yesterday 23:59"
+        );
+        assert_eq!(list_date_at(&at(2026, 9, 2, 15, 12), now), "2 Sep 15:12");
+        assert_eq!(list_date_at(&at(2025, 12, 31, 8, 0), now), "31 Dec 2025");
     }
 }
