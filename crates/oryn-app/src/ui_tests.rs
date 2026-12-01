@@ -1521,3 +1521,19 @@ fn rename_step_rejects_a_name_already_taken(cx: &mut TestAppContext) {
     );
     assert_eq!(std::fs::read_dir(&b).unwrap().count(), 2);
 }
+
+#[gpui_kit::test]
+fn show_stats_opens_a_live_snapshot(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ShowStats);
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).tool_kind()),
+        Some(ToolKind::Stats)
+    );
+    let stats = cx.update(|cx| ws.read(cx).stats_tool()).unwrap();
+    let v = VisualTestContext::from_window(window, cx);
+    v.run_until_parked();
+    assert!(cx.update(|cx| stats.read(cx).snapshot().is_some_and(|s| s.mem_total > 0)));
+}

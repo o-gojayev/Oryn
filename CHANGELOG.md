@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Quick View shows Markdown files either rendered or as source text. Use the Source tab or press R to switch.
 - Mark several items from the keyboard: Shift with Up, Down, Page Up, Page Down, Home or End marks a range, and Shift+Left or Shift+Right do the same in grid view.
 - Shift+click marks a range and Cmd+click (Ctrl+click on Windows and Linux) adds or removes a single item, in list, grid and column view. A plain click clears the marks.
+- System Stats panel (Ctrl+Shift+Y, or System Stats in the command palette) shows CPU with a bar per core, memory, swap, each volume and uptime, refreshed every second.
 
 ### Fixed
 - Duplicates skips `.git` and other version control folders (`.hg`, `.svn`, `.bzr`, `.jj`, `_darcs`), so their object files no longer flood the results.

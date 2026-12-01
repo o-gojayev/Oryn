@@ -24,6 +24,11 @@ impl ToolHost {
     pub fn search(&self) -> Option<Entity<search::SearchTool>> {
         self.view.clone().downcast().ok()
     }
+
+    #[cfg(test)]
+    pub fn stats(&self) -> Option<Entity<stats::StatsTool>> {
+        self.view.clone().downcast().ok()
+    }
 }
 
 impl Workspace {
@@ -106,6 +111,10 @@ impl Workspace {
             }
             ToolKind::Sftp => {
                 let e = cx.new(|cx| sftp::SftpTool::new(&ctx, window, cx));
+                self.host(kind, e, window, cx)
+            }
+            ToolKind::Stats => {
+                let e = cx.new(|cx| stats::StatsTool::new(&ctx, window, cx));
                 self.host(kind, e, window, cx)
             }
         }

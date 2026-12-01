@@ -1574,6 +1574,9 @@ impl Workspace {
                 cx.listener(|this, _: &ShowDiskSpace, w, cx| this.open_tool(ToolKind::Disk, w, cx)),
             )
             .on_action(
+                cx.listener(|this, _: &ShowStats, w, cx| this.open_tool(ToolKind::Stats, w, cx)),
+            )
+            .on_action(
                 cx.listener(|this, _: &ShowTags, w, cx| this.open_tool(ToolKind::Tags, w, cx)),
             )
             .on_action(

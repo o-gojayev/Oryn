@@ -98,6 +98,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("chart-pie", "Disk Space", "Ctrl+Shift+S", || {
         Box::new(ShowDiskSpace)
     }),
+    ("activity", "System Stats", "Ctrl+Shift+Y", || {
+        Box::new(ShowStats)
+    }),
     ("tag", "Tags", "", || Box::new(ShowTags)),
     ("server", "SFTP", "Ctrl+Shift+R", || Box::new(ShowSftp)),
     ("settings", "Settings", "Ctrl+,", || Box::new(OpenSettings)),
