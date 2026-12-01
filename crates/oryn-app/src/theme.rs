@@ -1,4 +1,5 @@
 use gpui_kit::{App, Global, Hsla, Rgba, SharedString};
+use oryn_core::tools::tag_defs::{TagDef, TagDefs};
 
 #[derive(Clone, Copy)]
 pub struct Tray {
@@ -7,18 +8,22 @@ pub struct Tray {
     pub accent_hover: u32,
 }
 
-pub const TAGS: [(&str, u32); 7] = [
-    ("Red", 0xff453a),
-    ("Orange", 0xff9f0a),
-    ("Yellow", 0xffd60a),
-    ("Green", 0x34c759),
-    ("Blue", 0x0a84ff),
-    ("Purple", 0xbf5af2),
-    ("Gray", 0x8e8e93),
-];
+pub struct TagStyles(pub TagDefs);
 
-pub fn tag_color(name: &str) -> Option<u32> {
-    TAGS.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
+impl Global for TagStyles {}
+
+pub const GRAY_TAG: u32 = 0x8e8e93;
+
+pub fn tag_list(cx: &App) -> Vec<TagDef> {
+    cx.try_global::<TagStyles>()
+        .map(|s| s.0.list.clone())
+        .unwrap_or_else(|| TagDefs::default().list)
+}
+
+pub fn tag_color(name: &str, cx: &App) -> u32 {
+    cx.try_global::<TagStyles>()
+        .and_then(|s| s.0.color(name))
+        .unwrap_or(GRAY_TAG)
 }
 
 pub const TRAYS: [Tray; 6] = [

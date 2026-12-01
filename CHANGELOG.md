@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Custom tags: the Tags tool lets you add a tag with one of twelve colours, rename a tag, change its colour and delete it (after a confirm that says how many items lose it). Tags show in the sidebar in the order you set.
 - The sidebar lists mounted drives and volumes with their free space, and each one opens its folder.
 - Open With… in the context menu and command palette opens the selected file in another app, and remembers recent apps. Open in Editor (F4) opens it in the editor set under Settings, or in the system text editor when none is set.
 - Search filters by size (for example `>10 MB`, `<500 kB` or `1 MB..5 MB`) and by modified date (for example `>2026-11-01`, `2026-11-01..2026-11-30` or `7d`). A size or date filter alone starts a search.

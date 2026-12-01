@@ -1,50 +1,314 @@
 use std::path::PathBuf;
 
-use oryn_core::tools::tags::{COLORS, Tags};
+use gpui_kit::component::input::InputState;
+use oryn_core::tools::tag_defs::{SWATCHES, TagDef, TagDefs};
+use oryn_core::tools::tags::Tags;
 
 use super::*;
 use crate::icons::file_icon;
-use crate::theme::palette;
+use crate::theme::{TagStyles, palette, tag_color};
 
-pub fn color_of(name: &str) -> u32 {
-    match name {
-        "Red" => 0xff453a,
-        "Orange" => 0xff9f0a,
-        "Yellow" => 0xffd60a,
-        "Green" => 0x34c759,
-        "Blue" => 0x0a84ff,
-        "Purple" => 0xbf5af2,
-        _ => 0x8e8e93,
-    }
-}
+const ERROR: u32 = 0xff453a;
 
 pub struct TagsTool {
     tags: Tags,
+    defs: TagDefs,
     targets: Vec<PathBuf>,
     filter: String,
     pub focus: FocusHandle,
+    add_name: Entity<InputState>,
+    add_color: usize,
+    rename_name: Option<Entity<InputState>>,
+    renaming: Option<usize>,
+    recoloring: Option<usize>,
+    confirming: Option<usize>,
+    error: Option<String>,
 }
 
 impl EventEmitter<ToolEvent> for TagsTool {}
 
 impl TagsTool {
-    pub fn new(ctx: &ToolContext, _: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(ctx: &ToolContext, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let defs = TagDefs::load();
+        let filter = ctx
+            .tag
+            .clone()
+            .or_else(|| defs.list.first().map(|d| d.name.clone()))
+            .unwrap_or_default();
+        let add_name = input("New tag name", window, cx, |this, w, cx| {
+            this.add_tag(w, cx)
+        });
         Self {
             tags: Tags::load(),
+            defs,
             targets: ctx.targets.clone(),
-            filter: ctx.tag.clone().unwrap_or_else(|| "Red".into()),
+            filter,
             focus: cx.focus_handle(),
+            add_name,
+            add_color: 0,
+            rename_name: None,
+            renaming: None,
+            recoloring: None,
+            confirming: None,
+            error: None,
         }
     }
 
-    fn toggle(&mut self, color: &str, cx: &mut Context<Self>) {
+    fn toggle(&mut self, name: &str, cx: &mut Context<Self>) {
         if self.targets.is_empty() {
             return;
         }
-        self.tags.toggle(&self.targets, color);
+        self.tags.toggle(&self.targets, name);
         self.tags.save();
         cx.emit(ToolEvent::Changed);
         cx.notify();
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.defs.save();
+        cx.set_global(TagStyles(self.defs.clone()));
+        cx.emit(ToolEvent::Changed);
+        cx.notify();
+    }
+
+    fn fail(&mut self, err: String, cx: &mut Context<Self>) {
+        self.error = Some(err);
+        cx.notify();
+    }
+
+    fn reset_editing(&mut self) {
+        self.renaming = None;
+        self.rename_name = None;
+        self.recoloring = None;
+        self.confirming = None;
+        self.error = None;
+    }
+
+    fn add_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = value(&self.add_name, cx);
+        match self.defs.add(&name, SWATCHES[self.add_color]) {
+            Ok(()) => {
+                self.error = None;
+                self.add_name
+                    .update(cx, |s, cx| s.set_value("", window, cx));
+                self.changed(cx);
+            }
+            Err(e) => self.fail(e, cx),
+        }
+    }
+
+    fn start_rename(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let old = self.defs.list[i].name.clone();
+        let state = input("Tag name", window, cx, |this, _, cx| this.finish_rename(cx));
+        state.update(cx, |s, cx| s.set_value(&old, window, cx));
+        let focus = state.focus_handle(cx);
+        window.focus(&focus, cx);
+        self.reset_editing();
+        self.renaming = Some(i);
+        self.rename_name = Some(state);
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        let (Some(i), Some(state)) = (self.renaming, self.rename_name.clone()) else {
+            return;
+        };
+        let new = value(&state, cx).trim().to_string();
+        let old = self.defs.list[i].name.clone();
+        match self.defs.rename(&old, &new) {
+            Ok(()) => {
+                let new = self.defs.list[i].name.clone();
+                let mut tags = Tags::load();
+                tags.rename_tag(&old, &new);
+                tags.save();
+                self.tags = tags;
+                if self.filter == old {
+                    self.filter = new;
+                }
+                self.reset_editing();
+                self.changed(cx);
+            }
+            Err(e) => self.fail(e, cx),
+        }
+    }
+
+    fn cancel_editing(&mut self, cx: &mut Context<Self>) {
+        self.reset_editing();
+        cx.notify();
+    }
+
+    fn recolor(&mut self, i: usize, j: usize, cx: &mut Context<Self>) {
+        let name = self.defs.list[i].name.clone();
+        match self.defs.recolor(&name, SWATCHES[j]) {
+            Ok(()) => {
+                self.reset_editing();
+                self.changed(cx);
+            }
+            Err(e) => self.fail(e, cx),
+        }
+    }
+
+    fn delete(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = self.confirming else {
+            return;
+        };
+        let name = self.defs.list[i].name.clone();
+        match self.defs.remove(&name) {
+            Ok(()) => {
+                let mut tags = Tags::load();
+                tags.remove_tag(&name);
+                tags.save();
+                self.tags = tags;
+                if self.filter == name {
+                    self.filter = self
+                        .defs
+                        .list
+                        .first()
+                        .map(|d| d.name.clone())
+                        .unwrap_or_default();
+                }
+                self.reset_editing();
+                self.changed(cx);
+            }
+            Err(e) => self.fail(e, cx),
+        }
+    }
+
+    fn manage_row(
+        &self,
+        i: usize,
+        def: &TagDef,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dot = div()
+            .id(("tag-dot", i))
+            .debug_selector(move || format!("tag-dot-{i}"))
+            .size(px(12.0))
+            .rounded_full()
+            .cursor_pointer()
+            .bg(hex(def.color))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.recoloring = if this.recoloring == Some(i) {
+                    None
+                } else {
+                    Some(i)
+                };
+                cx.notify();
+            }));
+        let label: AnyElement = match (self.renaming == Some(i), &self.rename_name) {
+            (true, Some(state)) => field(state, p).into_any_element(),
+            _ => div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(p.text_strong)
+                .child(def.name.clone())
+                .into_any_element(),
+        };
+        let actions: Vec<AnyElement> = if self.renaming == Some(i) {
+            vec![
+                button(("tag-rename-save", i), "Save", Tone::Primary, p)
+                    .debug_selector(move || format!("tag-rename-save-{i}"))
+                    .on_click(cx.listener(|this, _, _, cx| this.finish_rename(cx)))
+                    .into_any_element(),
+                button(("tag-rename-cancel", i), "Cancel", Tone::Plain, p)
+                    .debug_selector(move || format!("tag-rename-cancel-{i}"))
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_editing(cx)))
+                    .into_any_element(),
+            ]
+        } else {
+            vec![
+                button(("tag-rename", i), "Rename", Tone::Plain, p)
+                    .debug_selector(move || format!("tag-rename-{i}"))
+                    .on_click(cx.listener(move |this, _, w, cx| this.start_rename(i, w, cx)))
+                    .into_any_element(),
+                button(("tag-delete", i), "Delete", Tone::Plain, p)
+                    .debug_selector(move || format!("tag-delete-{i}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.confirming = Some(i);
+                        this.renaming = None;
+                        this.recoloring = None;
+                        this.error = None;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ]
+        };
+        let mut col = div().flex().flex_col().gap(px(6.0)).child(
+            div()
+                .h(px(32.0))
+                .px(px(12.0))
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(dot)
+                .child(label)
+                .children(actions),
+        );
+        if self.recoloring == Some(i) {
+            col = col.child(self.swatch_row(
+                move |j| format!("tag-color-{i}-{j}"),
+                move |this, j, cx| this.recolor(i, j, cx),
+                cx,
+            ));
+        }
+        if self.confirming == Some(i) {
+            let question = match self.tags.tagged(&def.name).len() {
+                0 => format!("Remove \u{201c}{}\u{201d}?", def.name),
+                1 => format!("Remove \u{201c}{}\u{201d} from 1 item?", def.name),
+                n => format!("Remove \u{201c}{}\u{201d} from {n} items?", def.name),
+            };
+            col = col.child(
+                div()
+                    .mx(px(12.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(12.0))
+                            .text_color(p.text)
+                            .child(question),
+                    )
+                    .child(
+                        button("tag-delete-yes", "Delete", Tone::Danger, p)
+                            .debug_selector(|| "tag-delete-yes".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                    )
+                    .child(
+                        button("tag-delete-no", "Cancel", Tone::Plain, p)
+                            .debug_selector(|| "tag-delete-no".to_string())
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_editing(cx))),
+                    ),
+            );
+        }
+        col.into_any_element()
+    }
+
+    fn swatch_row(
+        &self,
+        selector: impl Fn(usize) -> String,
+        pick: impl Fn(&mut Self, usize, &mut Context<Self>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        div().mx(px(12.0)).flex().flex_wrap().gap(px(6.0)).children(
+            SWATCHES.iter().enumerate().map(|(j, &c)| {
+                let pick = pick.clone();
+                let sel = selector(j);
+                div()
+                    .id(("swatch", j))
+                    .debug_selector(move || sel.clone())
+                    .size(px(18.0))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(hex(c))
+                    .on_click(cx.listener(move |this, _, _, cx| pick(this, j, cx)))
+            }),
+        )
     }
 }
 
@@ -66,13 +330,35 @@ impl Render for TagsTool {
                 .unwrap_or_default(),
             n => format!("Tag {n} selected items"),
         };
-        let swatches = COLORS.iter().enumerate().map(|(i, &c)| {
-            let all = n > 0 && self.targets.iter().all(|t| self.tags.has(t, c));
-            let col = hex(color_of(c));
+        let defs = self.defs.list.clone();
+        let manage: Vec<AnyElement> = defs
+            .iter()
+            .enumerate()
+            .map(|(i, def)| self.manage_row(i, def, &p, cx))
+            .collect();
+        let add_colors = self.swatch_row(
+            |j| format!("tag-add-color-{j}"),
+            |this, j, cx| {
+                this.add_color = j;
+                cx.notify();
+            },
+            cx,
+        );
+        let error = self.error.clone().map(|e| {
+            div()
+                .text_size(px(12.0))
+                .text_color(hex(ERROR))
+                .debug_selector(|| "tag-error".to_string())
+                .child(e)
+        });
+        let swatches = defs.iter().enumerate().map(|(i, def)| {
+            let name = def.name.clone();
+            let all = n > 0 && self.targets.iter().all(|t| self.tags.has(t, &def.name));
+            let col = hex(def.color);
             div()
                 .id(("tag-set", i))
                 .role(Role::CheckBox)
-                .aria_label(c)
+                .aria_label(def.name.clone())
                 .aria_toggled(if all { Toggled::True } else { Toggled::False })
                 .flex()
                 .items_center()
@@ -94,16 +380,17 @@ impl Render for TagsTool {
                         .hover(|s| s.bg(white_alpha(0.06)))
                 })
                 .when(n == 0, |d| d.opacity(0.4))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle(c, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(&name, cx)))
                 .child(div().size(px(10.0)).rounded_full().bg(col))
-                .child(c)
+                .child(def.name.clone())
                 .when(all, |d| {
                     d.child(div().text_size(px(11.0)).child("\u{2713}"))
                 })
         });
-        let filters = COLORS.iter().enumerate().map(|(i, &c)| {
-            let on = self.filter == c;
-            let col = hex(color_of(c));
+        let filters = defs.iter().enumerate().map(|(i, def)| {
+            let on = self.filter == def.name;
+            let col = hex(def.color);
+            let name = def.name.clone();
             div()
                 .id(("tag-filter", i))
                 .size(px(22.0))
@@ -119,7 +406,7 @@ impl Render for TagsTool {
                     transparent_black()
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.filter = c.into();
+                    this.filter = name.clone();
                     cx.notify();
                 }))
                 .child(div().size(px(14.0)).rounded_full().bg(col))
@@ -140,7 +427,7 @@ impl Render for TagsTool {
                 .tags
                 .of(path)
                 .iter()
-                .map(|c| div().size(px(8.0)).rounded_full().bg(hex(color_of(c))));
+                .map(|c| div().size(px(8.0)).rounded_full().bg(hex(tag_color(c, cx))));
             div()
                 .id(("tagged", i))
                 .h(px(32.0))
@@ -222,5 +509,48 @@ impl Render for TagsTool {
                         .children(rows),
                 )
             })
+            .child(
+                div()
+                    .id("tag-manage")
+                    .flex_none()
+                    .max_h(px(300.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text_strong)
+                            .child("Manage tags"),
+                    )
+                    .child(list_box(&p).children(manage))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        field(&self.add_name, &p)
+                                            .debug_selector(|| "tag-name".to_string()),
+                                    )
+                                    .child(
+                                        button("tag-add", "Add tag", Tone::Primary, &p)
+                                            .debug_selector(|| "tag-add".to_string())
+                                            .on_click(
+                                                cx.listener(|this, _, w, cx| this.add_tag(w, cx)),
+                                            ),
+                                    ),
+                            )
+                            .child(add_colors),
+                    )
+                    .children(error),
+            )
     }
 }

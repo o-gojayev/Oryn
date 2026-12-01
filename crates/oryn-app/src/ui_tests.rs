@@ -20,7 +20,12 @@ static SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 fn serial() -> parking_lot::MutexGuard<'static, ()> {
     let guard = SERIAL.lock();
     let data = data_dir();
-    for name in ["settings.json", "favorites.json", "tags.json"] {
+    for name in [
+        "settings.json",
+        "favorites.json",
+        "tags.json",
+        "tag_defs.json",
+    ] {
         let _ = std::fs::remove_file(data.join(name));
     }
     crate::opener::LAUNCHED.lock().clear();
@@ -49,6 +54,9 @@ fn open(
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::actions::bind_keys(cx);
+        cx.set_global(crate::theme::TagStyles(
+            oryn_core::tools::tag_defs::TagDefs::load(),
+        ));
     });
     let (left, right) = (left.to_path_buf(), right.to_path_buf());
     let handle = cx.update(|cx| {
@@ -503,6 +511,93 @@ fn git_status_and_tags_show_in_the_list(cx: &mut TestAppContext) {
     assert_eq!(marks.get("notes.txt"), Some(&'M'));
     assert_eq!(marks.get("fresh.txt"), Some(&'?'));
     assert_eq!(tagged.get("fresh.txt"), Some(&vec!["Blue".to_string()]));
+}
+
+fn tags_tool_on(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    file: &str,
+) {
+    cursor_to(cx, ws, file);
+    send(cx, window, crate::actions::ShowTags);
+}
+
+fn type_tag_name(cx: &mut TestAppContext, window: AnyWindowHandle, name: &str) {
+    click(cx, window, "tag-name");
+    VisualTestContext::from_window(window, cx).simulate_input(name);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn custom_tags_are_added_renamed_recoloured_and_deleted(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let file = a.join("notes.txt");
+    let mut tags = oryn_core::tools::tags::Tags::load();
+    tags.toggle(std::slice::from_ref(&file), "Red");
+    tags.toggle(std::slice::from_ref(&file), "Blue");
+    tags.save();
+    let (window, ws) = open(cx, &a, &b);
+    tags_tool_on(cx, window, &ws, "notes.txt");
+
+    type_tag_name(cx, window, "Work");
+    click(cx, window, "tag-add-color-8");
+    click(cx, window, "tag-add");
+    let defs = oryn_core::tools::tag_defs::TagDefs::load();
+    assert_eq!(defs.list.last().unwrap().name, "Work");
+    assert_eq!(defs.color("Work"), Some(0x64d2ff));
+    bounds_of(cx, window, "tag-Work");
+
+    click(cx, window, "tag-rename-0");
+    click(cx, window, "tag-rename-save-0");
+    assert_eq!(
+        oryn_core::tools::tag_defs::TagDefs::load().list[0].name,
+        "Red"
+    );
+
+    click(cx, window, "tag-rename-0");
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("backspace backspace backspace");
+    VisualTestContext::from_window(window, cx).simulate_input("Urgent");
+    cx.run_until_parked();
+    click(cx, window, "tag-rename-save-0");
+    let renamed = oryn_core::tools::tag_defs::TagDefs::load();
+    assert_eq!(renamed.list[0].name, "Urgent");
+    assert_eq!(renamed.list[0].color, 0xff453a);
+    assert_eq!(
+        oryn_core::tools::tags::Tags::load().of(&file),
+        ["Urgent", "Blue"]
+    );
+
+    click(cx, window, "tag-dot-0");
+    click(cx, window, "tag-color-0-11");
+    assert_eq!(
+        oryn_core::tools::tag_defs::TagDefs::load().color("Urgent"),
+        Some(0x63e6be)
+    );
+
+    click(cx, window, "tag-delete-4");
+    bounds_of(cx, window, "tag-delete-yes");
+    click(cx, window, "tag-delete-yes");
+    assert!(
+        oryn_core::tools::tag_defs::TagDefs::load()
+            .color("Blue")
+            .is_none()
+    );
+    assert_eq!(oryn_core::tools::tags::Tags::load().of(&file), ["Urgent"]);
+}
+
+#[gpui_kit::test]
+fn a_duplicate_tag_name_shows_an_error_and_is_not_added(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    tags_tool_on(cx, window, &ws, "notes.txt");
+
+    type_tag_name(cx, window, "red");
+    click(cx, window, "tag-add");
+    bounds_of(cx, window, "tag-error");
+    assert_eq!(oryn_core::tools::tag_defs::TagDefs::load().list.len(), 7);
 }
 
 #[gpui_kit::test]

@@ -2,8 +2,6 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const COLORS: [&str; 7] = ["Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Gray"];
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Tags {
     #[serde(flatten)]
@@ -66,7 +64,6 @@ impl Tags {
             list.retain(|c| c != color);
             if on {
                 list.push(color.to_string());
-                list.sort_by_key(|c| COLORS.iter().position(|x| x == c).unwrap_or(99));
             }
             if list.is_empty() {
                 self.map.remove(&k);
@@ -82,6 +79,28 @@ impl Tags {
             .map(|(k, _)| PathBuf::from(k))
             .filter(|p| p.exists())
             .collect()
+    }
+
+    pub fn rename_tag(&mut self, old: &str, new: &str) {
+        for list in self.map.values_mut() {
+            if list.iter().any(|c| c == old) {
+                let mut renamed: Vec<String> = Vec::with_capacity(list.len());
+                for c in list.drain(..) {
+                    let c = if c == old { new.to_string() } else { c };
+                    if !renamed.contains(&c) {
+                        renamed.push(c);
+                    }
+                }
+                *list = renamed;
+            }
+        }
+    }
+
+    pub fn remove_tag(&mut self, name: &str) {
+        for list in self.map.values_mut() {
+            list.retain(|c| c != name);
+        }
+        self.map.retain(|_, v| !v.is_empty());
     }
 
     pub fn moved(&mut self, from: &Path, to: &Path) {
@@ -118,7 +137,7 @@ mod tests {
         let mut t = Tags::default();
         assert!(t.toggle(std::slice::from_ref(&a), "Blue"));
         assert!(t.toggle(&[a.clone(), b.clone()], "Red"));
-        assert_eq!(t.of(&a), ["Red", "Blue"]);
+        assert_eq!(t.of(&a), ["Blue", "Red"]);
         assert!(!t.toggle(std::slice::from_ref(&a), "Blue"));
         assert_eq!(t.tagged("Red").len(), 2);
         assert!(!t.toggle(&[a.clone(), b.clone()], "Red"));
@@ -130,5 +149,40 @@ mod tests {
         t.moved(&a, &tmp.path().join("c"));
         assert!(t.of(&a).is_empty());
         assert_eq!(t.of(&tmp.path().join("c")), ["Green"]);
+    }
+
+    #[test]
+    fn renames_a_tag_without_duplicates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        fs::write(&a, "").unwrap();
+        fs::write(&b, "").unwrap();
+        let mut t = Tags::default();
+        t.toggle(&[a.clone(), b.clone()], "Red");
+        t.toggle(std::slice::from_ref(&b), "Blue");
+        t.toggle(std::slice::from_ref(&a), "Urgent");
+        t.rename_tag("Red", "Urgent");
+        assert_eq!(t.of(&a), ["Urgent"]);
+        assert_eq!(t.of(&b), ["Urgent", "Blue"]);
+        assert!(t.tagged("Red").is_empty());
+    }
+
+    #[test]
+    fn removing_a_tag_drops_it_everywhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        fs::write(&a, "").unwrap();
+        fs::write(&b, "").unwrap();
+        let mut t = Tags::default();
+        t.toggle(&[a.clone(), b.clone()], "Red");
+        t.toggle(std::slice::from_ref(&b), "Blue");
+        t.remove_tag("Red");
+        assert_eq!(t.of(&b), ["Blue"]);
+        assert!(t.of(&a).is_empty());
+        assert!(t.tagged("Red").is_empty());
+        t.remove_tag("Blue");
+        assert_eq!(t, Tags::default());
     }
 }
