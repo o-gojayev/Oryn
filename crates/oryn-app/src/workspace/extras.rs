@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::*;
 use oryn_core::batch::BatchKind;
 use oryn_core::format::{fmt_size, row_date_text};
+use oryn_core::tools::launch::{Os, editor_command};
 use oryn_core::ui::arrange::SortField;
 
 use super::Workspace;
@@ -278,6 +279,66 @@ impl Workspace {
             _ => pane.op_dir(),
         };
         self.show_terminal_at(dir, window, cx);
+    }
+
+    pub(super) fn open_with(&mut self, _: &OpenWith, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_pane().read(cx).in_archive() {
+            return self.report(
+                "Extract the file first to open it in another app.".into(),
+                cx,
+            );
+        }
+        let Some(path) = self
+            .active_pane()
+            .read(cx)
+            .targets()
+            .into_iter()
+            .find(|p| !p.is_dir())
+        else {
+            return;
+        };
+        let recent = self.settings.open_with.clone();
+        let prefill = recent.first().cloned().unwrap_or_default();
+        self.open_dialog(Dialog::OpenWith { path, recent }, &prefill, window, cx);
+    }
+
+    pub(super) fn open_in_editor(
+        &mut self,
+        _: &OpenInEditor,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_pane().read(cx).in_archive() {
+            return self.report(
+                "Extract the file first to open it in another app.".into(),
+                cx,
+            );
+        }
+        let files: Vec<PathBuf> = self
+            .active_pane()
+            .read(cx)
+            .targets()
+            .into_iter()
+            .filter(|p| !p.is_dir())
+            .take(20)
+            .collect();
+        for file in files {
+            let started = editor_command(&self.settings.editor, &file, Os::current())
+                .and_then(|(program, args)| crate::opener::launch(&program, &args));
+            if let Err(e) = started {
+                return self.report(e, cx);
+            }
+        }
+    }
+
+    pub(super) fn set_editor(
+        &mut self,
+        _: &SetEditor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.settings.editor.clone();
+        self.open_dialog(Dialog::SetEditor, &editor, window, cx);
     }
 
     pub(super) fn swap_panes(
