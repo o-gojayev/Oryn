@@ -11,7 +11,7 @@ On macOS, Ctrl in this table means Cmd unless a row says otherwise. Every comman
 | Alt+Left, Alt+Right | Back, forward |
 | Space, Insert | Mark or unmark, then move down |
 | Shift+Up, Shift+Down, Shift+Page Up, Shift+Page Down, Shift+Home, Shift+End | Mark a range from where you started; Shift+Left and Shift+Right do the same in grid view |
-| Shift+click | Mark everything between the starting item and this one. The starting item is the last plain click or Ctrl+click (Cmd+click on macOS), and repeated Shift+clicks keep it |
+| Shift+click | Mark everything between the starting item and this one. The starting item is the last plain click or Ctrl+click (Cmd+click on macOS). Repeated Shift+clicks keep it. After you move the cursor without Shift or mark in bulk, the starting item is the cursor |
 | Ctrl+click (Cmd+click on macOS) | Add or remove one item from the marks |
 | Click | Move the cursor to the item and clear the marks |
 | Ctrl+A (Cmd+A on macOS) | Mark or unmark all |
