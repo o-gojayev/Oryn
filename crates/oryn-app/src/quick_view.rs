@@ -43,6 +43,7 @@ pub struct QuickView {
     modified: String,
     body: Body,
     hex: bool,
+    raw: bool,
     highlights: Vec<Vec<(Range<usize>, HighlightStyle)>>,
     services: MediaServices,
     documents: DocumentServices,
@@ -76,6 +77,7 @@ impl QuickView {
             modified: String::new(),
             body: Body::Media,
             hex: false,
+            raw: false,
             highlights: Vec::new(),
             services: MediaServices::from_app(cx),
             documents: DocumentServices::from_app(cx),
@@ -109,6 +111,7 @@ impl QuickView {
             Kind::Image => Body::Image,
             Kind::Code(lang) => text(Some(lang)),
             Kind::Text => text(None),
+            Kind::Markdown if self.raw => text(None),
             Kind::Markdown => match preview::read_text(&path, MAX_TEXT) {
                 Ok((t, _)) => Body::Markdown(preview::markdown(&t)),
                 Err(e) => Body::Error(e.to_string()),
@@ -537,6 +540,26 @@ impl QuickView {
         }
     }
 
+    pub fn text_lines(&self) -> Option<&[SharedString]> {
+        match &self.body {
+            Body::Lines { lines, .. } => Some(lines),
+            _ => None,
+        }
+    }
+
+    pub fn showing_source(&self) -> bool {
+        self.raw && matches!(self.body, Body::Lines { .. })
+    }
+
+    fn show(&mut self, raw: bool, hex: bool, cx: &mut Context<Self>) {
+        if self.kind == Kind::Markdown && raw != self.raw {
+            self.raw = raw;
+            self.load(self.path.clone(), cx);
+        }
+        self.hex = hex;
+        cx.notify();
+    }
+
     fn footer(&self, can_hex: bool) -> String {
         let mut parts = vec!["\u{2191} \u{2193} previous or next file"];
         match self.body {
@@ -545,6 +568,9 @@ impl QuickView {
             }
             Body::Video(_) => parts.push("Enter plays in your default player"),
             _ => {}
+        }
+        if self.kind == Kind::Markdown {
+            parts.push("R shows the source");
         }
         if can_hex {
             parts.push("Tab switches to Hex");
@@ -654,6 +680,10 @@ impl Render for QuickView {
         let tab = |id: &'static str, label: &'static str, on: bool| {
             div()
                 .id(id)
+                .debug_selector(move || id.to_string())
+                .role(Role::Tab)
+                .aria_label(label)
+                .aria_selected(on)
                 .px(px(10.0))
                 .py(px(3.0))
                 .rounded(px(5.0))
@@ -679,6 +709,11 @@ impl Render for QuickView {
             .on_action(cx.listener(|this, _: &ToggleHex, _, cx| {
                 this.hex = !this.hex;
                 cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSource, _, cx| {
+                if this.kind == Kind::Markdown {
+                    this.show(!this.raw, false, cx);
+                }
             }))
             .size_full()
             .flex()
@@ -736,12 +771,20 @@ impl Render for QuickView {
                                 .p(px(2.0))
                                 .rounded(px(7.0))
                                 .bg(white_alpha(0.05))
-                                .child(tab("qv-preview", "Preview", !self.hex).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.hex = false;
-                                        cx.notify();
-                                    }),
-                                ))
+                                .child(
+                                    tab("qv-preview", "Preview", !self.hex && !self.raw).on_click(
+                                        cx.listener(|this, _, _, cx| this.show(false, false, cx)),
+                                    ),
+                                )
+                                .when(self.kind == Kind::Markdown, |d| {
+                                    d.child(
+                                        tab("qv-source", "Source", !self.hex && self.raw).on_click(
+                                            cx.listener(|this, _, _, cx| {
+                                                this.show(true, false, cx)
+                                            }),
+                                        ),
+                                    )
+                                })
                                 .child(tab("qv-hex", "Hex", self.hex).on_click(cx.listener(
                                     |this, _, _, cx| {
                                         this.hex = true;
