@@ -12,6 +12,7 @@ pub mod checksum;
 pub mod compare;
 pub mod disk;
 pub mod duplicates;
+pub mod file_history;
 pub mod git;
 pub mod replace;
 pub mod search;
@@ -23,6 +24,7 @@ pub enum ToolKind {
     Search,
     Replace,
     Git,
+    FileHistory,
     Compare,
     Duplicates,
     Checksum,
@@ -32,10 +34,11 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 9] = [
+    pub const ALL: [ToolKind; 10] = [
         ToolKind::Search,
         ToolKind::Replace,
         ToolKind::Git,
+        ToolKind::FileHistory,
         ToolKind::Compare,
         ToolKind::Duplicates,
         ToolKind::Checksum,
@@ -49,6 +52,7 @@ impl ToolKind {
             ToolKind::Search => "Search",
             ToolKind::Replace => "Find and Replace",
             ToolKind::Git => "Git",
+            ToolKind::FileHistory => "File History",
             ToolKind::Compare => "Compare and Sync",
             ToolKind::Duplicates => "Duplicates",
             ToolKind::Checksum => "Checksums",
@@ -63,6 +67,7 @@ impl ToolKind {
             ToolKind::Search => "search",
             ToolKind::Replace => "replace",
             ToolKind::Git => "git-branch",
+            ToolKind::FileHistory => "file-clock",
             ToolKind::Compare => "git-compare",
             ToolKind::Duplicates => "files",
             ToolKind::Checksum => "hash",

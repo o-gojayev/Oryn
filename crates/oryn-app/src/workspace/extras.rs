@@ -502,8 +502,13 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn tool_view<T: 'static>(&self) -> Option<Entity<T>> {
+        self.tool.as_ref()?.view::<T>()
+    }
+
+    #[cfg(test)]
     pub fn search_tool(&self) -> Option<Entity<crate::tools::search::SearchTool>> {
-        self.tool.as_ref()?.search()
+        self.tool_view()
     }
 
     #[cfg(test)]

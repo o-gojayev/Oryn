@@ -21,8 +21,8 @@ impl ToolHost {
     }
 
     #[cfg(test)]
-    pub fn search(&self) -> Option<Entity<search::SearchTool>> {
-        self.view.clone().downcast().ok()
+    pub fn view<T: 'static>(&self) -> Option<Entity<T>> {
+        self.view.clone().downcast::<T>().ok()
     }
 }
 
@@ -65,10 +65,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let pane = self.active_pane().read(cx);
+        let targets = if kind == ToolKind::FileHistory {
+            pane.cursor_entry()
+                .map(|(name, _)| vec![pane.op_dir().join(name)])
+                .unwrap_or_default()
+        } else {
+            pane.targets()
+        };
         let ctx = ToolContext {
             dir: pane.op_dir(),
             other: self.other_dir(cx),
-            targets: pane.targets(),
+            targets,
             tag,
         };
         match kind {
@@ -78,6 +85,10 @@ impl Workspace {
             }
             ToolKind::Git => {
                 let e = cx.new(|cx| git::GitTool::new(&ctx, window, cx));
+                self.host(kind, e, window, cx)
+            }
+            ToolKind::FileHistory => {
+                let e = cx.new(|cx| file_history::FileHistoryTool::new(&ctx, cx));
                 self.host(kind, e, window, cx)
             }
             ToolKind::Replace => {

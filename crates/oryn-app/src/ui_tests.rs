@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::pane::ViewMode;
 use crate::tools::ToolKind;
+use crate::tools::file_history::{FileHistoryTool, Tab};
 use crate::workspace::Workspace;
 
 static SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
@@ -1399,6 +1400,128 @@ fn columns_mark_items_in_the_focused_column(cx: &mut TestAppContext) {
     assert!(marked(cx, &ws).is_empty());
 }
 
+fn run_git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn repo_with_first_commit(dir: &Path) {
+    run_git(dir, &["init", "-q", "-b", "main"]);
+    run_git(dir, &["config", "user.name", "T"]);
+    run_git(dir, &["config", "user.email", "t@example.com"]);
+    run_git(dir, &["config", "commit.gpgsign", "false"]);
+    run_git(dir, &["add", "-A"]);
+    run_git(dir, &["commit", "-q", "-m", "init"]);
+}
+
+fn file_history(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Entity<FileHistoryTool> {
+    cx.update(|cx| ws.read(cx).tool_view::<FileHistoryTool>())
+        .expect("File History is open")
+}
+
+#[gpui_kit::test]
+fn file_history_switches_between_history_blame_and_changes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("notes.txt"), "hello\n").unwrap();
+    repo_with_first_commit(&a);
+    std::fs::write(a.join("notes.txt"), "hello\nmore\n").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::ShowFileHistory);
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).tool_kind()),
+        Some(ToolKind::FileHistory)
+    );
+    let tool = file_history(cx, &ws);
+
+    assert_eq!(cx.update(|cx| tool.read(cx).tab()), Tab::History);
+    bounds_of(cx, window, "file-history-log");
+    assert_eq!(cx.update(|cx| tool.read(cx).commits().len()), 1);
+    assert!(cx.update(|cx| tool.read(cx).shown().iter().any(|l| l.text == "hello")));
+
+    click(cx, window, "file-history-tab-blame");
+    assert_eq!(cx.update(|cx| tool.read(cx).tab()), Tab::Blame);
+    bounds_of(cx, window, "file-history-blame");
+    let blame = cx.update(|cx| {
+        tool.read(cx)
+            .blame_lines()
+            .iter()
+            .map(|l| (l.line_num, l.content.clone(), l.author.clone()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(blame.len(), 2);
+    assert_eq!(blame[0], (1, "hello".to_string(), "T".to_string()));
+
+    click(cx, window, "file-history-tab-changes");
+    assert_eq!(cx.update(|cx| tool.read(cx).tab()), Tab::Changes);
+    bounds_of(cx, window, "file-history-changes");
+    assert!(cx.update(|cx| {
+        tool.read(cx)
+            .changes()
+            .iter()
+            .any(|l| l.kind == oryn_core::tools::repo::LineKind::Added && l.text == "more")
+    }));
+
+    click(cx, window, "file-history-tab-history");
+    assert_eq!(cx.update(|cx| tool.read(cx).tab()), Tab::History);
+    bounds_of(cx, window, "file-history-log");
+}
+
+#[gpui_kit::test]
+fn file_history_explains_a_folder_a_file_outside_git_and_an_untracked_file(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("sub")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "sub");
+    send(cx, window, crate::actions::ShowFileHistory);
+    let tool = file_history(cx, &ws);
+    assert_eq!(
+        cx.update(|cx| tool.read(cx).message().map(str::to_string)),
+        Some("This is a folder. File History works on one file.".to_string())
+    );
+    bounds_of(cx, window, "file-history-problem");
+
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::ShowFileHistory);
+    let tool = file_history(cx, &ws);
+    assert_eq!(
+        cx.update(|cx| tool.read(cx).message().map(str::to_string)),
+        Some("This file isn't inside a Git repository.".to_string())
+    );
+    bounds_of(cx, window, "file-history-problem");
+
+    let (_tmp, a, b) = dirs();
+    repo_with_first_commit(&a);
+    std::fs::write(a.join("fresh.txt"), "new").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "fresh.txt");
+    send(cx, window, crate::actions::ShowFileHistory);
+    let tool = file_history(cx, &ws);
+    assert_eq!(
+        cx.update(|cx| tool.read(cx).message().map(str::to_string)),
+        Some("This file is not in Git yet.".to_string())
+    );
+    click(cx, window, "file-history-tab-changes");
+    assert_eq!(
+        cx.update(|cx| tool.read(cx).message().map(str::to_string)),
+        Some("This file is not in Git yet.".to_string())
+    );
+}
+
 fn type_into_dialog(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -1521,6 +1644,28 @@ fn rename_step_rejects_a_name_already_taken(cx: &mut TestAppContext) {
         "other"
     );
     assert_eq!(std::fs::read_dir(&b).unwrap().count(), 2);
+}
+
+#[gpui_kit::test]
+fn file_history_follows_the_cursor_not_the_marks(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("notes.txt"), "hello\n").unwrap();
+    std::fs::write(a.join("other.txt"), "elsewhere\n").unwrap();
+    repo_with_first_commit(&a);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "other.txt");
+    send(cx, window, crate::actions::ToggleMark);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::ShowFileHistory);
+    cx.run_until_parked();
+    let tool = file_history(cx, &ws);
+    assert_eq!(
+        cx.update(|cx| tool.read(cx).message().map(str::to_string)),
+        None
+    );
+    assert!(cx.update(|cx| tool.read(cx).shown().iter().any(|l| l.text == "hello")));
+    assert!(!cx.update(|cx| tool.read(cx).shown().iter().any(|l| l.text == "elsewhere")));
 }
 
 fn launched() -> Vec<(String, Vec<String>)> {
