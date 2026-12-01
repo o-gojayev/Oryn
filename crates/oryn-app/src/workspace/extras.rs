@@ -502,6 +502,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn search_tool(&self) -> Option<Entity<crate::tools::search::SearchTool>> {
+        self.tool.as_ref()?.search()
+    }
+
+    #[cfg(test)]
     pub fn pane_at(&self, side: usize) -> Entity<crate::pane::FilePane> {
         self.pane(side).clone()
     }
