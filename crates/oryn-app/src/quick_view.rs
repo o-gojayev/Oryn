@@ -56,6 +56,8 @@ pub struct QuickView {
     documents: DocumentServices,
     editor: Option<Entity<TextareaState>>,
     original: String,
+    disk: String,
+    refocus: bool,
     pending: Option<Next>,
     edit_error: Option<String>,
     pub focus: FocusHandle,
@@ -117,6 +119,8 @@ impl QuickView {
             documents: DocumentServices::from_app(cx),
             editor: None,
             original: String::new(),
+            disk: String::new(),
+            refocus: false,
             pending: None,
             edit_error: None,
             focus: cx.focus_handle(),
@@ -134,8 +138,11 @@ impl QuickView {
             .unwrap_or_default();
         self.kind = preview::kind_of(&path);
         self.highlights.clear();
-        self.editor = None;
+        if self.editor.take().is_some() {
+            self.refocus = true;
+        }
         self.original.clear();
+        self.disk.clear();
         self.pending = None;
         self.edit_error = None;
         let text = |lang: Option<Lang>| match preview::read_text(&path, MAX_TEXT) {
@@ -635,26 +642,31 @@ impl QuickView {
         if self.editor.is_some() || !self.can_edit() {
             return;
         }
-        let text = match preview::read_text(&self.path, MAX_TEXT) {
-            Ok((text, _)) => text,
+        let disk = match edit_text::read_for_edit(&self.path, MAX_TEXT as u64) {
+            Ok(disk) => disk,
             Err(e) => {
-                self.edit_error = Some(format!("Could not open the file for editing: {e}"));
+                self.edit_error = Some(e);
                 cx.notify();
                 return;
             }
         };
+        let text = disk.replace("\r\n", "\n");
         let editor = cx.new(|cx| TextareaState::new(window, cx));
         editor.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
         editor.update(cx, |s, cx| s.focus(window, cx));
         self.original = text;
+        self.disk = disk;
         self.hex = false;
         self.editor = Some(editor);
         cx.notify();
     }
 
     fn leave_edit(&mut self) {
-        self.editor = None;
+        if self.editor.take().is_some() {
+            self.refocus = true;
+        }
         self.original.clear();
+        self.disk.clear();
         self.pending = None;
         self.edit_error = None;
     }
@@ -673,10 +685,7 @@ impl QuickView {
             return false;
         };
         let edited = editor.read(cx).value().to_string();
-        let on_disk = std::fs::read(&self.path)
-            .map(|b| String::from_utf8_lossy(&b).into_owned())
-            .unwrap_or_default();
-        let text = edit_text::to_disk(&edited, &on_disk);
+        let text = edit_text::to_disk(&edited, &self.disk);
         match edit_text::save_text(&self.path, &text) {
             Ok(()) => {
                 let path = self.path.clone();
@@ -728,6 +737,11 @@ impl QuickView {
     #[cfg(test)]
     pub fn prompting(&self) -> bool {
         self.pending.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn edit_error(&self) -> Option<&str> {
+        self.edit_error.as_deref()
     }
 
     fn footer(&self, can_hex: bool) -> String {
@@ -808,7 +822,10 @@ impl Focusable for QuickView {
 }
 
 impl Render for QuickView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            window.focus(&self.focus, cx);
+        }
         let p = palette(cx);
         let name = self
             .path

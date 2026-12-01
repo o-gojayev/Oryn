@@ -886,6 +886,36 @@ fn escape_leaves_edit_mode_and_warns_first(cx: &mut TestAppContext) {
     click(cx, window, "qv-unsaved-discard");
     assert!(!cx.update(|cx| view.read(cx).editing()));
     assert_eq!(overlays(cx, &ws), ["quick"]);
+    frame(cx, window);
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("escape");
+    assert_eq!(overlays(cx, &ws), Vec::<&str>::new());
+}
+
+#[gpui_kit::test]
+fn saving_keeps_windows_line_endings(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, window, _ws, view) = quick_text(cx, b"one\r\ntwo\r\n");
+    send(cx, window, crate::actions::EditText);
+    assert!(cx.update(|cx| view.read(cx).editing()));
+    VisualTestContext::from_window(window, cx).simulate_input("zero ");
+    cx.run_until_parked();
+    click(cx, window, "qv-save");
+    let file = tmp.path().join("a").join("notes.txt");
+    assert_eq!(std::fs::read(file).unwrap(), b"zero one\r\ntwo\r\n");
+}
+
+#[gpui_kit::test]
+fn a_file_that_is_not_utf8_does_not_open_for_editing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, window, _ws, view) = quick_text(cx, &[0x61, 0xff, 0x62, 0x0a]);
+    send(cx, window, crate::actions::EditText);
+    assert!(!cx.update(|cx| view.read(cx).editing()));
+    assert_eq!(
+        cx.update(|cx| view.read(cx).edit_error().map(str::to_string)),
+        Some("This file is not UTF-8 text, so it can't be edited here.".to_string())
+    );
+    let file = tmp.path().join("a").join("notes.txt");
+    assert_eq!(std::fs::read(file).unwrap(), [0x61, 0xff, 0x62, 0x0a]);
 }
 
 #[gpui_kit::test]

@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use crate::fs_safe::SafeRoot;
 use crate::preview::Kind;
+use std::io::Write;
 
 pub fn editable(kind: Kind, truncated: bool) -> bool {
     matches!(kind, Kind::Text | Kind::Code(_) | Kind::Markdown) && !truncated
@@ -18,44 +18,77 @@ pub fn to_disk(edited: &str, original: &str) -> String {
     text
 }
 
+pub fn read_for_edit(path: &Path, max: u64) -> Result<String, String> {
+    let bytes =
+        std::fs::read(path).map_err(|_| "Could not open the file for editing.".to_string())?;
+    if bytes.len() as u64 > max {
+        return Err("This file is too large to edit here.".into());
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| "This file is not UTF-8 text, so it can't be edited here.".into())
+}
+
 pub fn save_text(path: &Path, text: &str) -> Result<(), String> {
     let real = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let path = real.as_path();
-    let name = path
+    let name = real
         .file_name()
-        .ok_or_else(|| "Could not save: the file has no name.".to_string())?;
-    let dir = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
+        .ok_or_else(|| "Could not save: the file has no name.".to_string())?
+        .to_string_lossy()
+        .into_owned();
+    let dir = match real.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => Path::new(".").to_path_buf(),
     };
-    let failed = || {
-        format!(
-            "Could not save {}. The file was not changed.",
-            name.to_string_lossy()
-        )
-    };
-    let root = SafeRoot::open(dir).map_err(|_| failed())?;
-    root.write_file(
-        Path::new(name),
-        &mut text.as_bytes(),
-        text.len() as u64,
-        mode_of(path),
-    )
-    .map(|_| ())
-    .map_err(|_| failed())
+    let failed = || format!("Could not save {name}. The file was not changed.");
+    let (temp, mut file) = staging_file(&dir, &name).map_err(|_| failed())?;
+    let written = (|| -> std::io::Result<()> {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        keep_mode(&real, &temp)?;
+        std::fs::rename(&temp, &real)
+    })();
+    written.map_err(|_| {
+        let _ = std::fs::remove_file(&temp);
+        failed()
+    })
+}
+
+fn staging_file(dir: &Path, name: &str) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let mut last = None;
+    for attempt in 0..16u32 {
+        let temp = dir.join(format!(
+            ".{name}.{}-{stamp}-{attempt}.oryn-save",
+            std::process::id()
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
+            Ok(file) => return Ok((temp, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| std::io::Error::other("no free staging name")))
 }
 
 #[cfg(unix)]
-fn mode_of(path: &Path) -> Option<u32> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .ok()
-        .map(|m| m.permissions().mode() & 0o7777)
+fn keep_mode(original: &Path, temp: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(original) {
+        Ok(meta) => std::fs::set_permissions(temp, meta.permissions()),
+        Err(_) => Ok(()),
+    }
 }
 
 #[cfg(not(unix))]
-fn mode_of(_: &Path) -> Option<u32> {
-    None
+fn keep_mode(_: &Path, _: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 #[cfg(test)]
@@ -172,5 +205,42 @@ mod tests {
             .file_type()
             .is_symlink());
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new\n");
+    }
+
+    #[test]
+    fn a_save_never_touches_an_unrelated_staging_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("notes.txt");
+        let other = tmp.path().join(".notes.txt.oryn-part");
+        std::fs::write(&file, "old\n").unwrap();
+        std::fs::write(&other, "keep me").unwrap();
+        save_text(&file, "new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new\n");
+        assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep me");
+        let left: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".oryn-save"))
+            .collect();
+        assert!(left.is_empty());
+    }
+
+    #[test]
+    fn only_utf8_files_of_a_fitting_size_open_for_editing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let good = tmp.path().join("good.txt");
+        let latin = tmp.path().join("latin.txt");
+        std::fs::write(&good, "a\r\nb\r\n").unwrap();
+        std::fs::write(&latin, [0x61, 0xff, 0x62, 0x0a]).unwrap();
+        assert_eq!(read_for_edit(&good, 100).unwrap(), "a\r\nb\r\n");
+        assert_eq!(
+            read_for_edit(&latin, 100).unwrap_err(),
+            "This file is not UTF-8 text, so it can't be edited here."
+        );
+        assert_eq!(
+            read_for_edit(&good, 3).unwrap_err(),
+            "This file is too large to edit here."
+        );
+        assert!(read_for_edit(&tmp.path().join("missing.txt"), 100).is_err());
     }
 }
