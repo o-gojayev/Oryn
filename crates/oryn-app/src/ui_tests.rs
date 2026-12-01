@@ -738,10 +738,10 @@ fn markdown_switches_between_rendered_and_source(cx: &mut TestAppContext) {
     click(cx, window, "qv-preview");
     assert_eq!(state(cx), (false, None));
     click(cx, window, "qv-source");
-    assert_eq!(state(cx).0, true);
+    assert!(state(cx).0);
     click(cx, window, "qv-hex");
     click(cx, window, "qv-source");
-    assert_eq!(state(cx).0, true);
+    assert!(state(cx).0);
 }
 
 fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {

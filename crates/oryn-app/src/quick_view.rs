@@ -540,6 +540,7 @@ impl QuickView {
         }
     }
 
+    #[cfg(test)]
     pub fn text_lines(&self) -> Option<&[SharedString]> {
         match &self.body {
             Body::Lines { lines, .. } => Some(lines),
@@ -547,6 +548,7 @@ impl QuickView {
         }
     }
 
+    #[cfg(test)]
     pub fn showing_source(&self) -> bool {
         self.raw && matches!(self.body, Body::Lines { .. })
     }
