@@ -11,12 +11,29 @@ pub struct FileItem {
     pub mtime: String,
 }
 
+pub enum ArchiveEntry<'a> {
+    Dir,
+    File(&'a mut dyn std::io::Read),
+    HardLink(Option<String>),
+}
+
 pub trait VirtualFileSystem: Send + Sync {
     fn read_dir(&self, path: &str) -> Result<Vec<FileItem>>;
 
     fn extract_to(&self, _src_path: &str, _dst: &std::path::Path) -> Result<()> {
         Err(anyhow::anyhow!(
             "extract_to is not supported by this provider"
+        ))
+    }
+
+    fn walk_under(
+        &self,
+        _src_path: &str,
+        _cancelled: &dyn Fn() -> bool,
+        _visit: &mut dyn FnMut(&str, ArchiveEntry<'_>) -> Result<()>,
+    ) -> Result<()> {
+        Err(anyhow::anyhow!(
+            "walk_under is not supported by this provider"
         ))
     }
 }

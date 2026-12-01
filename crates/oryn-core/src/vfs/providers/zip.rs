@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use std::fs::{self, File};
 use zip::ZipArchive;
 
-use crate::vfs::types::{FileItem, VirtualFileSystem};
+use crate::vfs::types::{ArchiveEntry, FileItem, VirtualFileSystem};
 
 fn split_zip_path(full_path: &str) -> Option<(String, String)> {
     let lower = full_path.to_lowercase();
@@ -19,24 +19,61 @@ fn split_zip_path(full_path: &str) -> Option<(String, String)> {
 }
 
 fn entry_mtime_iso<R: std::io::Read + ?Sized>(file: &zip::read::ZipFile<'_, R>) -> String {
+    use chrono::TimeZone;
     file.last_modified()
-        .map(|dt| {
-            format!(
-                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
-                dt.year(),
-                dt.month(),
-                dt.day(),
-                dt.hour(),
-                dt.minute(),
-                dt.second()
-            )
+        .and_then(|dt| {
+            chrono::NaiveDate::from_ymd_opt(dt.year().into(), dt.month().into(), dt.day().into())?
+                .and_hms_opt(dt.hour().into(), dt.minute().into(), dt.second().into())
         })
+        .map(|naive| local_or_utc(naive, chrono::Local.from_local_datetime(&naive)))
         .unwrap_or_default()
+}
+
+fn local_or_utc(
+    naive: chrono::NaiveDateTime,
+    local: chrono::LocalResult<chrono::DateTime<chrono::Local>>,
+) -> String {
+    local
+        .earliest()
+        .map(|d| d.to_rfc3339())
+        .unwrap_or_else(|| naive.and_utc().to_rfc3339())
 }
 
 pub struct ZipProvider;
 
 impl VirtualFileSystem for ZipProvider {
+    fn walk_under(
+        &self,
+        src_path: &str,
+        cancelled: &dyn Fn() -> bool,
+        visit: &mut dyn FnMut(&str, ArchiveEntry<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let (host_path, inner_path) =
+            split_zip_path(src_path).ok_or_else(|| anyhow!("Not a zip path"))?;
+        let prefix = format!("{}/", inner_path.trim_matches('/'));
+        let mut archive = ZipArchive::new(File::open(&host_path)?)?;
+        for index in 0..archive.len() {
+            if cancelled() {
+                break;
+            }
+            let mut file = archive.by_index(index)?;
+            let name = file.name()?.replace('\\', "/");
+            let Some(rel) = name.strip_prefix(&prefix) else {
+                continue;
+            };
+            let rel = rel.trim_end_matches('/').to_string();
+            if rel.is_empty() || file.is_symlink() {
+                continue;
+            }
+            if file.is_dir() {
+                visit(&rel, ArchiveEntry::Dir)?;
+            } else {
+                visit(&rel, ArchiveEntry::File(&mut file))?;
+            }
+        }
+        Ok(())
+    }
+
     fn read_dir(&self, path: &str) -> Result<Vec<FileItem>> {
         let (host_path, mut inner_path) =
             split_zip_path(path).ok_or_else(|| anyhow!("Not a zip path"))?;
@@ -54,7 +91,7 @@ impl VirtualFileSystem for ZipProvider {
 
         let mut dirs: Vec<FileItem> = Vec::new();
         let mut files: Vec<FileItem> = Vec::new();
-        let mut seen_dirs = std::collections::HashSet::new();
+        let mut seen_dirs: std::collections::HashMap<String, usize> = Default::default();
 
         for index in 0..archive.len() {
             let file = archive.by_index(index)?;
@@ -68,26 +105,39 @@ impl VirtualFileSystem for ZipProvider {
 
                 if let Some(slash_idx) = remainder.find('/') {
                     let dir_name = remainder[..slash_idx].to_string();
-                    if !seen_dirs.contains(&dir_name) {
-                        seen_dirs.insert(dir_name.clone());
+                    let own_entry = slash_idx + 1 == remainder.len();
+                    let date = if own_entry {
+                        entry_mtime_iso(&file)
+                    } else {
+                        String::new()
+                    };
+                    if let Some(known) = seen_dirs.get(&dir_name).map(|&i| &mut dirs[i]) {
+                        if own_entry {
+                            known.mtime = date;
+                        }
+                    } else {
+                        seen_dirs.insert(dir_name.clone(), dirs.len());
                         dirs.push(FileItem {
                             display: format!("/{}", dir_name),
                             base: dir_name,
                             is_dir: true,
                             size: None,
-                            mtime: "".to_string(),
+                            mtime: date,
                         });
                     }
                 } else if file.is_dir() {
                     let dir_name = remainder.trim_end_matches('/').to_string();
-                    if !seen_dirs.contains(&dir_name) {
-                        seen_dirs.insert(dir_name.clone());
+                    let mtime = entry_mtime_iso(&file);
+                    if let Some(known) = seen_dirs.get(&dir_name).map(|&i| &mut dirs[i]) {
+                        known.mtime = mtime;
+                    } else {
+                        seen_dirs.insert(dir_name.clone(), dirs.len());
                         dirs.push(FileItem {
                             display: format!("/{}", dir_name),
                             base: dir_name,
                             is_dir: true,
                             size: None,
-                            mtime: "".to_string(),
+                            mtime,
                         });
                     }
                 } else {
@@ -164,6 +214,45 @@ mod tests {
         writer.write_all(&[1u8, 2, 3]).unwrap();
         writer.finish().unwrap();
         zip_path
+    }
+
+    #[test]
+    fn zip_entries_carry_readable_dates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("dated.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        let when = zip::DateTime::from_date_and_time(2025, 3, 14, 15, 9, 26).unwrap();
+        let opts = zip::write::SimpleFileOptions::default().last_modified_time(when);
+        writer.add_directory("docs/", opts).unwrap();
+        writer.start_file("docs/a.txt", opts).unwrap();
+        writer.write_all(b"a").unwrap();
+        writer.start_file("top.txt", opts).unwrap();
+        writer.write_all(b"t").unwrap();
+        writer.finish().unwrap();
+
+        let items = ZipProvider.read_dir(zip_path.to_str().unwrap()).unwrap();
+        for item in &items {
+            let d = chrono::DateTime::parse_from_rfc3339(&item.mtime)
+                .unwrap_or_else(|_| panic!("{} has date {:?}", item.base, item.mtime))
+                .with_timezone(&chrono::Local);
+            assert_eq!(
+                d.format("%Y-%m-%d %H:%M:%S").to_string(),
+                "2025-03-14 15:09:26"
+            );
+        }
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn a_time_skipped_by_daylight_saving_keeps_its_date() {
+        let naive = chrono::NaiveDate::from_ymd_opt(2025, 3, 9)
+            .unwrap()
+            .and_hms_opt(2, 30, 0)
+            .unwrap();
+        assert_eq!(
+            local_or_utc(naive, chrono::LocalResult::None),
+            "2025-03-09T02:30:00+00:00"
+        );
     }
 
     #[test]
