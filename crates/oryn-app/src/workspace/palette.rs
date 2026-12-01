@@ -20,6 +20,11 @@ pub struct CommandPalette {
 
 pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("folder-open", "Open", "Enter", || Box::new(OpenEntry)),
+    ("app-window", "Open With\u{2026}", "", || Box::new(OpenWith)),
+    ("file-pen", "Open in Editor", "F4", || {
+        Box::new(OpenInEditor)
+    }),
+    ("file-cog", "Set Editor\u{2026}", "", || Box::new(SetEditor)),
     ("copy", "Copy to Other Pane", "F5", || Box::new(CopyToOther)),
     ("folder-input", "Move to Other Pane", "F6", || {
         Box::new(MoveToOther)

@@ -18,6 +18,8 @@ pub struct Settings {
     pub left: Option<String>,
     pub right: Option<String>,
     pub collapsed: Vec<String>,
+    pub editor: String,
+    pub open_with: Vec<String>,
 }
 
 impl Default for Settings {
@@ -35,6 +37,8 @@ impl Default for Settings {
             left: None,
             right: None,
             collapsed: Vec::new(),
+            editor: String::new(),
+            open_with: Vec::new(),
         }
     }
 }
@@ -115,5 +119,24 @@ mod tests {
         fs::write(&path, "not json").unwrap();
         assert_eq!(Settings::load_from(&path), Settings::default());
         assert!(Settings::path().is_some());
+    }
+
+    #[test]
+    fn keeps_editor_and_recent_apps_and_loads_old_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, r#"{"tray": 4, "collapsed": ["Tags"]}"#).unwrap();
+        let old = Settings::load_from(&path);
+        assert_eq!(old.tray, 4);
+        assert_eq!(old.editor, "");
+        assert!(old.open_with.is_empty());
+        let s = Settings {
+            editor: "code -w".into(),
+            open_with: vec!["gimp".into(), "vlc".into()],
+            ..Default::default()
+        };
+        s.save_to(&path).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains(r#""openWith""#));
+        assert_eq!(Settings::load_from(&path), s);
     }
 }
