@@ -1559,6 +1559,9 @@ impl Workspace {
                 }),
             )
             .on_action(cx.listener(|this, _: &ShowGit, w, cx| this.open_tool(ToolKind::Git, w, cx)))
+            .on_action(cx.listener(|this, _: &ShowFileHistory, w, cx| {
+                this.open_tool(ToolKind::FileHistory, w, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ShowCompare, w, cx| {
                     this.open_tool(ToolKind::Compare, w, cx)
