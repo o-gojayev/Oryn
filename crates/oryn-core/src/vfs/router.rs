@@ -31,12 +31,18 @@ impl VfsRouter {
 }
 
 impl VfsRouter {
-    pub fn copy_dir_out(&self, src: &str, dst: &Path, overwrite: bool) -> Result<u64> {
+    pub fn copy_dir_out(
+        &self,
+        src: &str,
+        dst: &Path,
+        overwrite: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<u64> {
         let (Some(parent), Some(name)) = (dst.parent(), dst.file_name()) else {
             return Err(anyhow!("Invalid destination {}", dst.display()));
         };
         let root = SafeRoot::open(parent)?;
-        self.copy_dir_into(&root, src, Path::new(name), overwrite)
+        self.copy_dir_into(&root, src, Path::new(name), overwrite, cancelled)
     }
 
     fn copy_dir_into(
@@ -45,17 +51,21 @@ impl VfsRouter {
         src: &str,
         rel: &Path,
         overwrite: bool,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<u64> {
         root.create_dir_all(rel)?;
         let mut copied = 0;
         for item in self.read_dir(src)? {
+            if cancelled() {
+                break;
+            }
             if !is_plain_name(&item.base) {
                 return Err(anyhow!("Unsafe name inside the archive: {}", item.base));
             }
             let child_src = format!("{}/{}", src.trim_end_matches(['/', '\\']), item.base);
             let child_rel = rel.join(&item.base);
             if item.is_dir {
-                copied += self.copy_dir_into(root, &child_src, &child_rel, overwrite)?;
+                copied += self.copy_dir_into(root, &child_src, &child_rel, overwrite, cancelled)?;
                 continue;
             }
             let target = root.resolved_path(&child_rel)?;
@@ -164,7 +174,7 @@ mod tests {
         std::fs::create_dir(&out).unwrap();
         let src = format!("{}/site", zip_path.display());
         let n = VfsRouter::new()
-            .copy_dir_out(&src, &out.join("site"), true)
+            .copy_dir_out(&src, &out.join("site"), true, &|| false)
             .unwrap();
 
         assert_eq!(n, 3);
@@ -194,12 +204,46 @@ mod tests {
         std::fs::write(out.join("src/lib/mod.rs"), "mine").unwrap();
         let src = format!("{}/src", tar_path.display());
         let n = VfsRouter::new()
-            .copy_dir_out(&src, &out.join("src"), false)
+            .copy_dir_out(&src, &out.join("src"), false, &|| false)
             .unwrap();
 
         assert_eq!(n, 1);
         assert_eq!(read(&out.join("src/main.rs")), "fn main(){}");
         assert_eq!(read(&out.join("src/lib/mod.rs")), "mine");
+    }
+
+    #[test]
+    fn a_cancelled_folder_copy_stops_and_keeps_what_it_copied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tar_path = tmp.path().join("many.tar");
+        let mut b = tar::Builder::new(std::fs::File::create(&tar_path).unwrap());
+        for i in 0..5 {
+            let mut h = tar::Header::new_gnu();
+            h.set_size(1);
+            h.set_mode(0o644);
+            h.set_cksum();
+            b.append_data(&mut h, format!("box/{i}.txt"), &b"x"[..])
+                .unwrap();
+        }
+        b.into_inner().unwrap();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let asked = std::cell::Cell::new(0);
+        let n = VfsRouter::new()
+            .copy_dir_out(
+                &format!("{}/box", tar_path.display()),
+                &out.join("box"),
+                true,
+                &|| {
+                    asked.set(asked.get() + 1);
+                    asked.get() > 2
+                },
+            )
+            .unwrap();
+
+        assert_eq!(n, 2);
+        assert_eq!(std::fs::read_dir(out.join("box")).unwrap().count(), 2);
     }
 
     #[test]

@@ -38,13 +38,19 @@ fn copy_out_of_archive(
         let overwrite = policy != OverwritePolicy::Skip;
         let result = if super::dialog::virtual_dir(src) {
             router
-                .copy_dir_out(&src.to_string_lossy(), &target, overwrite)
+                .copy_dir_out(&src.to_string_lossy(), &target, overwrite, &|| {
+                    p.is_cancelled()
+                })
                 .map(drop)
         } else if !overwrite && target.symlink_metadata().is_ok() {
             Ok(())
         } else {
             router.extract_to(&src.to_string_lossy(), &target)
         };
+        if p.is_cancelled() {
+            report.cancelled = true;
+            break;
+        }
         match result {
             Ok(()) => report.done += 1,
             Err(e) => report.failed.push((name, e.to_string())),
