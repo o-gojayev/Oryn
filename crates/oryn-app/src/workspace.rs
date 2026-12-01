@@ -4,6 +4,7 @@ use crate::tools::ToolKind;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use oryn_core::disk_space::{DiskSpace, disk_space};
 use oryn_core::format::fmt_size;
 use oryn_core::settings::Settings;
 
@@ -115,6 +116,36 @@ fn system_drive() -> Place {
         icon: "hard-drive",
         path: PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }),
     }
+}
+
+fn disk_usage(space: DiskSpace, p: &Palette) -> Div {
+    let used = space.used_fraction();
+    let fill = if used >= 0.9 { hex(0xff9f0a) } else { p.accent };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .pl(px(38.0))
+        .pr(px(12.0))
+        .pb(px(6.0))
+        .child(
+            div()
+                .h(px(3.0))
+                .w_full()
+                .rounded_full()
+                .bg(white_alpha(0.08))
+                .child(div().h_full().w(relative(used)).rounded_full().bg(fill)),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(p.text_dim)
+                .child(format!(
+                    "{} free of {}",
+                    fmt_size(Some(space.free)),
+                    fmt_size(Some(space.total))
+                )),
+        )
 }
 
 impl Workspace {
@@ -727,7 +758,10 @@ impl Workspace {
                         })
                     })
                     .child(self.section_header("locations", "Locations", None, p, cx))
-                    .when(!self.is_collapsed("locations"), |d| d.child(drive_item))
+                    .when(!self.is_collapsed("locations"), |d| {
+                        d.child(drive_item)
+                            .children(disk_space(&drive.path).map(|s| disk_usage(s, p)))
+                    })
                     .child(self.section_header(
                         "remote",
                         "Remote (SFTP)",
