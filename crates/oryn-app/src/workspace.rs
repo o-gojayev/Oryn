@@ -4,6 +4,7 @@ use crate::tools::ToolKind;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use oryn_core::disk_space::{DiskSpace, disk_space};
 use oryn_core::format::fmt_size;
 use oryn_core::settings::Settings;
 
@@ -115,6 +116,63 @@ fn system_drive() -> Place {
         icon: "hard-drive",
         path: PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }),
     }
+}
+
+fn crumbs(path: &Path, home: &Path, root_label: &str) -> Vec<(String, PathBuf)> {
+    use std::path::Component;
+    let mut out = Vec::new();
+    let mut acc = PathBuf::new();
+    let rest = match path.strip_prefix(home) {
+        Ok(rest) if home.parent().is_some() => {
+            acc.push(home);
+            out.push(("Home".to_string(), acc.clone()));
+            rest
+        }
+        _ => path,
+    };
+    for comp in rest.components() {
+        acc.push(comp.as_os_str());
+        match comp {
+            Component::RootDir if !out.is_empty() => {
+                if let Some(last) = out.last_mut() {
+                    last.1 = acc.clone();
+                }
+            }
+            Component::RootDir => out.push((root_label.to_string(), acc.clone())),
+            other => out.push((other.as_os_str().to_string_lossy().to_string(), acc.clone())),
+        }
+    }
+    out
+}
+
+fn disk_usage(space: DiskSpace, p: &Palette) -> Div {
+    let used = space.used_fraction();
+    let fill = if used >= 0.9 { hex(0xff9f0a) } else { p.accent };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .pl(px(38.0))
+        .pr(px(12.0))
+        .pb(px(6.0))
+        .child(
+            div()
+                .h(px(3.0))
+                .w_full()
+                .rounded_full()
+                .bg(white_alpha(0.08))
+                .child(div().h_full().w(relative(used)).rounded_full().bg(fill)),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .text_color(p.text_dim)
+                .child(format!(
+                    "{} free of {}",
+                    fmt_size(Some(space.free)),
+                    fmt_size(Some(space.total))
+                )),
+        )
 }
 
 impl Workspace {
@@ -727,7 +785,10 @@ impl Workspace {
                         })
                     })
                     .child(self.section_header("locations", "Locations", None, p, cx))
-                    .when(!self.is_collapsed("locations"), |d| d.child(drive_item))
+                    .when(!self.is_collapsed("locations"), |d| {
+                        d.child(drive_item)
+                            .children(disk_space(&drive.path).map(|s| disk_usage(s, p)))
+                    })
                     .child(self.section_header(
                         "remote",
                         "Remote (SFTP)",
@@ -1228,16 +1289,7 @@ impl Workspace {
     }
 
     fn render_nav_bar(&self, path: &Path, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut acc = PathBuf::new();
-        let mut crumbs = Vec::new();
-        for comp in path.components() {
-            acc.push(comp.as_os_str());
-            let label = match comp {
-                std::path::Component::RootDir => "Root (/)".to_string(),
-                other => other.as_os_str().to_string_lossy().to_string(),
-            };
-            crumbs.push((label, acc.clone()));
-        }
+        let crumbs = crumbs(path, &home_dir(), system_drive().label);
         let last = crumbs.len().saturating_sub(1);
         let children = crumbs
             .into_iter()
@@ -1600,5 +1652,61 @@ impl Workspace {
             .children(self.render_quick(cx))
             .children(self.render_menu(&p, cx))
             .children(self.render_dialog(&p, cx))
+    }
+}
+
+#[cfg(test)]
+mod crumb_tests {
+    use super::crumbs;
+    use std::path::{Path, PathBuf};
+
+    fn labels(path: &str, home: &str) -> Vec<String> {
+        crumbs(Path::new(path), Path::new(home), "Disk")
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect()
+    }
+
+    #[test]
+    fn paths_under_home_start_at_home() {
+        assert_eq!(
+            labels("/Users/me/Documents/Work", "/Users/me"),
+            ["Home", "Documents", "Work"]
+        );
+        assert_eq!(labels("/Users/me", "/Users/me"), ["Home"]);
+        let last = crumbs(
+            Path::new("/Users/me/Documents"),
+            Path::new("/Users/me"),
+            "Disk",
+        );
+        assert_eq!(last[0].1, PathBuf::from("/Users/me"));
+        assert_eq!(last[1].1, PathBuf::from("/Users/me/Documents"));
+    }
+
+    #[test]
+    fn paths_outside_home_start_at_the_drive() {
+        assert_eq!(
+            labels("/Users/Shared/Demo", "/Users/me"),
+            ["Disk", "Users", "Shared", "Demo"]
+        );
+        assert_eq!(labels("/", "/Users/me"), ["Disk"]);
+        assert_eq!(labels("/etc", "/"), ["Disk", "etc"]);
+        assert_eq!(
+            labels("/Users/meadow", "/Users/me"),
+            ["Disk", "Users", "meadow"]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_drive_is_one_crumb() {
+        let c = crumbs(
+            Path::new(r"D:\Projects\Oryn"),
+            Path::new(r"C:\Users\me"),
+            "Disk",
+        );
+        let names: Vec<_> = c.iter().map(|(l, _)| l.as_str()).collect();
+        assert_eq!(names, ["D:", "Projects", "Oryn"]);
+        assert_eq!(c[0].1, PathBuf::from(r"D:\"));
     }
 }
