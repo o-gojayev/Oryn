@@ -431,6 +431,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn tool_view<T: 'static>(&self) -> Option<Entity<T>> {
+        self.tool.as_ref()?.view::<T>()
+    }
+
+    #[cfg(test)]
     pub fn pane_at(&self, side: usize) -> Entity<crate::pane::FilePane> {
         self.pane(side).clone()
     }

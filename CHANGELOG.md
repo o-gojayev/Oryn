@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Quick View shows Markdown files either rendered or as source text. Use the Source tab or press R to switch.
 - Mark several items from the keyboard: Shift with Up, Down, Page Up, Page Down, Home or End marks a range, and Shift+Left or Shift+Right do the same in grid view.
 - Shift+click marks a range and Cmd+click (Ctrl+click on Windows and Linux) adds or removes a single item, in list, grid and column view. A plain click clears the marks.
+- File History shows the Git history, blame and diff against HEAD of one file. Open it from the context menu (Git History…) or with Ctrl+Shift+L (Cmd+Shift+L on macOS).
 
 ### Fixed
 - Duplicates skips `.git` and other version control folders (`.hg`, `.svn`, `.bzr`, `.jj`, `_darcs`), so their object files no longer flood the results.

@@ -83,6 +83,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
         || Box::new(ShowReplace),
     ),
     ("git-branch", "Git", "Ctrl+Shift+G", || Box::new(ShowGit)),
+    ("file-clock", "File History", "Ctrl+Shift+L", || {
+        Box::new(ShowFileHistory)
+    }),
     (
         "git-compare",
         "Compare and Sync Folders",

@@ -19,6 +19,11 @@ impl ToolHost {
     pub fn kind(&self) -> ToolKind {
         self.kind
     }
+
+    #[cfg(test)]
+    pub fn view<T: 'static>(&self) -> Option<Entity<T>> {
+        self.view.clone().downcast::<T>().ok()
+    }
 }
 
 impl Workspace {
@@ -73,6 +78,10 @@ impl Workspace {
             }
             ToolKind::Git => {
                 let e = cx.new(|cx| git::GitTool::new(&ctx, window, cx));
+                self.host(kind, e, window, cx)
+            }
+            ToolKind::FileHistory => {
+                let e = cx.new(|cx| file_history::FileHistoryTool::new(&ctx, cx));
                 self.host(kind, e, window, cx)
             }
             ToolKind::Replace => {

@@ -111,6 +111,16 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 item("clipboard", "Copy Path", "", CopyPath),
                 item("tag", "Tags\u{2026}", "", ShowTags),
                 item("hash", "Checksums", "", ShowChecksums),
+            ]);
+            if !m.on_dir {
+                v.push(item(
+                    "file-clock",
+                    "Git History\u{2026}",
+                    "",
+                    ShowFileHistory,
+                ));
+            }
+            v.extend([
                 item("info", "Properties", "Alt+Enter", ShowProperties),
                 Entry::Separator,
                 danger("trash", "Move to Trash", "F8", DeleteItems),

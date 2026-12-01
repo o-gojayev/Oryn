@@ -43,6 +43,7 @@ On macOS, Ctrl in this table means Cmd unless a row says otherwise. Every comman
 | Ctrl+Shift+F | Search by name or contents |
 | Ctrl+Shift+H | Find and replace in files |
 | Ctrl+Shift+G | Git: stage, commit, diff, branches, pull and push |
+| Ctrl+Shift+L | File History: commits, blame and changes against HEAD for the file under the cursor |
 | Ctrl+Shift+D | Compare and sync two folders |
 | Ctrl+Shift+U | Find duplicate files |
 | Ctrl+Shift+K | SHA-256 and SHA-512 checksums |

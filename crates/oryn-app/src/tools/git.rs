@@ -417,62 +417,65 @@ impl GitTool {
         if self.diff.is_empty() {
             return empty("git-compare", "Pick a change to see its diff.", p).into_any_element();
         }
-        div()
-            .id("git-diff")
-            .size_full()
-            .overflow_scroll()
-            .py(px(4.0))
-            .font_family(mono_font())
-            .text_size(px(12.0))
-            .children(self.diff.iter().take(4000).map(|l| {
-                let (bg, fg, sign) = match l.kind {
-                    LineKind::Added => (with_alpha(hex(0x34c759), 0.14), hex(0xc8f7d2), "+"),
-                    LineKind::Removed => {
-                        (with_alpha(hex(0xff453a), 0.14), hex(0xffc9c5), "\u{2212}")
-                    }
-                    LineKind::Hunk => (with_alpha(p.accent, 0.12), p.accent, ""),
-                    LineKind::Meta => (transparent_black(), p.text_dim, ""),
-                    LineKind::Context => (transparent_black(), p.text, " "),
-                };
-                let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
-                div()
-                    .flex()
-                    .bg(bg)
-                    .h(px(19.0))
-                    .items_center()
-                    .when(l.kind != LineKind::Hunk && l.kind != LineKind::Meta, |d| {
-                        d.child(
-                            div()
-                                .w(px(40.0))
-                                .flex_none()
-                                .text_right()
-                                .pr(px(6.0))
-                                .text_color(p.text_dim)
-                                .child(num(l.old)),
-                        )
-                        .child(
-                            div()
-                                .w(px(40.0))
-                                .flex_none()
-                                .text_right()
-                                .pr(px(8.0))
-                                .text_color(p.text_dim)
-                                .child(num(l.new)),
-                        )
-                        .child(div().w(px(14.0)).flex_none().text_color(fg).child(sign))
-                    })
-                    .when(matches!(l.kind, LineKind::Hunk | LineKind::Meta), |d| {
-                        d.pl(px(12.0))
-                    })
+        diff_view(&self.diff, "git-diff", p)
+    }
+}
+
+pub(super) fn diff_view(lines: &[DiffLine], id: &'static str, p: &Palette) -> AnyElement {
+    div()
+        .id(id)
+        .debug_selector(move || id.to_string())
+        .size_full()
+        .overflow_scroll()
+        .py(px(4.0))
+        .font_family(mono_font())
+        .text_size(px(12.0))
+        .children(lines.iter().take(4000).map(|l| {
+            let (bg, fg, sign) = match l.kind {
+                LineKind::Added => (with_alpha(hex(0x34c759), 0.14), hex(0xc8f7d2), "+"),
+                LineKind::Removed => (with_alpha(hex(0xff453a), 0.14), hex(0xffc9c5), "\u{2212}"),
+                LineKind::Hunk => (with_alpha(p.accent, 0.12), p.accent, ""),
+                LineKind::Meta => (transparent_black(), p.text_dim, ""),
+                LineKind::Context => (transparent_black(), p.text, " "),
+            };
+            let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
+            div()
+                .flex()
+                .bg(bg)
+                .h(px(19.0))
+                .items_center()
+                .when(l.kind != LineKind::Hunk && l.kind != LineKind::Meta, |d| {
+                    d.child(
+                        div()
+                            .w(px(40.0))
+                            .flex_none()
+                            .text_right()
+                            .pr(px(6.0))
+                            .text_color(p.text_dim)
+                            .child(num(l.old)),
+                    )
                     .child(
                         div()
-                            .text_color(fg)
-                            .whitespace_nowrap()
-                            .child(l.text.replace('\t', "    ")),
+                            .w(px(40.0))
+                            .flex_none()
+                            .text_right()
+                            .pr(px(8.0))
+                            .text_color(p.text_dim)
+                            .child(num(l.new)),
                     )
-            }))
-            .into_any_element()
-    }
+                    .child(div().w(px(14.0)).flex_none().text_color(fg).child(sign))
+                })
+                .when(matches!(l.kind, LineKind::Hunk | LineKind::Meta), |d| {
+                    d.pl(px(12.0))
+                })
+                .child(
+                    div()
+                        .text_color(fg)
+                        .whitespace_nowrap()
+                        .child(l.text.replace('\t', "    ")),
+                )
+        }))
+        .into_any_element()
 }
 
 impl Focusable for GitTool {
