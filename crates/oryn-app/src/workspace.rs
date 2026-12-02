@@ -2249,7 +2249,7 @@ impl Workspace {
             .children(self.render_settings(&p, cx))
             .children(self.render_tool(&p, cx))
             .children(self.render_quick(cx))
-            .children(self.render_menu(&p, cx))
+            .children(self.render_menu(&p, window, cx))
             .children(self.render_dialog(&p, cx))
     }
 }
