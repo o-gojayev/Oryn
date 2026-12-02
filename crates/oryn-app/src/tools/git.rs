@@ -426,7 +426,7 @@ impl GitTool {
     }
 }
 
-pub(super) fn diff_view(lines: &[DiffLine], id: &'static str, p: &Palette) -> AnyElement {
+pub(crate) fn diff_view(lines: &[DiffLine], id: &'static str, p: &Palette) -> AnyElement {
     div()
         .id(id)
         .debug_selector(move || id.to_string())

@@ -4,9 +4,13 @@ use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oryn_core::batch::{self, BatchKind};
+use oryn_core::clash::{self, Clash, Facts, Preview, Side};
+use oryn_core::compare::{CompareFilesIn, compare_files};
+use oryn_core::format::{fmt_size, time_text};
 use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::{mount, transfer};
 use oryn_core::tools::launch::{Os, open_with_command, remember, split_command};
+use oryn_core::tools::repo::{DiffLine, LineKind, parse_diff};
 use oryn_core::ui::rename::{numbered_name, validate_name};
 use oryn_core::update::Release;
 
@@ -33,7 +37,7 @@ pub enum Dialog {
     Transfer {
         kind: BatchKind,
         sources: Vec<PathBuf>,
-        conflicts: Option<(PathBuf, Vec<String>)>,
+        conflicts: Option<Conflicts>,
     },
     TransferRename {
         kind: BatchKind,
@@ -68,6 +72,61 @@ pub enum Dialog {
     },
 }
 
+pub struct Conflicts {
+    pub dir: PathBuf,
+    pub clashes: Vec<Clash>,
+    pub pair: Option<(PathBuf, PathBuf)>,
+    pub diff: Option<Vec<DiffLine>>,
+}
+
+const CLASH_ROWS: usize = 20;
+
+impl Conflicts {
+    fn new(dir: PathBuf, sources: &[PathBuf], clashes: Vec<Clash>) -> Self {
+        let pair = match clashes.as_slice() {
+            [only] if !only.existing.is_dir && !only.incoming.is_dir => sources
+                .iter()
+                .find(|s| {
+                    s.file_name()
+                        .is_some_and(|n| n.to_string_lossy() == only.name)
+                })
+                .filter(|_| mount::parse(&dir).is_none())
+                .map(|source| (dir.join(&only.name), source.clone())),
+            _ => None,
+        };
+        Self {
+            dir,
+            clashes,
+            pair,
+            diff: None,
+        }
+    }
+
+    fn diff_lines(&self) -> Option<Vec<DiffLine>> {
+        let (existing, incoming) = self.pair.as_ref()?;
+        let note = |text: String| {
+            vec![DiffLine {
+                kind: LineKind::Meta,
+                old: None,
+                new: None,
+                text,
+            }]
+        };
+        Some(
+            match compare_files(CompareFilesIn {
+                left_path: existing.to_string_lossy().into_owned(),
+                right_path: incoming.to_string_lossy().into_owned(),
+            }) {
+                Ok(out) => match out["diff"].as_str().unwrap_or_default() {
+                    "" => note("The two files have the same content.".into()),
+                    text => parse_diff(text),
+                },
+                Err(e) => note(e),
+            },
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UpdateStage {
     Offer,
@@ -83,6 +142,8 @@ pub enum Choice {
     KeepBoth,
     Rename,
     Skip,
+    ReplaceIfNewer,
+    Compare,
     Browse,
     Recent(usize),
 }
@@ -147,7 +208,7 @@ impl Dialog {
             Dialog::NewFile { .. } => "New file".into(),
             Dialog::Rename { old, .. } => format!("Rename \u{201c}{old}\u{201d}"),
             Dialog::Transfer {
-                conflicts: Some((_, c)),
+                conflicts: Some(Conflicts { clashes: c, .. }),
                 ..
             } => format!(
                 "{} already exist{}",
@@ -217,7 +278,7 @@ impl Dialog {
         }
     }
 
-    fn subtitle(&self) -> String {
+    pub(super) fn subtitle(&self) -> String {
         match self {
             Dialog::Mask { .. } => "Use * and ? as wildcards, for example *.png".into(),
             Dialog::NewFolder { .. }
@@ -226,13 +287,27 @@ impl Dialog {
             | Dialog::AddBookmark { .. }
             | Dialog::RenameBookmark { .. } => String::new(),
             Dialog::Transfer {
-                conflicts: Some((dir, c)),
+                conflicts: Some(Conflicts { dir, clashes, .. }),
                 ..
-            } => format!(
-                "{} in {}. Replace them or keep the existing files?",
-                names(&c.iter().map(PathBuf::from).collect::<Vec<_>>()),
-                dir.display()
-            ),
+            } => {
+                let list = names(
+                    &clashes
+                        .iter()
+                        .map(|c| PathBuf::from(&c.name))
+                        .collect::<Vec<_>>(),
+                );
+                match clashes.len() {
+                    1 => format!(
+                        "{list} in {}. Check which one is newer before you choose.",
+                        dir.display()
+                    ),
+                    n => format!(
+                        "{list} in {}. Your choice applies to all {}.",
+                        dir.display(),
+                        count(n)
+                    ),
+                }
+            }
             Dialog::TransferRename { dest, .. } => {
                 format!("Type a new name for this item in {}.", dest.display())
             }
@@ -309,16 +384,29 @@ impl Dialog {
                 vec![("Rename".into(), Choice::Confirm, Tone::Primary)]
             }
             Dialog::Transfer {
-                conflicts: Some((_, clash)),
+                conflicts: Some(found),
                 ..
             } => {
                 let mut buttons = vec![
                     ("Keep existing".into(), Choice::Skip, Tone::Plain),
                     ("Keep both".into(), Choice::KeepBoth, Tone::Plain),
                 ];
-                if clash.len() == 1 {
+                if found.clashes.len() == 1 {
                     buttons.push(("Rename\u{2026}".into(), Choice::Rename, Tone::Plain));
                 }
+                if found.pair.is_some() {
+                    let label = if found.diff.is_some() {
+                        "Hide diff"
+                    } else {
+                        "Compare"
+                    };
+                    buttons.push((label.into(), Choice::Compare, Tone::Plain));
+                }
+                buttons.push((
+                    "Replace if newer".into(),
+                    Choice::ReplaceIfNewer,
+                    Tone::Plain,
+                ));
                 buttons.push(("Replace".into(), Choice::Overwrite, Tone::Primary));
                 buttons
             }
@@ -524,17 +612,18 @@ impl Workspace {
                 let rename_source =
                     conflicts
                         .as_ref()
-                        .and_then(|(_, clash)| match clash.as_slice() {
+                        .and_then(|found| match found.clashes.as_slice() {
                             [only] => sources
                                 .iter()
                                 .find(|s| {
-                                    s.file_name().is_some_and(|n| n.to_string_lossy() == *only)
+                                    s.file_name()
+                                        .is_some_and(|n| n.to_string_lossy() == only.name)
                                 })
                                 .cloned(),
                             _ => None,
                         });
-                let dest = match conflicts {
-                    Some((dir, _)) => dir,
+                let dest = match &conflicts {
+                    Some(found) => found.dir.clone(),
                     None => PathBuf::from(&value),
                 };
                 if !dest.is_dir() && oryn_core::services::remote::mount::parse(&dest).is_none() {
@@ -557,6 +646,23 @@ impl Workspace {
                     Choice::Skip => OverwritePolicy::Skip,
                     Choice::KeepBoth => OverwritePolicy::KeepBoth,
                     Choice::Overwrite => OverwritePolicy::Overwrite,
+                    Choice::ReplaceIfNewer => OverwritePolicy::ReplaceIfNewer,
+                    Choice::Compare => {
+                        let conflicts = conflicts.map(|mut found| {
+                            found.diff = match found.diff {
+                                Some(_) => None,
+                                None => found.diff_lines(),
+                            };
+                            found
+                        });
+                        self.dialog = Some(Dialog::Transfer {
+                            kind,
+                            sources,
+                            conflicts,
+                        });
+                        cx.notify();
+                        return;
+                    }
                     Choice::Rename => {
                         let Some(source) = rename_source else {
                             return self.close_prompt(window, cx);
@@ -576,32 +682,26 @@ impl Workspace {
                         return;
                     }
                     Choice::Confirm | Choice::Browse | Choice::Recent(_) => {
-                        let clash = match mount::parse(&dest) {
-                            Some((id, remote)) => {
-                                let names: Vec<String> = sources
-                                    .iter()
-                                    .filter_map(|s| s.file_name())
-                                    .map(|n| n.to_string_lossy().into_owned())
-                                    .collect();
-                                match transfer::conflicts(&id, &remote, &names) {
-                                    Ok(clash) => clash,
-                                    Err(e) => {
-                                        self.dialog = Some(Dialog::Transfer {
-                                            kind,
-                                            sources,
-                                            conflicts: None,
-                                        });
-                                        return self.fail(e.to_string(), cx);
-                                    }
+                        let clashes = match mount::parse(&dest) {
+                            Some((id, remote)) => match transfer::clashes(&id, &remote, &sources) {
+                                Ok(clashes) => clashes,
+                                Err(e) => {
+                                    self.dialog = Some(Dialog::Transfer {
+                                        kind,
+                                        sources,
+                                        conflicts: None,
+                                    });
+                                    return self.fail(e.to_string(), cx);
                                 }
-                            }
-                            None => batch::conflicts(&sources, &dest),
+                            },
+                            None => clash::local(&sources, &dest),
                         };
-                        if !clash.is_empty() {
+                        if !clashes.is_empty() {
+                            let found = Conflicts::new(dest, &sources, clashes);
                             self.dialog = Some(Dialog::Transfer {
                                 kind,
                                 sources,
-                                conflicts: Some((dest, clash)),
+                                conflicts: Some(found),
                             });
                             window.focus(&self.dialog_focus, cx);
                             cx.notify();
@@ -773,8 +873,12 @@ impl Workspace {
 
     pub(super) fn render_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
-        let button = |id: usize, label: SharedString, tone: Tone| {
-            let selector = format!("dialog-{label}");
+        let button = |id: usize, label: SharedString, tone: Tone, choice: Choice| {
+            let selector = match choice {
+                Choice::ReplaceIfNewer => "conflict-replace-if-newer".to_string(),
+                Choice::Compare => "conflict-compare".to_string(),
+                _ => format!("dialog-{label}"),
+            };
             div()
                 .id(("dialog-btn", id))
                 .debug_selector(move || selector.clone())
@@ -824,6 +928,13 @@ impl Workspace {
         let subtitle = dialog.subtitle();
         let buttons = dialog.buttons();
         let close_label = dialog.close_label();
+        let found = match dialog {
+            Dialog::Transfer {
+                conflicts: Some(found),
+                ..
+            } => Some(found),
+            _ => None,
+        };
         Some(
             div()
                 .id("dialog-overlay")
@@ -849,7 +960,7 @@ impl Workspace {
                         .role(Role::Dialog)
                         .aria_label(SharedString::from(title.clone()))
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .w(px(440.0))
+                        .w(px(if found.is_some() { 720.0 } else { 440.0 }))
                         .flex()
                         .flex_col()
                         .py(px(20.0))
@@ -924,6 +1035,7 @@ impl Workspace {
                                 )
                             },
                         )
+                        .when_some(found, |d, found| d.child(clash_body(found, p)))
                         .when(dialog.has_input(), |d| {
                             d.child(
                                 div()
@@ -961,14 +1073,18 @@ impl Workspace {
                         .child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .justify_end()
                                 .gap(px(10.0))
-                                .child(button(0, close_label.into(), Tone::Plain).on_click(
-                                    cx.listener(|this, _, w, cx| this.close_prompt(w, cx)),
-                                ))
+                                .child(
+                                    button(0, close_label.into(), Tone::Plain, Choice::Confirm)
+                                        .on_click(
+                                            cx.listener(|this, _, w, cx| this.close_prompt(w, cx)),
+                                        ),
+                                )
                                 .children(buttons.into_iter().enumerate().map(
                                     |(i, (label, choice, tone))| {
-                                        button(i + 1, label, tone).on_click(cx.listener(
+                                        button(i + 1, label, tone, choice).on_click(cx.listener(
                                             move |this, _, w, cx| this.choose(choice, w, cx),
                                         ))
                                     },
@@ -992,4 +1108,260 @@ pub(super) fn virtual_dir(path: &std::path::Path) -> bool {
     VfsRouter::new()
         .read_dir(&parent.to_string_lossy())
         .is_ok_and(|items| items.iter().any(|i| i.is_dir && i.base == name))
+}
+
+fn mark(selector: String, text: &'static str, p: &Palette) -> Div {
+    div()
+        .debug_selector(move || selector.clone())
+        .px(px(6.0))
+        .h(px(16.0))
+        .flex()
+        .items_center()
+        .rounded(px(4.0))
+        .text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD)
+        .bg(with_alpha(p.accent, 0.2))
+        .text_color(p.accent)
+        .child(text)
+}
+
+fn marks(prefix: &str, side: Side, clash: &Clash, p: &Palette) -> Div {
+    let key = if side == Side::Existing {
+        "existing"
+    } else {
+        "incoming"
+    };
+    div()
+        .flex()
+        .gap(px(4.0))
+        .when(clash.newer == side, |d| {
+            d.child(mark(format!("{prefix}-newer-{key}"), "Newer", p))
+        })
+        .when(clash.larger == side, |d| {
+            d.child(mark(format!("{prefix}-larger-{key}"), "Larger", p))
+        })
+}
+
+pub fn size_text(facts: &Facts) -> String {
+    if facts.is_dir {
+        "Folder".into()
+    } else {
+        fmt_size(Some(facts.size))
+    }
+}
+
+pub fn date_text(facts: &Facts) -> String {
+    facts
+        .modified
+        .map_or_else(|| "Unknown date".into(), time_text)
+}
+
+fn preview_box(prefix: &str, key: &str, preview: &Preview, p: &Palette) -> AnyElement {
+    let selector = format!("{prefix}-preview-{key}");
+    let frame = div()
+        .debug_selector(move || selector.clone())
+        .mt(px(8.0))
+        .h(px(110.0))
+        .w_full()
+        .overflow_hidden()
+        .rounded(px(6.0))
+        .bg(black_alpha(0.25));
+    match preview {
+        Preview::Image(path) => frame
+            .child(img(path.clone()).size_full().object_fit(ObjectFit::Contain))
+            .into_any_element(),
+        Preview::Text(text) => frame
+            .p(px(8.0))
+            .font_family(crate::theme::mono_font())
+            .text_size(px(11.0))
+            .line_height(px(14.0))
+            .text_color(p.text)
+            .whitespace_nowrap()
+            .child(text.clone())
+            .into_any_element(),
+    }
+}
+
+fn clash_column(prefix: &str, side: Side, clash: &Clash, p: &Palette) -> Div {
+    let (title, facts, key) = if side == Side::Existing {
+        ("Existing", &clash.existing, "existing")
+    } else {
+        ("Incoming", &clash.incoming, "incoming")
+    };
+    let size_selector = format!("{prefix}-size-{key}");
+    let date_selector = format!("{prefix}-date-{key}");
+    div()
+        .debug_selector({
+            let selector = format!("{prefix}-{key}");
+            move || selector.clone()
+        })
+        .flex_1()
+        .min_w_0()
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .bg(white_alpha(0.04))
+        .border_1()
+        .border_color(white_alpha(0.08))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_muted)
+                        .child(title),
+                )
+                .child(marks(prefix, side, clash, p)),
+        )
+        .child(
+            div()
+                .debug_selector(move || size_selector.clone())
+                .mt(px(6.0))
+                .text_size(px(13.0))
+                .text_color(p.text_strong)
+                .child(size_text(facts)),
+        )
+        .child(
+            div()
+                .debug_selector(move || date_selector.clone())
+                .text_size(px(12.0))
+                .text_color(p.text_muted)
+                .child(date_text(facts)),
+        )
+        .when_some(facts.preview.as_ref(), |d, preview| {
+            d.child(preview_box(prefix, key, preview, p))
+        })
+}
+
+fn clash_row(index: usize, clash: &Clash, p: &Palette) -> Div {
+    let prefix = format!("conflict-{index}");
+    let side = |side: Side, facts: &Facts| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(div().text_color(p.text).child(format!(
+                "{} \u{b7} {}",
+                size_text(facts),
+                date_text(facts)
+            )))
+            .child(marks(&prefix, side, clash, p))
+    };
+    div()
+        .debug_selector({
+            let selector = prefix.clone();
+            move || selector.clone()
+        })
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .py(px(5.0))
+        .text_size(px(12.0))
+        .child(
+            div()
+                .w(px(150.0))
+                .flex_none()
+                .overflow_hidden()
+                .text_color(p.text_strong)
+                .child(clash.name.clone()),
+        )
+        .child(side(Side::Existing, &clash.existing))
+        .child(side(Side::Incoming, &clash.incoming))
+}
+
+fn clash_body(found: &Conflicts, p: &Palette) -> AnyElement {
+    if let [only] = found.clashes.as_slice() {
+        return div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(clash_column("conflict", Side::Existing, only, p))
+                    .child(clash_column("conflict", Side::Incoming, only, p)),
+            )
+            .when_some(found.diff.as_ref(), |d, lines| {
+                d.child(
+                    div()
+                        .h(px(220.0))
+                        .rounded(px(8.0))
+                        .bg(black_alpha(0.25))
+                        .child(crate::tools::git::diff_view(lines, "conflict-diff", p)),
+                )
+            })
+            .into_any_element();
+    }
+    let hidden = found.clashes.len().saturating_sub(CLASH_ROWS);
+    div()
+        .flex()
+        .flex_col()
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .bg(white_alpha(0.04))
+        .border_1()
+        .border_color(white_alpha(0.08))
+        .child(
+            div()
+                .flex()
+                .gap(px(12.0))
+                .pb(px(4.0))
+                .text_size(px(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text_muted)
+                .child(div().w(px(150.0)).flex_none().child("Name"))
+                .child(div().flex_1().child("Existing"))
+                .child(div().flex_1().child("Incoming")),
+        )
+        .children(
+            found
+                .clashes
+                .iter()
+                .take(CLASH_ROWS)
+                .enumerate()
+                .map(|(i, c)| clash_row(i, c, p)),
+        )
+        .when(hidden > 0, |d| {
+            d.child(
+                div()
+                    .debug_selector(|| "conflict-more".to_string())
+                    .pt(px(6.0))
+                    .text_size(px(12.0))
+                    .text_color(p.text_muted)
+                    .child(format!("and {hidden} more")),
+            )
+        })
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Facts, date_text, size_text, time_text};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    fn facts(size: u64, is_dir: bool, secs: Option<u64>) -> Facts {
+        Facts {
+            size,
+            modified: secs.map(|s| UNIX_EPOCH + Duration::from_secs(s)),
+            is_dir,
+            preview: None,
+        }
+    }
+
+    #[test]
+    fn a_clash_side_reads_as_a_size_and_a_date() {
+        assert_eq!(size_text(&facts(2048, false, None)), "2 kB");
+        assert_eq!(size_text(&facts(0, true, None)), "Folder");
+        assert_eq!(date_text(&facts(1, false, None)), "Unknown date");
+        assert_eq!(
+            date_text(&facts(1, false, Some(2_000_000))),
+            time_text(UNIX_EPOCH + Duration::from_secs(2_000_000))
+        );
+    }
 }

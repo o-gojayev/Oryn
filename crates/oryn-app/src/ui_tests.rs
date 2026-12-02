@@ -2059,6 +2059,352 @@ fn copy_clash_can_keep_both(cx: &mut TestAppContext) {
     );
 }
 
+fn stamp(path: &Path, secs: u64) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+        .unwrap();
+}
+
+fn put(path: &Path, body: &str, secs: u64) {
+    std::fs::write(path, body).unwrap();
+    stamp(path, secs);
+}
+
+fn on_screen(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) -> bool {
+    frame(cx, window);
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.debug_bounds(sel).is_some()
+}
+
+fn clashes(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<oryn_core::clash::Clash> {
+    cx.update(|cx| ws.read(cx).dialog_clashes())
+}
+
+fn ask_to_copy(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+}
+
+#[gpui_kit::test]
+fn the_clash_dialog_shows_both_files_and_marks_the_newer_and_larger(cx: &mut TestAppContext) {
+    use oryn_core::clash::Side;
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "a longer and newer text", 2_000_000);
+    put(&b.join("notes.txt"), "old", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+
+    let found = clashes(cx, &ws);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].existing.size, 3);
+    assert_eq!(found[0].incoming.size, 23);
+    assert_eq!(
+        (found[0].newer, found[0].larger),
+        (Side::Incoming, Side::Incoming)
+    );
+    assert_eq!(
+        found[0].incoming.modified,
+        Some(std::time::UNIX_EPOCH + Duration::from_secs(2_000_000))
+    );
+    for sel in [
+        "conflict-existing",
+        "conflict-incoming",
+        "conflict-size-existing",
+        "conflict-date-incoming",
+        "conflict-newer-incoming",
+        "conflict-larger-incoming",
+        "conflict-replace-if-newer",
+    ] {
+        bounds_of(cx, window, sel);
+    }
+    assert!(!on_screen(cx, window, "conflict-newer-existing"));
+    assert!(!on_screen(cx, window, "conflict-larger-existing"));
+}
+
+#[gpui_kit::test]
+fn the_marks_follow_an_existing_file_that_is_newer_and_larger(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "old", 1_000_000);
+    put(&b.join("notes.txt"), "newer and larger", 2_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+
+    bounds_of(cx, window, "conflict-newer-existing");
+    bounds_of(cx, window, "conflict-larger-existing");
+    assert!(!on_screen(cx, window, "conflict-newer-incoming"));
+    assert!(!on_screen(cx, window, "conflict-larger-incoming"));
+}
+
+#[gpui_kit::test]
+fn the_text_preview_shows_the_first_lines(cx: &mut TestAppContext) {
+    use oryn_core::clash::Preview;
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let lines: Vec<String> = (1..=12).map(|n| format!("line {n}")).collect();
+    put(&a.join("notes.txt"), &lines.join("\n"), 2_000_000);
+    put(&b.join("notes.txt"), "just one", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+
+    let found = clashes(cx, &ws);
+    assert_eq!(
+        found[0].incoming.preview,
+        Some(Preview::Text(lines[..8].join("\n")))
+    );
+    assert_eq!(
+        found[0].existing.preview,
+        Some(Preview::Text("just one".into()))
+    );
+    bounds_of(cx, window, "conflict-preview-incoming");
+    bounds_of(cx, window, "conflict-preview-existing");
+}
+
+#[gpui_kit::test]
+fn an_image_clash_shows_a_picture_preview(cx: &mut TestAppContext) {
+    use oryn_core::clash::Preview;
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let png = |color: u8| {
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            4,
+            4,
+            image::Rgba([color, 0, 0, 255]),
+        ))
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        bytes
+    };
+    std::fs::write(a.join("pic.png"), png(200)).unwrap();
+    std::fs::write(b.join("pic.png"), png(10)).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "pic.png");
+    ask_to_copy(cx, window);
+
+    let found = clashes(cx, &ws);
+    assert_eq!(
+        found[0].incoming.preview,
+        Some(Preview::Image(a.join("pic.png")))
+    );
+    bounds_of(cx, window, "conflict-preview-incoming");
+    bounds_of(cx, window, "conflict-preview-existing");
+}
+
+#[gpui_kit::test]
+fn replace_if_newer_replaces_only_the_older_target(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "incoming notes", 2_000_000);
+    put(&b.join("notes.txt"), "old notes", 1_000_000);
+    put(&a.join("report.txt"), "incoming report", 1_000_000);
+    put(&b.join("report.txt"), "newer report", 2_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    ask_to_copy(cx, window);
+    assert_eq!(clashes(cx, &ws).len(), 2);
+
+    click(cx, window, "conflict-replace-if-newer");
+    cx.run_until_parked();
+
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "incoming notes"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.join("report.txt")).unwrap(),
+        "newer report"
+    );
+}
+
+#[gpui_kit::test]
+fn one_choice_covers_every_clash_in_the_job_and_nothing_is_asked_again(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("album")).unwrap();
+    std::fs::create_dir_all(b.join("album")).unwrap();
+    put(&a.join("notes.txt"), "incoming notes", 2_000_000);
+    put(&b.join("notes.txt"), "old notes", 1_000_000);
+    put(&a.join("album/fresh.txt"), "incoming fresh", 2_000_000);
+    put(&b.join("album/fresh.txt"), "old fresh", 1_000_000);
+    put(&a.join("album/stale.txt"), "incoming stale", 1_000_000);
+    put(&b.join("album/stale.txt"), "kept stale", 2_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    ask_to_copy(cx, window);
+
+    assert_eq!(clashes(cx, &ws).len(), 2);
+    assert!(on_screen(cx, window, "conflict-0"));
+    assert!(on_screen(cx, window, "conflict-1"));
+    assert!(!on_screen(cx, window, "conflict-more"));
+    let body = cx.update(|cx| ws.read(cx).dialog_subtitle());
+    assert!(
+        body.ends_with("Your choice applies to all 2 items."),
+        "{body}"
+    );
+
+    click(cx, window, "conflict-replace-if-newer");
+    cx.run_until_parked();
+
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    let read = |name: &str| std::fs::read_to_string(b.join(name)).unwrap();
+    assert_eq!(read("notes.txt"), "incoming notes");
+    assert_eq!(read("album/fresh.txt"), "incoming fresh");
+    assert_eq!(read("album/stale.txt"), "kept stale");
+}
+
+#[gpui_kit::test]
+fn a_long_list_of_clashes_shows_twenty_rows_and_a_count(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    for n in 0..23 {
+        put(&a.join(format!("f{n:02}.txt")), "incoming", 2_000_000);
+        put(&b.join(format!("f{n:02}.txt")), "old", 1_000_000);
+    }
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    ask_to_copy(cx, window);
+
+    assert_eq!(clashes(cx, &ws).len(), 23);
+    assert!(on_screen(cx, window, "conflict-19"));
+    assert!(!on_screen(cx, window, "conflict-20"));
+    assert!(on_screen(cx, window, "conflict-more"));
+    assert!(on_screen(cx, window, "conflict-0-newer-incoming"));
+    assert!(on_screen(cx, window, "conflict-0-larger-incoming"));
+}
+
+#[gpui_kit::test]
+fn compare_opens_the_diff_of_a_single_clash_and_keeps_the_dialog(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "same\nnew line\n", 2_000_000);
+    put(&b.join("notes.txt"), "same\nold line\n", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_diff()), None);
+
+    click(cx, window, "conflict-compare");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("transfer"));
+    let diff = cx.update(|cx| ws.read(cx).dialog_diff()).unwrap();
+    assert!(diff.iter().any(|l| l == "old line"), "{diff:?}");
+    assert!(diff.iter().any(|l| l == "new line"), "{diff:?}");
+    bounds_of(cx, window, "conflict-diff");
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "same\nold line\n"
+    );
+
+    click(cx, window, "conflict-compare");
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_diff()), None);
+    assert!(!on_screen(cx, window, "conflict-diff"));
+    click(cx, window, "conflict-replace-if-newer");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "same\nnew line\n"
+    );
+}
+
+#[gpui_kit::test]
+fn compare_reports_a_file_that_disappeared_and_keeps_the_dialog(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "x", 2_000_000);
+    put(&b.join("notes.txt"), "y", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+    std::fs::remove_file(b.join("notes.txt")).unwrap();
+
+    click(cx, window, "conflict-compare");
+
+    assert_eq!(dialog_kind_of(cx, &ws), Some("transfer"));
+    let diff = cx.update(|cx| ws.read(cx).dialog_diff()).unwrap();
+    assert_eq!(diff.len(), 1);
+    assert!(!diff[0].is_empty());
+}
+
+#[gpui_kit::test]
+fn a_closed_server_stops_the_copy_before_any_question(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    let gone = oryn_core::services::remote::mount::remote_path("gone", "/");
+    type_into_dialog(cx, window, &ws, &gone.to_string_lossy());
+    send(cx, window, crate::actions::ConfirmPrompt);
+
+    assert_eq!(dialog_kind_of(cx, &ws), Some("transfer"));
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some(oryn_core::vfs::CLOSED)
+    );
+    assert!(clashes(cx, &ws).is_empty());
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_diff()), None);
+}
+
+#[gpui_kit::test]
+fn compare_says_when_the_two_files_hold_the_same_text(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "same", 2_000_000);
+    put(&b.join("notes.txt"), "same", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+
+    click(cx, window, "conflict-compare");
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).dialog_diff()),
+        Some(vec!["The two files have the same content.".to_string()])
+    );
+}
+
+#[gpui_kit::test]
+fn compare_is_not_offered_for_several_clashes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "x", 2_000_000);
+    put(&b.join("notes.txt"), "y", 1_000_000);
+    put(&a.join("more.txt"), "x", 2_000_000);
+    put(&b.join("more.txt"), "y", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    ask_to_copy(cx, window);
+
+    assert_eq!(clashes(cx, &ws).len(), 2);
+    assert!(!on_screen(cx, window, "conflict-compare"));
+    assert!(on_screen(cx, window, "conflict-replace-if-newer"));
+}
+
+#[gpui_kit::test]
+fn compare_is_not_offered_for_a_folder_clash(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("album")).unwrap();
+    std::fs::create_dir_all(b.join("album")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "album");
+    ask_to_copy(cx, window);
+
+    assert!(clashes(cx, &ws)[0].existing.is_dir);
+    assert!(!on_screen(cx, window, "conflict-compare"));
+    bounds_of(cx, window, "conflict-replace-if-newer");
+}
+
 #[gpui_kit::test]
 fn copy_clash_can_rename_the_copy(cx: &mut TestAppContext) {
     let _serial = serial();
