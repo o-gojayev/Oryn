@@ -459,6 +459,48 @@ fn a_server_folder_takes_uploads_clashes_and_removals(root: &Path) {
         "alpha 2"
     );
 
+    let stamp = |path: PathBuf, secs: u64| {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+            .unwrap();
+    };
+    std::fs::write(local.join("a.txt"), "alpha 3").unwrap();
+    stamp(local.join("a.txt"), 1_000);
+    let older = up(&[local.join("a.txt")], OverwritePolicy::ReplaceIfNewer, &[]);
+    assert_eq!(older.report.skipped, 1);
+    assert!(older.landed.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(served.join("a.txt")).unwrap(),
+        "alpha 2"
+    );
+    stamp(local.join("a.txt"), 4_000_000_000_u64);
+    let newer = up(&[local.join("a.txt")], OverwritePolicy::ReplaceIfNewer, &[]);
+    assert_eq!(newer.report.done, 1);
+    assert_eq!(newer.landed, vec![local.join("a.txt")]);
+    assert_eq!(
+        std::fs::read_to_string(served.join("a.txt")).unwrap(),
+        "alpha 3"
+    );
+
+    std::fs::write(local.join("tree/inner/b.txt"), "bravo 2").unwrap();
+    stamp(local.join("tree/inner/b.txt"), 1_000);
+    let folder_old = up(&[local.join("tree")], OverwritePolicy::ReplaceIfNewer, &[]);
+    assert_eq!(folder_old.report.skipped, 1);
+    assert_eq!(
+        std::fs::read_to_string(served.join("tree/inner/b.txt")).unwrap(),
+        "bravo"
+    );
+    stamp(local.join("tree/inner/b.txt"), 4_000_000_000_u64);
+    let folder_new = up(&[local.join("tree")], OverwritePolicy::ReplaceIfNewer, &[]);
+    assert_eq!(folder_new.landed, vec![local.join("tree")]);
+    assert_eq!(
+        std::fs::read_to_string(served.join("tree/inner/b.txt")).unwrap(),
+        "bravo 2"
+    );
+
     let renamed = up(
         &[local.join("a.txt")],
         OverwritePolicy::Skip,
@@ -467,7 +509,7 @@ fn a_server_folder_takes_uploads_clashes_and_removals(root: &Path) {
     assert_eq!(renamed.landed, vec![local.join("a.txt")]);
     assert_eq!(
         std::fs::read_to_string(served.join("renamed.txt")).unwrap(),
-        "alpha 2"
+        "alpha 3"
     );
 
     std::fs::write(served.join("tree/extra.txt"), "extra").unwrap();
@@ -486,13 +528,30 @@ fn a_server_folder_takes_uploads_clashes_and_removals(root: &Path) {
     assert_eq!(folder_copy.landed, vec![local.join("tree")]);
     assert_eq!(
         std::fs::read_to_string(served.join("tree (2)/inner/b.txt")).unwrap(),
-        "bravo"
+        "bravo 2"
     );
 
     assert_eq!(
         transfer::conflicts(&id, &dir, &["a.txt".into(), "missing.txt".into()]).unwrap(),
         vec!["a.txt".to_string()]
     );
+
+    let clashes = transfer::clashes(
+        &id,
+        &dir,
+        &[
+            local.join("a.txt"),
+            local.join("tree"),
+            local.join("nothing"),
+        ],
+    )
+    .unwrap();
+    let names: Vec<&str> = clashes.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["a.txt", "tree"]);
+    assert_eq!(clashes[0].existing.size, 7);
+    assert!(clashes[0].existing.modified.is_some());
+    assert_eq!(clashes[0].newer, oryn_core::clash::Side::Incoming);
+    assert!(clashes[1].existing.is_dir && clashes[1].incoming.is_dir);
 
     #[cfg(unix)]
     {

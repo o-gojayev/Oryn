@@ -615,6 +615,39 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn dialog_clashes(&self) -> Vec<oryn_core::clash::Clash> {
+        match &self.dialog {
+            Some(Dialog::Transfer {
+                conflicts: Some(found),
+                ..
+            }) => found.clashes.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn dialog_subtitle(&self) -> String {
+        self.dialog
+            .as_ref()
+            .map(|d| d.subtitle())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub fn dialog_diff(&self) -> Option<Vec<String>> {
+        match &self.dialog {
+            Some(Dialog::Transfer {
+                conflicts: Some(found),
+                ..
+            }) => found
+                .diff
+                .as_ref()
+                .map(|lines| lines.iter().map(|l| l.text.clone()).collect()),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
     pub fn dialog_error(&self) -> Option<String> {
         self.dialog_error.as_ref().map(|e| e.to_string())
     }
