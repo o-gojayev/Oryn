@@ -12,7 +12,6 @@ use parking_lot::Mutex;
 
 struct Sshd {
     child: Child,
-    port: u16,
 }
 
 impl Drop for Sshd {
@@ -88,7 +87,7 @@ fn start_sshd(dir: &Path) -> Option<(Sshd, RemoteProfile)> {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    let mut server = Sshd { child, port };
+    let mut server = Sshd { child };
     let started = Instant::now();
     loop {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
@@ -119,7 +118,6 @@ fn start_sshd(dir: &Path) -> Option<(Sshd, RemoteProfile)> {
         )),
         ..RemoteProfile::default()
     };
-    server.port = port;
     Some((server, profile))
 }
 
@@ -145,18 +143,28 @@ fn mounted_server_folder_copies_out(root: &Path) {
     let served = root.join("served");
     fixture(&served);
     let session = RemoteSession::connect(&profile).unwrap();
-    mount::mount(&profile.id, Arc::new(Mutex::new(session)));
+    mount::mount(&profile.id, &profile.name, Arc::new(Mutex::new(session)));
     let router = VfsRouter::new();
-    let folder = mount::remote_path(&profile.id, &served.to_string_lossy());
-    let folder = folder.to_string_lossy().into_owned();
+    let folder = mount::remote_path(&profile.id, &served.to_string_lossy())
+        .to_string_lossy()
+        .into_owned();
 
-    let names: Vec<String> = router
-        .read_dir(&folder)
-        .unwrap()
-        .into_iter()
-        .map(|item| item.base)
-        .collect();
-    assert_eq!(names, vec!["nested".to_string(), "hello.txt".to_string()]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("nested", served.join("dirlink")).unwrap();
+    let listing = router.read_dir(&folder).unwrap();
+    let names: Vec<String> = listing.iter().map(|item| item.base.clone()).collect();
+    assert_eq!(
+        names,
+        vec![
+            "dirlink".to_string(),
+            "nested".to_string(),
+            "hello.txt".to_string()
+        ]
+    );
+    assert!(
+        listing[0].is_dir,
+        "a link to a folder is listed as a folder"
+    );
 
     let out = root.join("out");
     std::fs::create_dir_all(&out).unwrap();
@@ -183,7 +191,10 @@ fn mounted_server_folder_copies_out(root: &Path) {
     );
 
     #[cfg(unix)]
-    symlink_copy_checks(&router, &folder, root);
+    {
+        symlink_copy_checks(&router, &folder, root);
+        streaming_cancel_checks(&router, &folder, root);
+    }
 
     mount::unmount(&profile.id);
     let err = router.read_dir(&folder).unwrap_err();
@@ -195,7 +206,8 @@ fn mounted_server_folder_copies_out(root: &Path) {
 #[cfg(unix)]
 fn symlink_copy_checks(router: &VfsRouter, folder: &str, root: &Path) {
     use std::os::unix::fs::{symlink, PermissionsExt};
-    let links = root.join("served").join("links");
+    let served = root.join("served");
+    let links = served.join("links");
     std::fs::create_dir_all(links.join("data")).unwrap();
     std::fs::create_dir_all(links.join("other")).unwrap();
     std::fs::write(links.join("data/a.txt"), "a bytes").unwrap();
@@ -211,15 +223,25 @@ fn symlink_copy_checks(router: &VfsRouter, folder: &str, root: &Path) {
     )
     .unwrap();
 
+    let secret = links.join("secret");
+    std::fs::create_dir_all(&secret).unwrap();
+    std::fs::write(secret.join("x"), "x").unwrap();
+    std::fs::create_dir_all(links.join("perm")).unwrap();
+    symlink("../secret/x", links.join("perm/ln")).unwrap();
+    symlink("nowhere", links.join("perm/dead")).unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
+
     let out = root.join("linked-out");
     std::fs::create_dir_all(&out).unwrap();
-    let result = router.copy_dir_out(
-        &format!("{folder}/links/data"),
-        &out.join("data"),
-        true,
-        &|| false,
-    );
-    let err = result.unwrap_err().to_string();
+    let err = router
+        .copy_dir_out(
+            &format!("{folder}/links/data"),
+            &out.join("data"),
+            true,
+            &|| false,
+        )
+        .unwrap_err()
+        .to_string();
     assert!(
         err.contains("locked.txt"),
         "error should name the item: {err}"
@@ -232,11 +254,77 @@ fn symlink_copy_checks(router: &VfsRouter, folder: &str, root: &Path) {
     assert_eq!(std::fs::read(out.join("data/fl")).unwrap(), b"b bytes");
     assert!(!out.join("data/dead").exists());
     assert!(!out.join("data/link/back").exists());
+
+    let perm_out = root.join("perm-out");
+    std::fs::create_dir_all(&perm_out).unwrap();
+    let err = router
+        .copy_dir_out(
+            &format!("{folder}/links/perm"),
+            &perm_out.join("perm"),
+            true,
+            &|| false,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("ln:"),
+        "a link that fails another way is named: {err}"
+    );
+    assert!(
+        !err.contains("dead"),
+        "a dangling link is skipped silently: {err}"
+    );
+
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::set_permissions(
         links.join("data/locked.txt"),
         std::fs::Permissions::from_mode(0o600),
     )
     .unwrap();
+}
+
+#[cfg(unix)]
+fn streaming_cancel_checks(router: &VfsRouter, folder: &str, root: &Path) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let big = root.join("served").join("big");
+    std::fs::create_dir_all(&big).unwrap();
+    let full = vec![7u8; 4 * 1024 * 1024];
+    std::fs::write(big.join("big.bin"), &full).unwrap();
+
+    let out = root.join("big-out");
+    std::fs::create_dir_all(&out).unwrap();
+    let calls = AtomicUsize::new(0);
+    let cancel_soon = || calls.fetch_add(1, Ordering::SeqCst) >= 3;
+    let _ = router.copy_dir_out(
+        &format!("{folder}/big"),
+        &out.join("big"),
+        true,
+        &cancel_soon,
+    );
+    let copied = std::fs::metadata(out.join("big/big.bin"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    assert!(
+        copied < full.len() as u64,
+        "a cancelled folder copy stops mid-file, copied {copied}"
+    );
+
+    let whole = root.join("whole.bin");
+    router
+        .extract_to_with(&format!("{folder}/big/big.bin"), &whole, &|| false)
+        .unwrap();
+    assert_eq!(std::fs::read(&whole).unwrap(), full);
+
+    let calls = AtomicUsize::new(0);
+    let cancel_soon = || calls.fetch_add(1, Ordering::SeqCst) >= 3;
+    let partial = root.join("partial.bin");
+    assert!(router
+        .extract_to_with(&format!("{folder}/big/big.bin"), &partial, &cancel_soon)
+        .is_err());
+    assert!(
+        !partial.exists(),
+        "a cancelled single-file copy leaves no partial file"
+    );
 }
 
 fn profiles_get_ids_and_keep_them() {
@@ -257,4 +345,19 @@ fn profiles_get_ids_and_keep_them() {
     let first = profile::load_profiles().unwrap()[0].id.clone();
     assert!(!first.is_empty());
     assert_eq!(profile::load_profiles().unwrap()[0].id, first);
+
+    std::fs::write(&path, legacy).unwrap();
+    set_mode(&path, 0o444);
+    let read_only = profile::load_profiles().expect("loading must not fail when saving fails");
+    assert!(!read_only[0].id.is_empty());
+    set_mode(&path, 0o600);
 }
+
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) {}

@@ -2,47 +2,41 @@ use anyhow::{anyhow, Context, Result};
 use chrono::{DateTime, Utc};
 use std::fs::File;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::session::RemoteSession;
 use crate::services::fs_vfs::DirListing;
 use crate::vfs::types::FileItem;
 
-pub fn list_dir(session: &RemoteSession, remote_path: &str) -> Result<DirListing> {
-    let sftp = session.sftp();
+pub struct RemoteEntry {
+    pub path: PathBuf,
+    pub link: bool,
+    pub item: FileItem,
+}
+
+const S_IFMT: u32 = 0o170000;
+const S_IFLNK: u32 = 0o120000;
+
+pub fn list_entries(session: &RemoteSession, remote_path: &str) -> Result<Vec<RemoteEntry>> {
     let norm_path = if remote_path.is_empty() {
         "/"
     } else {
         remote_path
     };
-
-    let p = Path::new(norm_path);
-    let mut entries = sftp
-        .readdir(p)
+    let entries = session
+        .sftp()
+        .readdir(Path::new(norm_path))
         .with_context(|| format!("Failed to read remote directory: {}", norm_path))?;
 
-    let mut items: Vec<FileItem> = Vec::with_capacity(entries.len() + 1);
-
-    items.push(FileItem {
-        display: "..".into(),
-        base: "..".into(),
-        is_dir: true,
-        size: None,
-        mtime: String::new(),
-    });
-
-    let mut file_items = Vec::new();
-
-    for (path, stat) in entries.drain(..) {
+    let mut out = Vec::with_capacity(entries.len());
+    for (path, stat) in entries {
         let filename = match path.file_name() {
             Some(name) => name.to_string_lossy().to_string(),
             None => continue,
         };
-
         if filename == "." || filename == ".." {
             continue;
         }
-
         let is_dir = stat.is_dir();
         let size = if is_dir { None } else { stat.size };
         let mtime = stat
@@ -53,22 +47,45 @@ pub fn list_dir(session: &RemoteSession, remote_path: &str) -> Result<DirListing
                     .unwrap_or_default()
             })
             .unwrap_or_default();
-
-        file_items.push(FileItem {
-            display: filename.clone(),
-            base: filename,
-            is_dir,
-            size,
-            mtime,
+        let link = stat.perm.is_some_and(|perm| perm & S_IFMT == S_IFLNK);
+        out.push(RemoteEntry {
+            path,
+            link,
+            item: FileItem {
+                display: filename.clone(),
+                base: filename,
+                is_dir,
+                size,
+                mtime,
+            },
         });
     }
+    Ok(out)
+}
 
-    file_items.sort_by(|a, b| match (a.is_dir, b.is_dir) {
+pub fn sort_items(items: &mut [FileItem]) {
+    items.sort_by(|a, b| match (a.is_dir, b.is_dir) {
         (true, false) => std::cmp::Ordering::Less,
         (false, true) => std::cmp::Ordering::Greater,
         _ => a.base.to_lowercase().cmp(&b.base.to_lowercase()),
     });
+}
 
+pub fn list_dir(session: &RemoteSession, remote_path: &str) -> Result<DirListing> {
+    let mut file_items: Vec<FileItem> = list_entries(session, remote_path)?
+        .into_iter()
+        .map(|entry| entry.item)
+        .collect();
+    sort_items(&mut file_items);
+
+    let mut items: Vec<FileItem> = Vec::with_capacity(file_items.len() + 1);
+    items.push(FileItem {
+        display: "..".into(),
+        base: "..".into(),
+        is_dir: true,
+        size: None,
+        mtime: String::new(),
+    });
     items.extend(file_items);
 
     Ok(DirListing { ok: true, items })

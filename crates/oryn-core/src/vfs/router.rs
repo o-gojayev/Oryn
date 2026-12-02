@@ -196,6 +196,16 @@ impl VirtualFileSystem for VfsRouter {
     fn extract_to(&self, src_path: &str, dst: &std::path::Path) -> Result<()> {
         self.provider(src_path).extract_to(src_path, dst)
     }
+
+    fn extract_to_with(
+        &self,
+        src_path: &str,
+        dst: &std::path::Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        self.provider(src_path)
+            .extract_to_with(src_path, dst, cancelled)
+    }
 }
 
 #[cfg(test)]

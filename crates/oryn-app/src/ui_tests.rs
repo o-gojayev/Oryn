@@ -2334,14 +2334,33 @@ fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppContext) {
         oryn_core::services::remote::session::RemoteSession::connect(&server.profile).unwrap();
     oryn_core::services::remote::mount::mount(
         &id,
+        &server.profile.name,
         std::sync::Arc::new(parking_lot::Mutex::new(session)),
     );
 
     let (window, ws) = open(cx, &a, &b);
     let folder = oryn_core::services::remote::mount::remote_path(&id, &served.to_string_lossy());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("docs", served.join("dirlink")).unwrap();
     navigate_pane(cx, &ws, 0, folder.clone());
     assert_eq!(pane_path(cx, &ws, 0), folder);
-    assert_eq!(row_names(cx, &ws), vec!["docs", "hello.txt"]);
+    #[cfg(unix)]
+    assert_eq!(row_names(cx, &ws), vec!["dirlink", "docs", "hello.txt"]);
+    #[cfg(unix)]
+    {
+        cursor_to(cx, &ws, "dirlink");
+        send(cx, window, crate::actions::OpenEntry);
+        assert_eq!(
+            pane_path(cx, &ws, 0),
+            oryn_core::services::remote::mount::remote_path(
+                &id,
+                &served.join("dirlink").to_string_lossy()
+            )
+        );
+        assert_eq!(row_names(cx, &ws), vec!["inner.txt"]);
+        send(cx, window, crate::actions::GoParent);
+        assert_eq!(pane_path(cx, &ws, 0), folder);
+    }
     let has_parent_row = cx.update(|cx| {
         ws.read(cx)
             .pane_at(0)
@@ -2353,6 +2372,24 @@ fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppContext) {
     assert!(has_parent_row);
 
     cursor_to(cx, &ws, "docs");
+    #[cfg(unix)]
+    {
+        cx.update(|cx| {
+            ws.read(cx)
+                .pane_at(0)
+                .update(cx, |p, _| p.set_view(ViewMode::Columns));
+        });
+        let inner = oryn_core::services::remote::mount::remote_path(
+            &id,
+            &served.join("docs/inner.txt").to_string_lossy(),
+        );
+        assert!(cx.update(|cx| ws.read(cx).pane_at(0).read(cx).is_file_path(&inner)));
+        cx.update(|cx| {
+            ws.read(cx)
+                .pane_at(0)
+                .update(cx, |p, _| p.set_view(ViewMode::List));
+        });
+    }
     send(cx, window, crate::actions::OpenEntry);
     assert_eq!(
         pane_path(cx, &ws, 0),

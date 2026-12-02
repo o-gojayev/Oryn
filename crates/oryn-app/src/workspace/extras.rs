@@ -368,17 +368,34 @@ impl Workspace {
         let Some(path) = files.into_iter().next() else {
             return;
         };
-        let path = if remote {
-            match crate::pane::materialize(&path) {
-                Some(local) => local,
-                None => return self.report(SAVE_FIRST.into(), cx),
-            }
-        } else {
-            path
-        };
         let recent = self.settings.open_with.clone();
         let prefill = recent.first().cloned().unwrap_or_default();
-        self.open_dialog(Dialog::OpenWith { path, recent }, &prefill, window, cx);
+        if !remote {
+            self.open_dialog(Dialog::OpenWith { path, recent }, &prefill, window, cx);
+            return;
+        }
+        let task = cx.background_spawn(async move { crate::pane::materialize(&path) });
+        cx.spawn_in(window, async move |this, cx| {
+            let local = task.await;
+            let _ = this.update_in(cx, |ws, window, cx| match local {
+                Some(local) => ws.open_dialog(
+                    Dialog::OpenWith {
+                        path: local,
+                        recent,
+                    },
+                    &prefill,
+                    window,
+                    cx,
+                ),
+                None => ws.report(SAVE_FIRST.into(), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn launch_editor(&self, file: &Path) -> Result<(), String> {
+        editor_command(&self.settings.editor, file, Os::current())
+            .and_then(|(program, args)| crate::opener::launch(&program, &args))
     }
 
     pub(super) fn open_in_editor(
@@ -403,21 +420,37 @@ impl Workspace {
                 cx,
             );
         }
-        for file in files {
-            let file = if remote {
-                match crate::pane::materialize(&file) {
-                    Some(local) => local,
-                    None => return self.report(SAVE_FIRST.into(), cx),
+        if !remote {
+            for file in files {
+                if let Err(e) = self.launch_editor(&file) {
+                    return self.report(e, cx);
                 }
-            } else {
-                file
-            };
-            let started = editor_command(&self.settings.editor, &file, Os::current())
-                .and_then(|(program, args)| crate::opener::launch(&program, &args));
-            if let Err(e) = started {
-                return self.report(e, cx);
             }
+            return;
         }
+        cx.spawn(async move |this, cx| {
+            for file in files {
+                let source = file.clone();
+                let local = cx
+                    .background_spawn(async move { crate::pane::materialize(&source) })
+                    .await;
+                let Some(local) = local else {
+                    let _ = this.update(cx, |ws, cx| ws.report(SAVE_FIRST.into(), cx));
+                    break;
+                };
+                let launched = this.update(cx, |ws, cx| match ws.launch_editor(&local) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        ws.report(e, cx);
+                        false
+                    }
+                });
+                if !matches!(launched, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(super) fn set_editor(

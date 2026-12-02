@@ -19,8 +19,8 @@ fn registry() -> &'static Registry {
     REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn mount(id: &str, session: Arc<Mutex<RemoteSession>>) {
-    let name = session.lock().profile.name.clone();
+pub fn mount(id: &str, name: &str, session: Arc<Mutex<RemoteSession>>) {
+    let name = name.to_string();
     registry()
         .lock()
         .insert(id.to_string(), Mount { name, session });

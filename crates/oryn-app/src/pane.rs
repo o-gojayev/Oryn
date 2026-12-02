@@ -378,8 +378,13 @@ impl FilePane {
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            return self
-                .rows
+            let parent = path.parent();
+            let rows = self
+                .columns
+                .iter()
+                .find(|c| Some(c.path.as_path()) == parent)
+                .map_or(self.rows.as_slice(), |c| c.rows.as_slice());
+            return rows
                 .iter()
                 .any(|r| !r.is_dir && !r.is_parent && r.name.as_ref() == name);
         }

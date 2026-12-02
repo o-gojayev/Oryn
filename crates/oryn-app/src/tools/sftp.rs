@@ -155,20 +155,13 @@ impl SftpTool {
 
     fn save_profile(&mut self, mut prof: RemoteProfile) -> RemoteProfile {
         let password = prof.password.take();
+        profile::assign_id(&mut prof);
         if let Some(existing) = self.profiles.iter().find(|p| p.id == prof.id) {
             prof.expected_fingerprint = prof
                 .expected_fingerprint
                 .or(existing.expected_fingerprint.clone());
         }
         if let Ok(list) = profile::save_profile(prof.clone()) {
-            if prof.id.is_empty()
-                && let Some(saved) = list
-                    .iter()
-                    .rev()
-                    .find(|p| p.host == prof.host && p.username == prof.username)
-            {
-                prof.id = saved.id.clone();
-            }
             self.profiles = list;
         }
         prof.password = password;
@@ -227,7 +220,7 @@ impl SftpTool {
         let (Some(session), Some(prof)) = (self.session.clone(), self.connected.clone()) else {
             return;
         };
-        mount::mount(&prof.id, session);
+        mount::mount(&prof.id, &prof.name, session);
         cx.emit(ToolEvent::Open(mount::remote_path(
             &prof.id,
             &self.remote_dir,

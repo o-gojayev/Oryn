@@ -67,7 +67,7 @@ pub fn get_profiles_file_path() -> Result<PathBuf> {
     Ok(config_dir)
 }
 
-fn new_id() -> String {
+pub fn new_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -94,9 +94,17 @@ pub fn load_profiles() -> Result<Vec<RemoteProfile>> {
         for profile in profiles.iter_mut().filter(|p| p.id.is_empty()) {
             profile.id = new_id();
         }
-        save_profiles(&profiles)?;
+        if let Err(e) = save_profiles(&profiles) {
+            tracing::warn!("could not save the backfilled server ids: {e:#}");
+        }
     }
     Ok(profiles)
+}
+
+pub fn assign_id(profile: &mut RemoteProfile) {
+    if profile.id.is_empty() {
+        profile.id = new_id();
+    }
 }
 
 impl RemoteProfile {
@@ -126,9 +134,7 @@ pub fn save_profiles(profiles: &[RemoteProfile]) -> Result<()> {
 }
 
 pub fn save_profile(mut profile: RemoteProfile) -> Result<Vec<RemoteProfile>> {
-    if profile.id.is_empty() {
-        profile.id = new_id();
-    }
+    assign_id(&mut profile);
     let mut profiles = load_profiles().unwrap_or_default();
     if let Some(pos) = profiles.iter().position(|p| p.id == profile.id) {
         if profile.password.as_deref() == Some("••••••••") {
@@ -175,6 +181,20 @@ pub fn pin_fingerprint(id: &str, fingerprint: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn assign_id_gives_an_empty_id_a_value_and_keeps_it() {
+        let mut p = RemoteProfile::default();
+        assign_id(&mut p);
+        let first = p.id.clone();
+        assert!(!first.is_empty());
+        assert!(!first.contains('/'));
+        assign_id(&mut p);
+        assert_eq!(p.id, first);
+        let mut q = RemoteProfile::default();
+        assign_id(&mut q);
+        assert_ne!(q.id, first);
+    }
 
     #[test]
     fn test_profile_serialization() {

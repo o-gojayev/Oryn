@@ -52,7 +52,7 @@ fn copy_out_of_archive(
         } else if !overwrite && target.symlink_metadata().is_ok() {
             Ok(())
         } else {
-            router.extract_to(&src.to_string_lossy(), &target)
+            router.extract_to_with(&src.to_string_lossy(), &target, &|| p.is_cancelled())
         };
         if p.is_cancelled() {
             report.cancelled = true;

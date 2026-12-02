@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,6 +12,11 @@ use crate::vfs::types::{ArchiveEntry, FileItem, VirtualFileSystem};
 pub const CLOSED: &str =
     "The connection to this server was closed. Open it again from the SFTP tool.";
 
+const MAX_DEPTH: usize = 64;
+const LIBSSH2_FX_NO_SUCH_FILE: i32 = 2;
+const S_IFMT: u32 = 0o170000;
+const S_IFLNK: u32 = 0o120000;
+
 pub struct RemoteProvider;
 
 fn target(path: &str) -> Result<(String, String)> {
@@ -21,12 +27,26 @@ fn mounted(id: &str) -> Result<Arc<Mutex<RemoteSession>>> {
     mount::session(id).ok_or_else(|| anyhow!(CLOSED))
 }
 
-const MAX_DEPTH: usize = 64;
-const S_IFMT: u32 = 0o170000;
-const S_IFLNK: u32 = 0o120000;
+fn is_no_such_file(err: &ssh2::Error) -> bool {
+    matches!(err.code(), ssh2::ErrorCode::SFTP(code) if code == LIBSSH2_FX_NO_SUCH_FILE)
+}
 
 fn is_link(stat: &ssh2::FileStat) -> bool {
     stat.perm.is_some_and(|perm| perm & S_IFMT == S_IFLNK)
+}
+
+struct Cancellable<'a, R: Read> {
+    inner: R,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl<R: Read> Read for Cancellable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if (self.cancelled)() {
+            return Err(std::io::Error::other("cancelled"));
+        }
+        self.inner.read(buf)
+    }
 }
 
 struct Walk<'a> {
@@ -68,7 +88,11 @@ impl Walk<'_> {
             let target = if is_link(&stat) {
                 match session.sftp().stat(&path) {
                     Ok(target) => target,
-                    Err(_) => continue,
+                    Err(e) if is_no_such_file(&e) => continue,
+                    Err(e) => {
+                        self.failures.push(format!("{rel}: {e}"));
+                        continue;
+                    }
                 }
             } else {
                 stat
@@ -99,13 +123,22 @@ impl Walk<'_> {
     }
 
     fn file(&mut self, session: &RemoteSession, path: &Path, rel: &str) {
+        let cancelled = self.cancelled;
         let result = session
             .sftp()
             .open(path)
             .map_err(anyhow::Error::from)
-            .and_then(|mut file| (self.visit)(rel, ArchiveEntry::File(&mut file)));
+            .and_then(|file| {
+                let mut reader = Cancellable {
+                    inner: file,
+                    cancelled,
+                };
+                (self.visit)(rel, ArchiveEntry::File(&mut reader))
+            });
         if let Err(e) = result {
-            self.failures.push(format!("{rel}: {e:#}"));
+            if !(self.cancelled)() {
+                self.failures.push(format!("{rel}: {e:#}"));
+            }
         }
     }
 }
@@ -140,19 +173,46 @@ impl VirtualFileSystem for RemoteProvider {
         let (id, dir) = target(path)?;
         let session = mounted(&id)?;
         let guard = session.lock();
-        let listing = ops::list_dir(&guard, &dir)?;
-        Ok(listing
-            .items
-            .into_iter()
-            .filter(|item| item.base != "..")
-            .collect())
+        let mut items = Vec::new();
+        for entry in ops::list_entries(&guard, &dir)? {
+            let mut item = entry.item;
+            if entry.link {
+                let Ok(target) = guard.sftp().stat(&entry.path) else {
+                    continue;
+                };
+                item.is_dir = target.is_dir();
+                item.size = if item.is_dir { None } else { target.size };
+            }
+            items.push(item);
+        }
+        ops::sort_items(&mut items);
+        Ok(items)
     }
 
     fn extract_to(&self, src_path: &str, dst: &Path) -> Result<()> {
+        self.extract_to_with(src_path, dst, &|| false)
+    }
+
+    fn extract_to_with(
+        &self,
+        src_path: &str,
+        dst: &Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
         let (id, file) = target(src_path)?;
         let session = mounted(&id)?;
         let guard = session.lock();
-        ops::download_file(&guard, &file, dst)?;
+        let remote = guard.sftp().open(Path::new(&file))?;
+        let mut reader = Cancellable {
+            inner: remote,
+            cancelled,
+        };
+        let mut local = std::fs::File::create(dst)?;
+        if let Err(e) = std::io::copy(&mut reader, &mut local) {
+            drop(local);
+            let _ = std::fs::remove_file(dst);
+            return Err(e.into());
+        }
         Ok(())
     }
 
