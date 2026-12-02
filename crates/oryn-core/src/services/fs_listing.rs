@@ -53,13 +53,18 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
         };
         let effective_meta = target_meta.as_ref().or(link_meta.as_ref());
         let mtime = effective_meta.map(filetime_to_iso).unwrap_or_default();
-        let stamp = effective_meta.map(modified_nanos).unwrap_or_default();
 
         let is_dir = target_meta
             .as_ref()
             .map(|m| m.is_dir())
             .or_else(|| link_meta.as_ref().map(|m| m.is_dir()))
             .unwrap_or(false);
+        let own_meta = is_dir.then(|| fs::metadata(entry.path()).ok()).flatten();
+        let stamp = own_meta
+            .as_ref()
+            .or(effective_meta)
+            .map(modified_nanos)
+            .unwrap_or_default();
         let size = if is_dir {
             None
         } else {
