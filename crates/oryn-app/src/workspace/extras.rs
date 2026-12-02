@@ -671,3 +671,29 @@ impl Workspace {
         self.has_menu_item(label)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::AppContext;
+    use gpui_kit::TestAppContext;
+
+    use crate::ui_tests::{dirs, open, pane_notice, pane_path, serial};
+
+    #[gpui_kit::test]
+    fn a_missing_bookmark_row_does_nothing(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        cx.update_window(window, |_, w, cx| {
+            ws.update(cx, |ws, cx| ws.open_rename_bookmark(3, w, cx))
+        })
+        .unwrap();
+        assert!(cx.update(|cx| ws.read(cx).open_overlays()).is_empty());
+        cx.update_window(window, |_, w, cx| {
+            ws.update(cx, |ws, cx| ws.open_bookmark(3, w, cx))
+        })
+        .unwrap();
+        assert_eq!(pane_path(cx, &ws, 0), a);
+        assert_eq!(pane_notice(cx, &ws), None);
+    }
+}
