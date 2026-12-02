@@ -13,7 +13,7 @@ use oryn_core::eject::ejectable;
 use oryn_core::format::fmt_size;
 use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::Settings;
-use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label};
+use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label, volume_label_parts};
 use oryn_core::tools::launch::Os;
 
 use crate::actions::*;
@@ -200,6 +200,29 @@ fn crumbs(path: &Path, home: &Path, root_label: &str) -> Vec<(String, PathBuf)> 
         }
     }
     out
+}
+
+pub(crate) fn drive_text(i: usize, v: &Volume, os: Os) -> Div {
+    let (name, letter) = volume_label_parts(v, os);
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .debug_selector(move || format!("drive-name-{i}"))
+                .child(name),
+        )
+        .when(!letter.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .debug_selector(move || format!("drive-letter-{i}"))
+                    .child(letter),
+            )
+        })
 }
 
 fn disk_usage(space: DiskSpace, p: &Palette) -> Div {
@@ -767,10 +790,22 @@ impl Workspace {
         selected: bool,
         p: &Palette,
     ) -> Stateful<Div> {
+        let text = div().flex_1().min_w_0().truncate().child(label.clone());
+        Self::sidebar_row(id, label, lead, text, selected, p)
+    }
+
+    fn sidebar_row(
+        id: impl Into<ElementId>,
+        label: SharedString,
+        lead: AnyElement,
+        text: Div,
+        selected: bool,
+        p: &Palette,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .role(Role::Link)
-            .aria_label(label.clone())
+            .aria_label(label)
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -787,7 +822,7 @@ impl Workspace {
             .when(!selected, |d| d.hover(|s| s.bg(white_alpha(0.05))))
             .cursor_pointer()
             .child(lead)
-            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(text)
     }
 
     fn volume_rows(&self, current: &Path, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -799,10 +834,11 @@ impl Workspace {
                 let target = v.mount.clone();
                 let menu_for = v.mount.clone();
                 let eject_for = v.mount.clone();
-                let row = Self::sidebar_item(
+                let row = Self::sidebar_row(
                     ("drive", i),
                     volume_label(v, os).into(),
                     icon(volume_icon(v), 16.0, p.accent).into_any_element(),
+                    drive_text(i, v, os),
                     current == v.mount,
                     p,
                 )
