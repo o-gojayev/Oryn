@@ -24,6 +24,7 @@ enum Toggle {
     FolderSizes,
     Spring,
     CheckUpdates,
+    TypeChips,
 }
 
 const TOGGLES: [(Toggle, &str, &str, &str); 10] = [
@@ -32,6 +33,12 @@ const TOGGLES: [(Toggle, &str, &str, &str); 10] = [
         "settings-hidden",
         "Show hidden files",
         "List files and folders whose names start with a dot.",
+    ),
+    (
+        Toggle::TypeChips,
+        "settings-type-chips",
+        "Show type filters",
+        "Show a row of chips above the file list that show only images, videos, documents and other types.",
     ),
     (
         Toggle::ConfirmDelete,
@@ -119,6 +126,7 @@ impl Workspace {
             Toggle::FolderSizes => self.settings.auto_folder_sizes,
             Toggle::Spring => self.settings.spring_loading,
             Toggle::CheckUpdates => self.settings.check_updates,
+            Toggle::TypeChips => self.settings.type_chips,
         }
     }
 
@@ -155,6 +163,13 @@ impl Workspace {
             Toggle::Spring => {
                 let on = !self.settings.spring_loading;
                 self.set_spring(on, self.settings.spring_delay, cx);
+            }
+            Toggle::TypeChips => {
+                let on = !self.settings.type_chips;
+                self.settings.type_chips = on;
+                for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
+                    pane.update(cx, |p, cx| p.set_type_chips(on, cx));
+                }
             }
             Toggle::CheckUpdates => {
                 self.settings.check_updates = !self.settings.check_updates;

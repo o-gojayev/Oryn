@@ -12,10 +12,12 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::cloud::CloudState;
+use oryn_core::file_types::FileType;
 use oryn_core::flat::{self, FlatFile};
 use oryn_core::folder_views::{DEFAULT_ICON, FolderView, step_icon};
 use oryn_core::format::{fmt_count, fmt_size, list_date_text, rfc3339_millis, row_date_text};
 use oryn_core::history;
+use oryn_core::links::LinkState;
 use oryn_core::services::remote::mount;
 use oryn_core::spring::{Delay, SpringTimer};
 pub use oryn_core::ui::arrange::ViewMode;
@@ -50,6 +52,18 @@ const FLAT_THROTTLE: Duration = Duration::from_millis(150);
 #[cfg(test)]
 const FLAT_THROTTLE: Duration = Duration::ZERO;
 
+fn chip_id(kind: FileType) -> &'static str {
+    match kind {
+        FileType::Folders => "chip-folders",
+        FileType::Images => "chip-images",
+        FileType::Videos => "chip-videos",
+        FileType::Audio => "chip-audio",
+        FileType::Documents => "chip-documents",
+        FileType::Archives => "chip-archives",
+        FileType::Code => "chip-code",
+    }
+}
+
 fn leaf(name: &str) -> &str {
     name.rfind(MAIN_SEPARATOR).map_or(name, |i| &name[i + 1..])
 }
@@ -69,6 +83,7 @@ fn flat_row(file: FlatFile) -> Row {
         stamp: 0,
         incomplete: false,
         cloud: CloudState::Local,
+        link: LinkState::None,
     }
 }
 
@@ -99,6 +114,7 @@ pub struct Row {
     pub stamp: i128,
     pub incomplete: bool,
     pub cloud: CloudState,
+    pub link: LinkState,
 }
 
 impl ArrangeEntry for Row {
@@ -324,6 +340,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
                 incomplete: false,
                 mtime: it.mtime,
                 cloud: CloudState::Local,
+                link: LinkState::None,
             })
             .collect());
     }
@@ -339,6 +356,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
             incomplete: false,
             mtime: it.mtime,
             cloud: it.cloud,
+            link: it.link,
         })
         .collect())
 }
@@ -458,6 +476,32 @@ fn cloud_badge(row: &Row, p: &Palette) -> Option<AnyElement> {
     }
 }
 
+fn link_badge(row: &Row, p: &Palette) -> Option<AnyElement> {
+    let name = row.name.clone();
+    match row.link {
+        LinkState::None => None,
+        LinkState::Ok => Some(
+            div()
+                .debug_selector(move || format!("link-badge-{name}"))
+                .child(icon("corner-up-right", 13.0, p.text_secondary))
+                .into_any_element(),
+        ),
+        LinkState::Broken => Some(
+            div()
+                .debug_selector(move || format!("link-broken-{name}"))
+                .child(icon("corner-up-right", 13.0, hex(0xff453a)))
+                .into_any_element(),
+        ),
+    }
+}
+
+fn dimmed(color: Hsla, row: &Row) -> Hsla {
+    match row.link {
+        LinkState::Broken => with_alpha(color, 0.45),
+        _ => color,
+    }
+}
+
 fn tag_dots(tags: &[String], cx: &App) -> AnyElement {
     div()
         .flex()
@@ -490,6 +534,8 @@ pub struct FilePane {
     pub default_view: ViewMode,
     pub notice: Option<SharedString>,
     pub show_hidden: bool,
+    pub type_chips: bool,
+    types: Vec<FileType>,
     grid_width: f32,
     columns: Vec<Column>,
     col_ix: usize,
@@ -560,6 +606,8 @@ impl FilePane {
             default_view: ViewMode::List,
             notice: None,
             show_hidden: true,
+            type_chips: true,
+            types: Vec::new(),
             grid_width: 0.0,
             columns: Vec::new(),
             col_ix: 0,
@@ -1043,6 +1091,7 @@ impl FilePane {
                         stamp: 0,
                         incomplete: false,
                         cloud: CloudState::Local,
+                        link: LinkState::None,
                     });
                 }
                 rows.extend(items);
@@ -1096,6 +1145,7 @@ impl FilePane {
             &self.filter,
             self.order,
             self.folders_on_top,
+            &self.types,
         );
         self.rows = order
             .into_iter()
@@ -1108,6 +1158,98 @@ impl FilePane {
         self.scroll
             .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
         self.reset_columns(cx);
+    }
+
+    pub fn toggle_type(&mut self, kind: FileType, cx: &mut Context<Self>) {
+        match self.types.iter().position(|t| *t == kind) {
+            Some(ix) => {
+                self.types.remove(ix);
+            }
+            None => self.types.push(kind),
+        }
+        self.apply_filter(None, cx);
+        cx.notify();
+    }
+
+    pub fn clear_types(&mut self, cx: &mut Context<Self>) {
+        self.types.clear();
+        self.apply_filter(None, cx);
+        cx.notify();
+    }
+
+    pub fn set_type_chips(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.type_chips = on;
+        if !on {
+            self.clear_types(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn type_filter_total(&self) -> Option<usize> {
+        (!self.types.is_empty()).then(|| self.all_rows.iter().filter(|r| !r.is_parent).count())
+    }
+
+    fn type_chip(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        on: bool,
+        p: &Palette,
+        cx: &mut Context<Self>,
+        toggle: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+    ) -> Stateful<Div> {
+        div()
+            .id(id)
+            .debug_selector(move || id.into())
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_toggled(if on { Toggled::True } else { Toggled::False })
+            .px(px(9.0))
+            .py(px(2.0))
+            .rounded(px(10.0))
+            .text_size(px(11.0))
+            .cursor_pointer()
+            .border_1()
+            .border_color(if on { p.accent } else { p.divider })
+            .text_color(if on { p.on_accent } else { p.text_muted })
+            .when(on, |d| d.bg(p.accent))
+            .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                toggle(this, cx);
+                window.focus(&this.focus, cx);
+            }))
+            .child(label)
+    }
+
+    fn render_type_chips(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut chips = vec![self.type_chip(
+            "chip-all",
+            "All",
+            self.types.is_empty(),
+            p,
+            cx,
+            |this, cx| this.clear_types(cx),
+        )];
+        for kind in FileType::ALL {
+            chips.push(self.type_chip(
+                chip_id(kind),
+                kind.label(),
+                self.types.contains(&kind),
+                p,
+                cx,
+                move |this, cx| this.toggle_type(kind, cx),
+            ));
+        }
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(6.0))
+            .h(px(30.0))
+            .px(px(16.0))
+            .border_b_1()
+            .border_color(p.divider)
+            .children(chips)
     }
 
     pub fn set_view(&mut self, view: ViewMode, cx: &mut Context<Self>) {
@@ -1179,7 +1321,7 @@ impl FilePane {
     }
 
     fn arranged(&self, rows: Vec<Row>) -> Vec<Row> {
-        let order = arrange(&rows, "", self.order, self.folders_on_top);
+        let order = arrange(&rows, "", self.order, self.folders_on_top, &[]);
         let mut slots: Vec<Option<Row>> = rows.into_iter().map(Some).collect();
         order.into_iter().filter_map(|i| slots[i].take()).collect()
     }
@@ -1445,6 +1587,18 @@ impl FilePane {
             .get(self.cursor)
             .filter(|r| !r.is_parent)
             .map(|r| (r.name.to_string(), r.is_dir))
+    }
+
+    pub fn cursor_link(&self) -> LinkState {
+        if self.view == ViewMode::Columns
+            && let Some(col) = self.columns.get(self.col_ix)
+        {
+            return col.selected().map_or(LinkState::None, |r| r.link);
+        }
+        self.rows
+            .get(self.cursor)
+            .filter(|r| !r.is_parent)
+            .map_or(LinkState::None, |r| r.link)
     }
 
     fn marks(&self) -> (&[Row], &Selection) {
@@ -2195,6 +2349,7 @@ impl FilePane {
         };
         div()
             .id(id)
+            .debug_selector(move || id.into())
             .role(Role::Button)
             .aria_label(format!("Sort by {}", label.to_lowercase()))
             .flex()
@@ -2421,6 +2576,14 @@ impl FilePane {
                     .child(badge)
                     .into_any_element()
             }))
+            .children(link_badge(row, p).map(|badge| {
+                div()
+                    .absolute()
+                    .top(px(6.0))
+                    .left(px(6.0))
+                    .child(badge)
+                    .into_any_element()
+            }))
             .child(thumbnail(
                 &row.name,
                 row.is_dir || row.is_parent,
@@ -2439,7 +2602,7 @@ impl FilePane {
                     .text_center()
                     .text_size(px(11.0))
                     .line_height(px(14.3))
-                    .text_color(if marked { p.text_strong } else { p.text })
+                    .text_color(dimmed(if marked { p.text_strong } else { p.text }, row))
                     .child(row.name.clone()),
             )
     }
@@ -2583,14 +2746,18 @@ impl FilePane {
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.5))
-                    .text_color(if strong || selected {
-                        p.text_strong
-                    } else {
-                        p.text
-                    })
+                    .text_color(dimmed(
+                        if strong || selected {
+                            p.text_strong
+                        } else {
+                            p.text
+                        },
+                        row,
+                    ))
                     .child(row.name.clone()),
             )
             .children(cloud_badge(row, p))
+            .children(link_badge(row, p))
             .when(row.is_dir, |d| {
                 d.child(
                     div()
@@ -2854,7 +3021,7 @@ impl FilePane {
                     .items_center()
                     .gap(px(8.0))
                     .text_size(px(13.0))
-                    .text_color(name_color)
+                    .text_color(dimmed(name_color, row))
                     .child(file_icon(&row.name, row.is_dir, false, p))
                     .child(
                         div()
@@ -2862,6 +3029,7 @@ impl FilePane {
                             .child(SharedString::from(leaf(&row.name).to_string())),
                     )
                     .children(cloud_badge(row, p))
+                    .children(link_badge(row, p))
                     .children(self.tags.get(row.name.as_ref()).map(|t| tag_dots(t, cx)))
                     .children(self.git.get(row.name.as_ref()).map(|m| git_badge(*m))),
             )
@@ -2957,6 +3125,8 @@ impl Render for FilePane {
             message(err.clone())
         } else if count <= 1 && !self.filter.is_empty() {
             message(format!("Nothing here matches \u{201c}{}\u{201d}", self.filter).into())
+        } else if count <= 1 && !self.types.is_empty() {
+            message("Nothing here matches the type filter".into())
         } else if count == 0 {
             message("This folder is empty".into())
         } else if self.view == ViewMode::Grid {
@@ -3056,6 +3226,7 @@ impl Render for FilePane {
             .when(highlight, |d| d.border_color(with_alpha(p.accent, 0.55)))
             .when(!highlight, |d| d.border_color(p.card_border))
             .when(self.dual && !active, |d| d.opacity(0.92))
+            .when(self.type_chips, |d| d.child(self.render_type_chips(&p, cx)))
             .when(self.view == ViewMode::List, |d| {
                 d.child(self.render_header(&p, cx))
             })

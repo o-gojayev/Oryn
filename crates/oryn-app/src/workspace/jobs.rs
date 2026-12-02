@@ -702,16 +702,20 @@ impl Workspace {
         );
     }
 
-    pub(super) fn other_dir(&self, cx: &App) -> PathBuf {
+    pub(super) fn other_pane(&self) -> &Entity<crate::pane::FilePane> {
         let side = if self.dual {
             1 - self.active
         } else {
             self.active
         };
-        self.pane(side).read(cx).op_dir()
+        self.pane(side)
     }
 
-    fn sources(&mut self, cx: &mut Context<Self>) -> Option<Vec<PathBuf>> {
+    pub(super) fn other_dir(&self, cx: &App) -> PathBuf {
+        self.other_pane().read(cx).op_dir()
+    }
+
+    pub(super) fn sources(&mut self, cx: &mut Context<Self>) -> Option<Vec<PathBuf>> {
         let sources = self.active_pane().read(cx).targets();
         if sources.is_empty() {
             self.notify_active("Select a file or folder first.".into(), cx);

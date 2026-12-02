@@ -33,6 +33,7 @@ mod history_list;
 mod home;
 mod instant;
 mod jobs;
+mod links;
 mod menu;
 pub(crate) mod palette;
 mod paste_file;
@@ -241,6 +242,7 @@ impl Workspace {
                 p.default_view = view;
                 p.auto_sizes = settings.auto_folder_sizes;
                 p.set_spring(settings.spring_loading, settings.spring_delay, cx);
+                p.type_chips = settings.type_chips;
                 p.set_folders_on_top(settings.folders_on_top, cx);
                 if !settings.show_hidden {
                     p.show_hidden = false;
@@ -425,11 +427,13 @@ impl Workspace {
         let folders = self.settings.folders_on_top;
         let auto_sizes = self.settings.auto_folder_sizes;
         let (spring, delay) = (self.settings.spring_loading, self.settings.spring_delay);
+        let chips = self.settings.type_chips;
         let synced = self.sync.is_some().then_some(side);
         pane.update(cx, |p, cx| {
             p.sync_side = synced;
             p.auto_sizes = auto_sizes;
             p.set_spring(spring, delay, cx);
+            p.type_chips = chips;
             p.default_view = view;
             p.set_folders_on_top(folders, cx);
             if !hidden {
@@ -1856,6 +1860,11 @@ impl Workspace {
             notice.to_string()
         } else if n > 0 {
             format!("{n} of {total} selected ({}){note}", fmt_size(Some(bytes)))
+        } else if let Some(all) = pane.type_filter_total() {
+            format!(
+                "{total} of {all} items \u{2014} {}{note}",
+                fmt_size(Some(total_bytes))
+            )
         } else {
             format!(
                 "{total} items \u{2014} {}{note}",
@@ -1983,6 +1992,8 @@ impl Workspace {
             .on_action(cx.listener(Self::copy_to_other))
             .on_action(cx.listener(Self::move_to_other))
             .on_action(cx.listener(Self::duplicate_items))
+            .on_action(cx.listener(Self::make_link))
+            .on_action(cx.listener(Self::show_link_target))
             .on_action(cx.listener(Self::compress_zip))
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::new_folder))
