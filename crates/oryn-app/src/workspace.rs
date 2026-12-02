@@ -294,16 +294,15 @@ impl Workspace {
         window.focus(&focus, cx);
         let check = settings.check_updates;
         cx.observe_window_bounds(window, |this, window, cx| {
-            if let Some(place) = crate::window_place::place_of(window, cx) {
-                this.settings.window = Some(place);
-                this.unsaved_window_place = true;
-                this.save_timer = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(500))
-                        .await;
-                    this.update(cx, |this, _| this.flush_window_place()).ok();
-                }));
-            }
+            let last = this.settings.window.clone();
+            this.settings.window = crate::window_place::place_of(window, cx).or(last);
+            this.unsaved_window_place = true;
+            this.save_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                this.update(cx, |this, _| this.flush_window_place()).ok();
+            }));
         })
         .detach();
         cx.on_app_quit(|this, _| {
@@ -311,6 +310,7 @@ impl Workspace {
             async {}
         })
         .detach();
+        cx.on_release(|this, _| this.flush_window_place()).detach();
         let mut this = Self {
             favorites: oryn_core::favorites::Favorites::load(&home_dir()),
             bookmarks: oryn_core::bookmarks::Bookmarks::load(),
