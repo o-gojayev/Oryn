@@ -5387,6 +5387,7 @@ mod cloud;
 mod copy_contents;
 mod copy_path;
 mod eject;
+mod empty_folders;
 mod flat_view;
 mod folder_sizes;
 mod folder_with_selection;

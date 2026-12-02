@@ -2091,6 +2091,9 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &ShowDuplicates, w, cx| {
                 this.open_tool(ToolKind::Duplicates, w, cx)
             }))
+            .on_action(cx.listener(|this, _: &ShowEmptyFolders, w, cx| {
+                this.open_tool(ToolKind::EmptyFolders, w, cx)
+            }))
             .on_action(cx.listener(|this, _: &ShowChecksums, w, cx| {
                 this.open_tool(ToolKind::Checksum, w, cx)
             }))

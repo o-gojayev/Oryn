@@ -106,6 +106,7 @@ impl Recent {
             Change::Linked { link, .. } => (link, link.is_dir()),
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { .. } => return,
+            Change::EmptyFolder { .. } => return,
         };
         let kind = if folder {
             RecentKind::Folder

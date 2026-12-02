@@ -173,6 +173,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("files", "Find Duplicates", "Ctrl+Shift+U", || {
         Box::new(ShowDuplicates)
     }),
+    ("folder-x", "Find Empty Folders", "", || {
+        Box::new(ShowEmptyFolders)
+    }),
     ("hash", "Checksums", "Ctrl+Shift+K", || {
         Box::new(ShowChecksums)
     }),
