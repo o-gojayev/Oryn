@@ -159,6 +159,7 @@ impl FileHistoryTool {
             let selected = self.selected == Some(ix);
             div()
                 .id(("file-history-commit", ix))
+                .debug_selector(move || format!("file-history-commit-{ix}"))
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
@@ -202,7 +203,12 @@ impl FileHistoryTool {
         );
         let diff = match &self.shown {
             None => waiting(p),
-            Some(Err(e)) => failed(e, p),
+            Some(Err(e)) => div()
+                .id("file-history-diff-failed")
+                .debug_selector(|| "file-history-diff-failed".to_string())
+                .flex_1()
+                .child(failed(e, p))
+                .into_any_element(),
             Some(Ok(lines)) => list_box(p)
                 .child(diff_view(lines, "file-history-diff", p))
                 .into_any_element(),
@@ -621,10 +627,8 @@ mod tests {
         cx.run_until_parked();
         cx.update(|cx| {
             let t = tool.read(cx);
-            match &t.shown {
-                Some(Err(e)) => assert!(e.contains("bad object"), "{e}"),
-                other => panic!("expected an error, got {other:?}"),
-            }
+            let e = t.shown.as_ref().and_then(|r| r.as_ref().err());
+            assert!(e.is_some_and(|e| e.contains("bad object")), "{e:?}");
             assert!(t.shown().is_empty());
         });
     }

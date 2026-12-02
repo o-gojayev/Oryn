@@ -37,13 +37,15 @@ fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) ->
 }
 
 fn wait_for(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
-    for _ in 0..200 {
-        if shows(cx, window, sel) {
-            return;
-        }
+    let found = (0..200).any(|_| {
         std::thread::sleep(Duration::from_millis(25));
-    }
-    panic!("nothing on screen called {sel}");
+        shows(cx, window, sel)
+    });
+    assert!(found, "nothing on screen called {sel}");
+}
+
+fn with_server(dir: &Path, body: impl FnOnce(TestServer)) {
+    test_server(dir).map(body);
 }
 
 fn saved_profile_on(port: u16) -> RemoteProfile {
@@ -119,22 +121,21 @@ fn open_in_pane_mounts_the_server_and_closes_the_tool(cx: &mut TestAppContext) {
     let _serial = serial();
     let _home = HomeGuard::new();
     let (_tmp, a, b) = dirs();
-    let Some(server) = test_server(_tmp.path()) else {
-        return;
-    };
-    let (window, ws) = open(cx, &a, &b);
-    let saved = connect_and_trust(cx, window, &ws, &server, _tmp.path());
-    let id = saved.id.clone();
-    assert!(mount::session(&id).is_none());
+    with_server(_tmp.path(), |server| {
+        let (window, ws) = open(cx, &a, &b);
+        let saved = connect_and_trust(cx, window, &ws, &server, _tmp.path());
+        let id = saved.id.clone();
+        assert!(mount::session(&id).is_none());
 
-    click(cx, window, "sftp-open-pane");
+        click(cx, window, "sftp-open-pane");
 
-    assert!(mount::session(&id).is_some());
-    assert_eq!(cx.update(|cx| ws.read(cx).tool_kind()), None);
-    assert_eq!(pane_path(cx, &ws, 0), mount::remote_path(&id, "/"));
-    let title = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).title().to_string());
-    assert_eq!(title, "Test server");
-    mount::unmount(&id);
+        assert!(mount::session(&id).is_some());
+        assert_eq!(cx.update(|cx| ws.read(cx).tool_kind()), None);
+        assert_eq!(pane_path(cx, &ws, 0), mount::remote_path(&id, "/"));
+        let title = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).title().to_string());
+        assert_eq!(title, "Test server");
+        mount::unmount(&id);
+    });
 }
 
 #[gpui_kit::test]
@@ -142,20 +143,19 @@ fn disconnect_removes_the_browser_and_unmounts_the_server(cx: &mut TestAppContex
     let _serial = serial();
     let _home = HomeGuard::new();
     let (_tmp, a, b) = dirs();
-    let Some(server) = test_server(_tmp.path()) else {
-        return;
-    };
-    let (window, ws) = open(cx, &a, &b);
-    let saved = connect_and_trust(cx, window, &ws, &server, _tmp.path());
-    let id = saved.id.clone();
-    let session = RemoteSession::connect(&server.profile).unwrap();
-    mount::mount(&id, &saved.name, Arc::new(parking_lot::Mutex::new(session)));
-    assert!(shows(cx, window, "sftp-open-pane"));
-    assert!(mount::session(&id).is_some());
+    with_server(_tmp.path(), |server| {
+        let (window, ws) = open(cx, &a, &b);
+        let saved = connect_and_trust(cx, window, &ws, &server, _tmp.path());
+        let id = saved.id.clone();
+        let session = RemoteSession::connect(&server.profile).unwrap();
+        mount::mount(&id, &saved.name, Arc::new(parking_lot::Mutex::new(session)));
+        assert!(shows(cx, window, "sftp-open-pane"));
+        assert!(mount::session(&id).is_some());
 
-    click(cx, window, "sftp-disconnect");
+        click(cx, window, "sftp-disconnect");
 
-    assert!(mount::session(&id).is_none());
-    assert!(!shows(cx, window, "sftp-open-pane"));
-    assert!(shows(cx, window, "sftp-connect"));
+        assert!(mount::session(&id).is_none());
+        assert!(!shows(cx, window, "sftp-open-pane"));
+        assert!(shows(cx, window, "sftp-connect"));
+    });
 }

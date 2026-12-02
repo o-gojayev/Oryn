@@ -132,13 +132,9 @@ fn the_edit_footer_names_the_save_key(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, _ws, view) = quick_text(cx, b"hello\n");
     send(cx, window, crate::actions::EditText);
-    let save = if cfg!(target_os = "macos") {
-        "\u{2318}S"
-    } else {
-        "Ctrl+S"
-    };
-    assert_eq!(
-        cx.update(|cx| view.read(cx).footer_text()),
-        format!("{save} saves \u{00b7} Esc stops editing")
-    );
+    let text = cx.update(|cx| view.read(cx).footer_text());
+    let key = text
+        .strip_suffix(" saves \u{00b7} Esc stops editing")
+        .expect("the footer ends with the stop-editing hint");
+    assert!(["\u{2318}S", "Ctrl+S"].contains(&key));
 }

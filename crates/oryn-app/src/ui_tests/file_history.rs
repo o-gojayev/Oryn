@@ -70,3 +70,24 @@ fn a_committed_file_with_no_edits_matches_head(cx: &mut TestAppContext) {
     );
     bounds_of(cx, window, "file-history-no-changes");
 }
+
+#[gpui_kit::test]
+fn a_commit_that_can_no_longer_be_shown_says_so_in_the_diff_pane(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    repo_with_first_commit(&a);
+    std::fs::write(a.join("notes.txt"), "hello\nmore\n").unwrap();
+    run_git(&a, &["commit", "-q", "-am", "second"]);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::ShowFileHistory);
+    let tool = file_history(cx, &ws);
+    assert_eq!(cx.update(|cx| tool.read(cx).commits().len()), 2);
+    bounds_of(cx, window, "file-history-diff");
+
+    std::fs::remove_dir_all(a.join(".git")).unwrap();
+    click(cx, window, "file-history-commit-1");
+
+    bounds_of(cx, window, "file-history-diff-failed");
+    assert!(cx.update(|cx| tool.read(cx).shown().is_empty()));
+}
