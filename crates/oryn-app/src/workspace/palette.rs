@@ -83,6 +83,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     }),
     ("folder-plus", "New Tab", "Ctrl+T", || Box::new(NewTab)),
     ("x", "Close Tab", "Ctrl+W", || Box::new(CloseTab)),
+    ("rotate-ccw", "Reopen Closed Tab", "Ctrl+Shift+T", || {
+        Box::new(ReopenClosedTab)
+    }),
     ("files", "Dual or Single Pane", "Ctrl+\\", || {
         Box::new(TogglePanes)
     }),
