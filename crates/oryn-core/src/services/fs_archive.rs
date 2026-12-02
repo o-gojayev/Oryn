@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use std::fs::{self, File};
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 use zip::extra_fields::ExtraField;
@@ -71,7 +71,7 @@ fn write_zip(sources: &[PathBuf], file: File) -> Result<()> {
                         format!("{rel_str}/")
                     };
                     zip_writer.add_directory(&dir_entry, entry_options(path, FOLDER_MODE))?;
-                } else if entry.file_type().is_file() {
+                } else if entry.file_type().is_file() && !is_system_file(path)? {
                     add_file(&mut zip_writer, &mut buffer, &rel_str, path)?;
                 }
             }
@@ -98,6 +98,23 @@ fn add_file(
         zip_writer.write_all(&buffer[..count])?;
     }
     Ok(())
+}
+
+fn is_system_file(path: &Path) -> Result<bool> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if name.eq_ignore_ascii_case(".DS_Store") || name.eq_ignore_ascii_case("Thumbs.db") {
+        return Ok(true);
+    }
+    if !name.starts_with("._") {
+        return Ok(false);
+    }
+    let mut head = Vec::with_capacity(4);
+    File::open(path)
+        .map_err(|e| unreadable(path, e))?
+        .take(4)
+        .read_to_end(&mut head)
+        .map_err(|e| unreadable(path, e))?;
+    Ok(head == [0x00u8, 0x05, 0x16, 0x07])
 }
 
 fn unreadable(path: &Path, error: std::io::Error) -> anyhow::Error {
@@ -155,6 +172,9 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
                 Some(p) => p.to_owned(),
                 None => continue,
             };
+            if is_finder_folder(&rel, file.is_dir()) {
+                continue;
+            }
             dates.extend(zip_modified(&file).map(|time| (rel.clone(), time)));
 
             if file.is_dir() || file.name().is_ok_and(|n| n.ends_with('/')) {
@@ -206,6 +226,9 @@ fn extract_tar_entries<R: Read>(
 
         let rel = entry.path()?.to_path_buf();
         let entry_type = entry.header().entry_type();
+        if is_finder_folder(&rel, entry_type.is_dir()) {
+            continue;
+        }
 
         if entry_type.is_dir() {
             root.create_dir_all(&rel)?;
@@ -227,6 +250,14 @@ fn extract_tar_entries<R: Read>(
     }
     apply_dates(root, &dates);
     Ok(())
+}
+
+fn is_finder_folder(rel: &Path, is_dir: bool) -> bool {
+    let mut names = rel.components().filter_map(|part| match part {
+        Component::Normal(name) => Some(name),
+        _ => None,
+    });
+    names.next().is_some_and(|top| top == "__MACOSX") && (is_dir || names.next().is_some())
 }
 
 fn apply_dates(root: &crate::fs_safe::SafeRoot, dates: &[(PathBuf, SystemTime)]) {
@@ -698,13 +729,54 @@ mod tests {
         mode.map(|m| m & 0o777)
     }
 
-    #[cfg(unix)]
     fn zip_names(zip_path: &Path) -> Vec<String> {
         let archive = zip::ZipArchive::new(File::open(zip_path).unwrap()).unwrap();
-        archive
+        let mut names: Vec<String> = archive
             .file_names()
             .map(|n| n.unwrap().into_owned())
-            .collect()
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn apple_double(path: &Path) {
+        fs::write(path, [0x00, 0x05, 0x16, 0x07, 0x00, 0x02]).unwrap();
+    }
+
+    fn zip_of(path: &Path, names: &[&str]) {
+        let mut writer = zip::ZipWriter::new(File::create(path).unwrap());
+        for name in names {
+            if name.ends_with('/') {
+                writer
+                    .add_directory(*name, SimpleFileOptions::default())
+                    .unwrap();
+            } else {
+                writer
+                    .start_file(*name, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(b"x").unwrap();
+            }
+        }
+        writer.finish().unwrap();
+    }
+
+    fn tar_of(path: &Path, names: &[&str]) {
+        let mut builder = tar::Builder::new(File::create(path).unwrap());
+        for name in names {
+            let mut header = tar::Header::new_gnu();
+            header.set_mode(0o644);
+            if name.ends_with('/') {
+                header.set_entry_type(tar::EntryType::Directory);
+                header.set_size(0);
+                header.set_cksum();
+                builder.append_data(&mut header, name, &[][..]).unwrap();
+            } else {
+                header.set_size(1);
+                header.set_cksum();
+                builder.append_data(&mut header, name, &b"x"[..]).unwrap();
+            }
+        }
+        builder.finish().unwrap();
     }
 
     #[cfg(unix)]
@@ -969,5 +1041,184 @@ mod tests {
         let zip_path = tmp.path().join("out.zip");
         compress_zip(&[tree], &zip_path).unwrap();
         assert_eq!(zip_names(&zip_path), ["tree/", "tree/back\\slash.txt"]);
+    }
+
+    #[test]
+    fn compress_leaves_out_ds_store_and_thumbs_db_at_any_depth_in_any_case() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        fs::create_dir_all(tree.join("sub")).unwrap();
+        fs::write(tree.join(".DS_Store"), b"x").unwrap();
+        fs::write(tree.join("Thumbs.db"), b"x").unwrap();
+        fs::write(tree.join("sub").join(".ds_store"), b"x").unwrap();
+        fs::write(tree.join("sub").join("THUMBS.DB"), b"x").unwrap();
+        fs::write(tree.join("sub").join("keep.txt"), b"k").unwrap();
+        let zip_path = tmp.path().join("out.zip");
+        compress_zip(&[tree], &zip_path).unwrap();
+        assert_eq!(
+            zip_names(&zip_path),
+            ["tree/", "tree/sub/", "tree/sub/keep.txt"]
+        );
+    }
+
+    #[test]
+    fn compress_leaves_out_apple_double_files_and_keeps_other_dot_underscore_files() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        apple_double(&tree.join("._photo.jpg"));
+        fs::write(tree.join("._note.txt"), b"plain").unwrap();
+        fs::write(tree.join("._short"), [0x00]).unwrap();
+        fs::write(tree.join("photo.jpg"), b"p").unwrap();
+        let zip_path = tmp.path().join("out.zip");
+        compress_zip(&[tree], &zip_path).unwrap();
+        assert_eq!(
+            zip_names(&zip_path),
+            ["tree/", "tree/._note.txt", "tree/._short", "tree/photo.jpg"]
+        );
+    }
+
+    #[test]
+    fn compress_stores_system_files_that_are_selected_themselves() {
+        let tmp = tempdir().unwrap();
+        let ds_store = tmp.path().join(".DS_Store");
+        let thumbs = tmp.path().join("Thumbs.db");
+        let apple = tmp.path().join("._photo.jpg");
+        fs::write(&ds_store, b"x").unwrap();
+        fs::write(&thumbs, b"x").unwrap();
+        apple_double(&apple);
+        let zip_path = tmp.path().join("out.zip");
+        compress_zip(&[ds_store, thumbs, apple], &zip_path).unwrap();
+        assert_eq!(
+            zip_names(&zip_path),
+            [".DS_Store", "._photo.jpg", "Thumbs.db"]
+        );
+    }
+
+    #[test]
+    fn a_selected_folder_named_like_a_system_file_keeps_its_files_and_drops_only_the_junk() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("Thumbs.db");
+        fs::create_dir_all(tree.join(".DS_Store")).unwrap();
+        fs::write(tree.join(".DS_Store").join("inner.txt"), b"i").unwrap();
+        fs::write(tree.join("a.txt"), b"a").unwrap();
+        apple_double(&tree.join("._x"));
+        let zip_path = tmp.path().join("out.zip");
+        compress_zip(&[tree], &zip_path).unwrap();
+        assert_eq!(
+            zip_names(&zip_path),
+            [
+                "Thumbs.db/",
+                "Thumbs.db/.DS_Store/",
+                "Thumbs.db/.DS_Store/inner.txt",
+                "Thumbs.db/a.txt",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_folder_that_holds_only_system_files_stays_in_the_zip() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        let empty = tree.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        fs::write(empty.join(".DS_Store"), b"x").unwrap();
+        fs::write(empty.join("Thumbs.db"), b"x").unwrap();
+        apple_double(&empty.join("._x"));
+        let zip_path = tmp.path().join("out.zip");
+        compress_zip(&[tree], &zip_path).unwrap();
+        assert_eq!(zip_names(&zip_path), ["tree/", "tree/empty/"]);
+    }
+
+    #[test]
+    fn compress_keeps_desktop_ini_and_other_hidden_files() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("desktop.ini"), b"d").unwrap();
+        fs::write(tree.join(".hidden"), b"h").unwrap();
+        fs::write(tree.join(".gitignore"), b"g").unwrap();
+        let zip_path = tmp.path().join("out.zip");
+        compress_zip(&[tree], &zip_path).unwrap();
+        assert_eq!(
+            zip_names(&zip_path),
+            [
+                "tree/",
+                "tree/.gitignore",
+                "tree/.hidden",
+                "tree/desktop.ini"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compress_fails_for_an_apple_double_file_that_cannot_be_read() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        let apple = tree.join("._photo.jpg");
+        apple_double(&apple);
+        let _locked = Locked::lock(&apple);
+        let zip_path = tmp.path().join("out.zip");
+        assert!(compress_zip(&[tree], &zip_path).is_err());
+        assert!(!zip_path.exists());
+    }
+
+    #[test]
+    fn extract_leaves_out_the_macosx_folder_at_the_top_of_a_zip() {
+        let tmp = tempdir().unwrap();
+        let zip_path = tmp.path().join("finder.zip");
+        zip_of(
+            &zip_path,
+            &[
+                "__MACOSX/",
+                "__MACOSX/._a.txt",
+                "a.txt",
+                "docs/",
+                "docs/__MACOSX/x.txt",
+            ],
+        );
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+        assert!(!out.join("__MACOSX").exists());
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"x");
+        assert_eq!(
+            fs::read(out.join("docs").join("__MACOSX").join("x.txt")).unwrap(),
+            b"x"
+        );
+    }
+
+    #[test]
+    fn extract_keeps_a_plain_file_named_macosx_at_the_top_of_a_zip() {
+        let tmp = tempdir().unwrap();
+        let zip_path = tmp.path().join("plain.zip");
+        zip_of(&zip_path, &["__MACOSX"]);
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+        assert_eq!(fs::read(out.join("__MACOSX")).unwrap(), b"x");
+    }
+
+    #[test]
+    fn extract_leaves_out_the_macosx_folder_at_the_top_of_a_tar() {
+        let tmp = tempdir().unwrap();
+        let tar_path = tmp.path().join("finder.tar");
+        tar_of(
+            &tar_path,
+            &[
+                "./__MACOSX/",
+                "./__MACOSX/._a.txt",
+                "./a.txt",
+                "docs/__MACOSX/x.txt",
+            ],
+        );
+        let out = tmp.path().join("out");
+        extract_archive(&tar_path, &out).unwrap();
+        assert!(!out.join("__MACOSX").exists());
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"x");
+        assert_eq!(
+            fs::read(out.join("docs").join("__MACOSX").join("x.txt")).unwrap(),
+            b"x"
+        );
     }
 }

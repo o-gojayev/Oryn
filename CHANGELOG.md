@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Compress leaves out the system files that Mac and Windows add to folders (`.DS_Store`, `Thumbs.db` and the `._` files of Finder), and Extract skips the `__MACOSX` folder that a Mac zip carries, so Windows and Linux users no longer see them.
 - Compress keeps the permissions of your files, so a text file can no longer be run after Extract. When a file or folder cannot be read or has gone, Compress stops, names it and leaves no zip behind, instead of leaving it out.
 - Compress and Extract keep the modified date of files and folders: a zip made by Compress no longer dates every entry 1 January 1980, and extracting a zip, tar or tar.gz gives the files and folders the dates stored in the archive instead of the time of extraction.
 - Tab could leave Batch Rename, a tool, the palette or a dialog and move the focus to the file list behind it, so the next keys went to the wrong place. The focus now stays inside: after the last field Tab goes back to the first, Shift+Tab goes the other way, and a dialog with one field keeps the focus.
