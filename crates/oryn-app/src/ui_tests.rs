@@ -5390,6 +5390,7 @@ mod folder_sizes;
 mod folder_with_selection;
 mod home;
 mod jump;
+mod paste_file;
 mod queue;
 mod scale_zoom;
 mod shelf;

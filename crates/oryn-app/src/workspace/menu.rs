@@ -67,6 +67,7 @@ pub(super) struct MenuCtx {
     pub inside_archive: bool,
     pub favorite: bool,
     pub can_paste: bool,
+    pub can_paste_file: bool,
 }
 
 fn entries(m: &MenuCtx) -> Vec<Entry> {
@@ -112,6 +113,9 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
             ]);
             if m.can_paste {
                 v.push(item("clipboard-paste", "Paste", "", PasteItems));
+            }
+            if m.can_paste_file {
+                v.push(item("file-down", "Paste as File", "", PasteAsFile));
             }
             v.extend([
                 Entry::Separator,
@@ -166,6 +170,9 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
         ]);
         if m.can_paste && !m.on_item {
             v.push(item("clipboard-paste", "Paste", "", PasteItems));
+        }
+        if m.can_paste_file && !m.on_item {
+            v.push(item("file-down", "Paste as File", "", PasteAsFile));
         }
         if !m.on_item {
             v.push(if m.favorite {
@@ -339,6 +346,7 @@ impl Workspace {
     }
 
     fn menu_ctx(&self, pane: &Entity<FilePane>, on_item: bool, cx: &App) -> MenuCtx {
+        let pasteable = super::paste_file::has_content(cx.read_from_clipboard().as_ref());
         let pane = pane.read(cx);
         let inside_archive = pane.in_archive();
         let cursor = pane.cursor_entry();
@@ -359,7 +367,8 @@ impl Workspace {
                 .any(|t| oryn_core::batch::is_archive(t)),
             inside_archive,
             favorite: fav_target.is_some_and(|p| self.favorites.contains(&p)),
-            can_paste: self.clipboard.is_some(),
+            can_paste: self.clipboard.is_some() || pasteable,
+            can_paste_file: pasteable,
         }
     }
 
