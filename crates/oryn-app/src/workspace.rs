@@ -36,6 +36,7 @@ mod jobs;
 mod menu;
 pub(crate) mod palette;
 mod paste_file;
+mod pinned;
 mod quick;
 mod settings_view;
 mod shelf;
@@ -337,6 +338,7 @@ impl Workspace {
             this.watch = Some(Self::start_watch(cx));
             this._volumes_task = Some(Self::start_volumes(cx));
         }
+        this.restore_pinned(window, cx);
         if this.settings.start_on_home {
             this.open_tool(ToolKind::Home, window, cx);
         }
@@ -514,6 +516,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.tabs[side].len() <= 1 || ix >= self.tabs[side].len() {
+            return;
+        }
+        if self.is_pinned(side, ix, cx) {
+            self.notify_active("Unpin the tab to close it.".into(), cx);
             return;
         }
         let pane = self.tabs[side].remove(ix);
@@ -1452,12 +1458,24 @@ impl Workspace {
         let tabs = self.tabs[side].iter().enumerate().map(|(ix, pane)| {
             let active = ix == self.tab_ix[side];
             let pane = pane.read(cx);
-            let name = pane.title();
+            let pinned = pane.pinned.is_some();
+            let name = match &pane.pinned {
+                Some(home) => SharedString::from(oryn_core::pinned_tabs::short_name(
+                    &FilePane::title_of(home),
+                )),
+                None => pane.title(),
+            };
             let full = pane.path.display().to_string();
             let fg = if active { p.text_strong } else { hex(0xa0a0a5) };
             div()
                 .id(("tab", ix))
-                .debug_selector(move || format!("tab-{ix}"))
+                .debug_selector(move || {
+                    if pinned {
+                        format!("tab-pinned-{ix}")
+                    } else {
+                        format!("tab-{ix}")
+                    }
+                })
                 .occlude()
                 .role(Role::Tab)
                 .aria_label(SharedString::from(full))
@@ -1485,9 +1503,16 @@ impl Workspace {
                         .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
                 })
                 .on_click(cx.listener(move |this, _, w, cx| this.select_tab(side, ix, w, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                        this.select_tab(side, ix, w, cx);
+                        this.open_tab_menu(e.position, w, cx);
+                    }),
+                )
                 .child(icon("folder", 13.0, fg))
                 .child(div().min_w_0().truncate().child(name))
-                .when(many, |d| {
+                .when(many && !pinned, |d| {
                     d.child(
                         div()
                             .id(("tab-close", ix))
@@ -1947,6 +1972,11 @@ impl Workspace {
             )
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::close_other_tabs))
+            .on_action(cx.listener(Self::close_tabs_to_the_right))
+            .on_action(cx.listener(Self::pin_tab))
+            .on_action(cx.listener(Self::unpin_tab))
+            .on_action(cx.listener(Self::back_to_pinned_folder))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_sidebar))

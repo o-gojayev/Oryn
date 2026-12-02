@@ -116,6 +116,15 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     }),
     ("folder-plus", "New Tab", "Ctrl+T", || Box::new(NewTab)),
     ("x", "Close Tab", "Ctrl+W", || Box::new(CloseTab)),
+    ("x", "Close Other Tabs", "", || Box::new(CloseOtherTabs)),
+    ("x", "Close Tabs to the Right", "", || {
+        Box::new(CloseTabsToTheRight)
+    }),
+    ("pin", "Pin Tab", "", || Box::new(PinTab)),
+    ("pin-off", "Unpin Tab", "", || Box::new(UnpinTab)),
+    ("folder-open", "Back to Pinned Folder", "", || {
+        Box::new(BackToPinnedFolder)
+    }),
     ("rotate-ccw", "Reopen Closed Tab", "Ctrl+Shift+T", || {
         Box::new(ReopenClosedTab)
     }),

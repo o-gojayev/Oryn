@@ -462,6 +462,27 @@ impl Workspace {
             .for_each(|menu| menu.drive = Some(mount.clone()));
     }
 
+    pub(super) fn open_tab_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pinned = self.is_pinned(self.active, self.tab_ix[self.active], cx);
+        let entries = vec![
+            if pinned {
+                item("pin-off", "Unpin Tab", "", UnpinTab)
+            } else {
+                item("pin", "Pin Tab", "", PinTab)
+            },
+            Entry::Separator,
+            item("x", "Close Tab", "", CloseTab),
+            item("x", "Close Other Tabs", "", CloseOtherTabs),
+            item("x", "Close Tabs to the Right", "", CloseTabsToTheRight),
+        ];
+        self.show_menu(position, entries, window, cx);
+    }
+
     pub(super) fn open_history_menu(
         &mut self,
         back: bool,

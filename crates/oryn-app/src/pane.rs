@@ -468,6 +468,8 @@ fn tag_dots(tags: &[String], cx: &App) -> AnyElement {
 pub struct FilePane {
     thumbs: crate::thumbs::Thumbs,
     pub path: PathBuf,
+    pub pinned: Option<PathBuf>,
+    queued_notice: Option<SharedString>,
     pub rows: Vec<Row>,
     all_rows: Vec<Row>,
     pub cursor: usize,
@@ -539,6 +541,8 @@ impl FilePane {
                     .map(|d| oryn_core::thumbs::dir_under(&d)),
             ),
             path: PathBuf::new(),
+            pinned: None,
+            queued_notice: None,
             rows: Vec::new(),
             all_rows: Vec::new(),
             cursor: 0,
@@ -1054,7 +1058,7 @@ impl FilePane {
                 self.error = None;
                 self.filter.clear();
                 self.selection = Selection::default();
-                self.notice = None;
+                self.notice = self.queued_notice.take();
                 self.apply_cached_sizes(cx);
                 self.apply_filter(focus_name, cx);
                 self.decorate(cx);
@@ -1766,6 +1770,10 @@ impl FilePane {
         cx.emit(PaneEvent::ContextMenu(pos, on_item));
     }
 
+    pub fn report_after_load(&mut self, text: String) {
+        self.queued_notice = Some(text.into());
+    }
+
     pub fn report(&mut self, text: String, cx: &mut Context<Self>) {
         self.notice = Some(text.into());
         cx.notify();
@@ -1904,15 +1912,18 @@ impl FilePane {
     }
 
     pub fn title(&self) -> SharedString {
-        if let Some((id, dir)) = mount::parse(&self.path)
+        Self::title_of(&self.path)
+    }
+
+    pub fn title_of(path: &Path) -> SharedString {
+        if let Some((id, dir)) = mount::parse(path)
             && dir == "/"
         {
             return mount::name(&id).unwrap_or(id).into();
         }
-        self.path
-            .file_name()
+        path.file_name()
             .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| self.path.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string_lossy().to_string())
             .into()
     }
 

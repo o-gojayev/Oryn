@@ -30,6 +30,7 @@ pub mod paste_file;
 pub mod path_format;
 pub mod paths;
 pub mod pdf;
+pub mod pinned_tabs;
 pub mod preview;
 pub mod recent;
 pub mod replace;

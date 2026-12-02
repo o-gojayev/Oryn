@@ -111,7 +111,9 @@ gpui_kit::assets::icon_assets!(
         Cloud,
         Music,
         Play,
-        Pause
+        Pause,
+        Pin,
+        PinOff
     ]
 );
 
