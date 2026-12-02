@@ -1640,6 +1640,25 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_that_fits_on_the_other_disk_runs() {
+        let (_tmp, src, dst) = flat(&["a.txt"]);
+        let _disks = fake_disks(true, None);
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder/a.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 1);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(
+            fs::read_to_string(dst.join("a.txt")).unwrap(),
+            "data of a.txt"
+        );
+    }
+
+    #[test]
     fn retry_runs_the_same_copy_without_the_space_check() {
         let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
         let _disks = fake_disks(true, Some(Some(1)));
