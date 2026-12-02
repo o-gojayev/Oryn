@@ -31,7 +31,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn report(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn report(&mut self, text: String, cx: &mut Context<Self>) {
         self.active_pane()
             .clone()
             .update(cx, |p, cx| p.report(text, cx));

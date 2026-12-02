@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::scale::px;
+use oryn_core::recent::now_ms;
 use oryn_core::ui::arrange::fuzzy_score;
 
 use super::Workspace;
@@ -18,7 +19,10 @@ pub struct CommandPalette {
     input: Entity<InputState>,
     selected: usize,
     focus: FocusHandle,
+    jump: Option<Vec<PathBuf>>,
 }
+
+const JUMP_ROWS: usize = 12;
 
 pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("folder-open", "Open", "Enter", || Box::new(OpenEntry)),
@@ -155,6 +159,12 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("folder-open", "Go to Folder", "Ctrl+L", || {
         Box::new(GoToPath)
     }),
+    ("folder-clock", "Jump to Folder", "Ctrl+J", || {
+        Box::new(JumpToFolder)
+    }),
+    ("trash", "Clear Folder History", "", || {
+        Box::new(ClearFolderHistory)
+    }),
 ];
 
 pub(super) fn expand(raw: &str) -> Option<PathBuf> {
@@ -174,9 +184,36 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Type a command, or a path to jump to")
-        });
+        self.open_picker(false, window, cx);
+    }
+
+    pub(super) fn open_jump(
+        &mut self,
+        _: &JumpToFolder,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_picker(true, window, cx);
+    }
+
+    pub(super) fn clear_folder_history(
+        &mut self,
+        _: &ClearFolderHistory,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.frecency.clear();
+        self.frecency.save();
+        self.report("Folder history cleared.".into(), cx);
+    }
+
+    fn open_picker(&mut self, jump: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let hint = if jump {
+            "Type part of a folder name"
+        } else {
+            "Type a command, or a path to jump to"
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(hint));
         cx.subscribe_in(
             &input,
             window,
@@ -185,6 +222,7 @@ impl Workspace {
                     if let Some(p) = &mut this.palette {
                         p.selected = 0;
                     }
+                    this.refresh_jump(cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.run_palette(window, cx),
@@ -200,7 +238,30 @@ impl Workspace {
             input,
             selected: 0,
             focus: cx.focus_handle(),
+            jump: jump.then(Vec::new),
         });
+        self.refresh_jump(cx);
+        cx.notify();
+    }
+
+    fn refresh_jump(&mut self, cx: &App) {
+        let Some(p) = &mut self.palette else {
+            return;
+        };
+        if p.jump.is_some() {
+            let text = p.input.read(cx).value().to_string();
+            p.jump = Some(self.frecency.query(&text, now_ms(), JUMP_ROWS));
+        }
+    }
+
+    fn remove_jump(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
+        self.frecency.remove(path);
+        self.frecency.save();
+        self.refresh_jump(cx);
+        if let Some(p) = &mut self.palette {
+            let last = p.jump.as_ref().map_or(0, |j| j.len().saturating_sub(1));
+            p.selected = p.selected.min(last);
+        }
         cx.notify();
     }
 
@@ -225,6 +286,16 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn jump_list(&self) -> Option<Vec<PathBuf>> {
+        self.palette.as_ref()?.jump.clone()
+    }
+
+    #[cfg(test)]
+    pub fn goto_list(&self) -> Vec<PathBuf> {
+        self.goto.clone()
+    }
+
+    #[cfg(test)]
     pub fn palette_input(&self) -> Option<Entity<InputState>> {
         self.palette.as_ref().map(|p| p.input.clone())
     }
@@ -238,6 +309,14 @@ impl Workspace {
         let Some(p) = &self.palette else {
             return;
         };
+        if let Some(hits) = &p.jump {
+            let Some(path) = hits.get(p.selected).cloned() else {
+                return;
+            };
+            self.close_palette(window, cx);
+            self.go_to(path, window, cx);
+            return;
+        }
         let query = p.input.read(cx).value().to_string();
         if let Some(path) = expand(&query) {
             if path.is_dir() {
@@ -255,7 +334,10 @@ impl Workspace {
     }
 
     fn step_palette(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let n = self.matches(cx).len();
+        let n = match self.palette.as_ref().and_then(|p| p.jump.as_ref()) {
+            Some(hits) => hits.len(),
+            None => self.matches(cx).len(),
+        };
         if let Some(p) = &mut self.palette
             && n > 0
         {
@@ -279,9 +361,92 @@ impl Workspace {
     pub(super) fn render_palette(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pal = self.palette.as_ref()?;
         let query = pal.input.read(cx).value().to_string();
-        let jump = expand(&query);
+        let jump = expand(&query).filter(|_| pal.jump.is_none());
         let hits = self.matches(cx);
-        let rows: Vec<AnyElement> = if let Some(path) = jump {
+        let rows: Vec<AnyElement> = if let Some(found) = &pal.jump {
+            found
+                .iter()
+                .enumerate()
+                .map(|(row, path)| {
+                    let on = row == pal.selected;
+                    let name = path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |n| n.to_string_lossy().into_owned(),
+                    );
+                    let parent = path.parent().map(|d| d.display().to_string());
+                    let target = path.clone();
+                    let (row_id, remove_id) =
+                        (format!("jump-row-{row}"), format!("jump-remove-{row}"));
+                    div()
+                        .id(("jump", row))
+                        .debug_selector(move || row_id.clone())
+                        .role(Role::ListBoxOption)
+                        .aria_label(name.clone())
+                        .aria_selected(on)
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .px(px(10.0))
+                        .h(px(32.0))
+                        .rounded(px(6.0))
+                        .text_size(px(13.0))
+                        .cursor_pointer()
+                        .text_color(if on { p.on_accent } else { p.text })
+                        .when(on, |d| d.bg(p.accent))
+                        .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.06))))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if let Some(p) = &mut this.palette {
+                                p.selected = row;
+                            }
+                            this.run_palette(w, cx);
+                        }))
+                        .child(icon(
+                            "folder",
+                            14.0,
+                            if on { p.on_accent } else { p.text_muted },
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(8.0))
+                                .child(div().flex_none().child(name))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(if on { p.on_accent } else { p.text_muted })
+                                        .children(parent),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(("jump-remove", row))
+                                .debug_selector(move || remove_id.clone())
+                                .role(Role::Button)
+                                .aria_label("Remove from history")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(22.0))
+                                .rounded(px(4.0))
+                                .hover(|s| s.bg(black_alpha(0.2)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.remove_jump(&target, cx);
+                                }))
+                                .child(icon(
+                                    "x",
+                                    12.0,
+                                    if on { p.on_accent } else { p.text_muted },
+                                )),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        } else if let Some(path) = jump {
             let ok = path.is_dir();
             vec![
                 div()
@@ -411,12 +576,17 @@ impl Workspace {
                                 .border_color(white_alpha(0.08))
                                 .child(icon("command", 15.0, p.text_muted))
                                 .child(
-                                    div().flex_1().child(
-                                        Input::new(&pal.input)
-                                            .appearance(false)
-                                            .text_size(px(14.0))
-                                            .text_color(p.text_strong),
-                                    ),
+                                    div()
+                                        .flex_1()
+                                        .when(pal.jump.is_some(), |d| {
+                                            d.debug_selector(|| "jump-input".to_string())
+                                        })
+                                        .child(
+                                            Input::new(&pal.input)
+                                                .appearance(false)
+                                                .text_size(px(14.0))
+                                                .text_color(p.text_strong),
+                                        ),
                                 ),
                         )
                         .children(rows)
@@ -427,7 +597,11 @@ impl Workspace {
                                     .py(px(8.0))
                                     .text_size(px(12.5))
                                     .text_color(p.text_muted)
-                                    .child("No matching command"),
+                                    .child(if pal.jump.is_some() {
+                                        "No matching folder"
+                                    } else {
+                                        "No matching command"
+                                    }),
                             )
                         }),
                 )
