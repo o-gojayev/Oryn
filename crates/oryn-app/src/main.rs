@@ -9,6 +9,8 @@ mod media;
 mod media_store;
 mod opener;
 mod pane;
+#[cfg(feature = "pictures")]
+mod pictures;
 mod quick_view;
 mod scale;
 mod size_store;
@@ -85,6 +87,8 @@ fn main() {
                     window.dispatch_action(Box::new(actions::ToggleTerminal), cx);
                 }
             });
+            #[cfg(feature = "pictures")]
+            pictures::serve(handle, cx);
             cx.activate(true);
         });
 }
