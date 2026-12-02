@@ -5429,6 +5429,7 @@ mod links;
 mod media_columns;
 mod paste_file;
 mod pinned_tabs;
+mod plurals;
 mod queue;
 mod rename_stem;
 mod saved_searches;
