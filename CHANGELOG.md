@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The context menu and the more menu showed the Mac shift symbol on Windows and Linux (⇧F5). They now read Shift+F5, Shift+Del and Shift+F7 there, and keep the symbol on macOS.
 - In a narrow pane the list view hid the file sizes, and the dates did not line up with their header. The columns now shrink together, long dates are shortened and the size always stays visible.
 - In columns view a narrow pane cut off the details panel (preview, kind, size, date) at its edge. The panel now shrinks to the width of the pane and its text stays inside, and a new folder column is scrolled into view when you select it.
+- One value in settings.json that Oryn cannot read reset every setting to its default, and the next change wrote the defaults over the file. Now only that setting falls back to its default and the others keep their values. A file that is not valid JSON opens with the defaults and is kept as settings.json.bad next to it, so the next save does not destroy it.
 
 ## [0.0.14] - 2026-12-02
 
