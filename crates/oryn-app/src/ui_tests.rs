@@ -5395,6 +5395,7 @@ mod folder_sizes;
 mod folder_with_selection;
 mod history_list;
 mod home;
+mod icons;
 mod jump;
 mod links;
 mod media_columns;
