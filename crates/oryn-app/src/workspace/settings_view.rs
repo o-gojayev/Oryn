@@ -13,39 +13,52 @@ enum Toggle {
     ShowHidden,
     ConfirmDelete,
     UseTrash,
+    VerifyCopies,
     Dual,
     Sidebar,
     CheckUpdates,
 }
 
-const TOGGLES: [(Toggle, &str, &str); 6] = [
+const TOGGLES: [(Toggle, &str, &str, &str); 7] = [
     (
         Toggle::ShowHidden,
+        "settings-hidden",
         "Show hidden files",
         "List files and folders whose names start with a dot.",
     ),
     (
         Toggle::ConfirmDelete,
+        "settings-confirm",
         "Ask before deleting",
         "Show a confirmation before moving items to the Trash or deleting them.",
     ),
     (
         Toggle::UseTrash,
+        "settings-trash",
         "Move to Trash",
         "Delete sends items to the Trash. Turn off to delete them right away.",
     ),
     (
+        Toggle::VerifyCopies,
+        "settings-verify",
+        "Verify after copy",
+        "Compare a checksum of each copied file with its source and report any mismatch. Copying takes longer.",
+    ),
+    (
         Toggle::Dual,
+        "settings-dual",
         "Dual pane",
         "Show two file panes side by side.",
     ),
     (
         Toggle::Sidebar,
+        "settings-sidebar",
         "Sidebar",
         "Show favourites, drives and tags on the left.",
     ),
     (
         Toggle::CheckUpdates,
+        "settings-updates",
         "Check for updates",
         "Look for a newer Oryn release on GitHub when the app starts.",
     ),
@@ -74,6 +87,7 @@ impl Workspace {
             Toggle::ShowHidden => self.settings.show_hidden,
             Toggle::ConfirmDelete => self.settings.confirm_delete,
             Toggle::UseTrash => self.settings.use_trash,
+            Toggle::VerifyCopies => self.settings.verify_copies,
             Toggle::Dual => self.dual,
             Toggle::Sidebar => self.sidebar,
             Toggle::CheckUpdates => self.settings.check_updates,
@@ -94,6 +108,7 @@ impl Workspace {
             }
             Toggle::ConfirmDelete => self.settings.confirm_delete = !self.settings.confirm_delete,
             Toggle::UseTrash => self.settings.use_trash = !self.settings.use_trash,
+            Toggle::VerifyCopies => self.settings.verify_copies = !self.settings.verify_copies,
             Toggle::Dual => {
                 self.toggle_panes(&TogglePanes, window, cx);
                 if let Some(f) = &self.settings_open {
@@ -247,51 +262,55 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_folders_on_top(mode, cx)))
                 .child(label)
         });
-        let toggles = TOGGLES.iter().enumerate().map(|(ix, (t, label, hint))| {
-            let t = *t;
-            let on = self.toggle_value(t);
-            div()
-                .id(("toggle", ix))
-                .role(Role::Switch)
-                .aria_label(*label)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .py(px(8.0))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, w, cx| this.flip(t, w, cx)))
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(p.text_strong)
-                                .child(*label),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(p.text_muted)
-                                .child(*hint),
-                        ),
-                )
-                .child(
-                    div()
-                        .w(px(36.0))
-                        .h(px(20.0))
-                        .p(px(2.0))
-                        .rounded_full()
-                        .flex()
-                        .when(on, |d| d.justify_end().bg(p.accent))
-                        .when(!on, |d| d.bg(white_alpha(0.16)))
-                        .child(div().size(px(16.0)).rounded_full().bg(hex(0xffffff))),
-                )
-        });
+        let toggles = TOGGLES
+            .iter()
+            .enumerate()
+            .map(|(ix, (t, sel, label, hint))| {
+                let t = *t;
+                let on = self.toggle_value(t);
+                div()
+                    .id(("toggle", ix))
+                    .debug_selector(|| (*sel).into())
+                    .role(Role::Switch)
+                    .aria_label(*label)
+                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                    .flex()
+                    .items_center()
+                    .gap(px(12.0))
+                    .py(px(8.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, w, cx| this.flip(t, w, cx)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(p.text_strong)
+                                    .child(*label),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(p.text_muted)
+                                    .child(*hint),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w(px(36.0))
+                            .h(px(20.0))
+                            .p(px(2.0))
+                            .rounded_full()
+                            .flex()
+                            .when(on, |d| d.justify_end().bg(p.accent))
+                            .when(!on, |d| d.bg(white_alpha(0.16)))
+                            .child(div().size(px(16.0)).rounded_full().bg(hex(0xffffff))),
+                    )
+            });
         let editor = if self.settings.editor.trim().is_empty() {
             "System text editor".to_string()
         } else {

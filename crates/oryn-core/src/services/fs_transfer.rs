@@ -8,7 +8,7 @@ mod engine;
 pub mod sink;
 
 use engine::{should_copy_instead_of_rename, CopyEngine};
-pub use engine::{CopyError, CopyStats, OverwritePolicy};
+pub use engine::{CopyError, CopyStats, FileFailure, OverwritePolicy, MISMATCH};
 use sink::ProgressSink;
 
 #[derive(Default)]
@@ -44,6 +44,8 @@ pub struct TransferOut {
     pub skipped: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub src_kept: Option<bool>,
+    #[serde(skip)]
+    pub failures: Vec<FileFailure>,
 }
 
 impl TransferOut {
@@ -55,6 +57,7 @@ impl TransferOut {
             copied: Some(stats.copied + stats.symlinks),
             skipped: Some(stats.skipped_existing + stats.symlinks_skipped),
             src_kept: None,
+            failures: Vec::new(),
         }
     }
 
@@ -66,6 +69,7 @@ impl TransferOut {
             copied: None,
             skipped: None,
             src_kept: None,
+            failures: Vec::new(),
         }
     }
 
@@ -77,7 +81,13 @@ impl TransferOut {
             copied: None,
             skipped: None,
             src_kept: None,
+            failures: Vec::new(),
         }
+    }
+
+    pub fn with_failures(mut self, failures: Vec<FileFailure>) -> Self {
+        self.failures = failures;
+        self
     }
 
     pub fn from_engine(result: Result<CopyStats, CopyError>) -> Self {
@@ -95,7 +105,8 @@ pub fn copy(
     dst: &Path,
     policy: OverwritePolicy,
 ) -> TransferOut {
-    TransferOut::from_engine(CopyEngine::new(sink, policy, src).run(src, dst))
+    let (result, failures) = CopyEngine::new(sink, policy, src).run_detailed(src, dst);
+    TransferOut::from_engine(result).with_failures(failures)
 }
 
 pub fn move_path(
@@ -127,20 +138,20 @@ pub fn move_path(
         Err(_) => {}
     }
 
-    let result = CopyEngine::new(sink, policy, src)
-        .run(src, dst)
-        .and_then(|stats| {
-            if stats.is_complete() {
-                if src.is_dir() {
-                    fs::remove_dir_all(src).map_err(CopyError::from)?;
-                } else {
-                    fs::remove_file(src).map_err(CopyError::from)?;
-                }
+    let (result, failures) = CopyEngine::new(sink, policy, src).run_detailed(src, dst);
+    let complete = |stats: &CopyStats| stats.is_complete() && failures.is_empty();
+    let result = result.and_then(|stats| {
+        if complete(&stats) {
+            if src.is_dir() {
+                fs::remove_dir_all(src).map_err(CopyError::from)?;
+            } else {
+                fs::remove_file(src).map_err(CopyError::from)?;
             }
-            Ok(stats)
-        });
-    let kept = matches!(&result, Ok(stats) if !stats.is_complete());
-    let mut out = TransferOut::from_engine(result);
+        }
+        Ok(stats)
+    });
+    let kept = matches!(&result, Ok(stats) if !complete(stats));
+    let mut out = TransferOut::from_engine(result).with_failures(failures);
     if kept {
         out.src_kept = Some(true);
     }

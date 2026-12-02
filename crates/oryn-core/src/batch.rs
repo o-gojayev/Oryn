@@ -1,12 +1,13 @@
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_size::path_size;
 use crate::services::fs_transfer::sink::ProgressSink;
-use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
+use crate::services::fs_transfer::{copy, move_path, FileFailure, OverwritePolicy, TransferOut};
 use crate::ui::rename::numbered_name;
 use crate::undo::Change;
 
@@ -44,7 +45,37 @@ impl BatchKind {
     }
 }
 
-#[derive(Default)]
+pub fn speed(bytes: u64, active: Duration) -> Option<u64> {
+    if bytes == 0 || active.is_zero() {
+        return None;
+    }
+    Some((bytes as f64 / active.as_secs_f64()) as u64).filter(|s| *s > 0)
+}
+
+pub fn time_left(remaining: u64, speed: u64) -> Option<Duration> {
+    if speed == 0 {
+        return None;
+    }
+    Some(Duration::from_secs(remaining.div_ceil(speed)))
+}
+
+struct Gate {
+    started: Instant,
+    paused_at: Option<Instant>,
+    paused_for: Duration,
+}
+
+impl Gate {
+    fn active(&self, now: Instant) -> Duration {
+        self.paused_at
+            .unwrap_or(now)
+            .saturating_duration_since(self.started)
+            .saturating_sub(self.paused_for)
+    }
+}
+
+type CopiedHook = Box<dyn Fn(&Path) + Send + Sync>;
+
 pub struct Progress {
     pub total: AtomicU64,
     pub done: AtomicU64,
@@ -54,15 +85,98 @@ pub struct Progress {
     file_total: AtomicU64,
     pub current: Mutex<String>,
     abort: AtomicBool,
+    verify: AtomicBool,
+    verifying: AtomicBool,
+    gate: Mutex<Gate>,
+    resumed: Condvar,
+    copied_hook: Mutex<Option<CopiedHook>>,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            total: AtomicU64::default(),
+            done: AtomicU64::default(),
+            bytes_total: AtomicU64::default(),
+            bytes_finished: AtomicU64::default(),
+            bytes_file: AtomicU64::default(),
+            file_total: AtomicU64::default(),
+            current: Mutex::default(),
+            abort: AtomicBool::default(),
+            verify: AtomicBool::default(),
+            verifying: AtomicBool::default(),
+            gate: Mutex::new(Gate {
+                started: Instant::now(),
+                paused_at: None,
+                paused_for: Duration::ZERO,
+            }),
+            resumed: Condvar::new(),
+            copied_hook: Mutex::new(None),
+        }
+    }
 }
 
 impl Progress {
     pub fn cancel(&self) {
         self.abort.store(true, Ordering::SeqCst);
+        let _gate = self.gate.lock();
+        self.resumed.notify_all();
     }
 
     pub fn is_cancelled(&self) -> bool {
         self.abort.load(Ordering::SeqCst)
+    }
+
+    pub fn pause(&self) {
+        let mut gate = self.gate.lock();
+        gate.paused_at.get_or_insert_with(Instant::now);
+    }
+
+    pub fn resume(&self) {
+        let mut gate = self.gate.lock();
+        if let Some(since) = gate.paused_at.take() {
+            gate.paused_for += since.elapsed();
+        }
+        self.resumed.notify_all();
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.gate.lock().paused_at.is_some()
+    }
+
+    pub fn wait_if_paused(&self) {
+        let mut gate = self.gate.lock();
+        while gate.paused_at.is_some() && !self.is_cancelled() {
+            self.resumed.wait(&mut gate);
+        }
+    }
+
+    pub fn active_time(&self) -> Duration {
+        self.gate.lock().active(Instant::now())
+    }
+
+    pub fn speed(&self) -> Option<u64> {
+        speed(self.bytes_done(), self.active_time())
+    }
+
+    pub fn time_left(&self) -> Option<Duration> {
+        let remaining = self
+            .bytes_total
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.bytes_done());
+        time_left(remaining, self.speed()?)
+    }
+
+    pub fn set_verify(&self, on: bool) {
+        self.verify.store(on, Ordering::Relaxed);
+    }
+
+    pub fn is_verifying(&self) -> bool {
+        self.verifying.load(Ordering::Relaxed)
+    }
+
+    pub fn on_copied(&self, hook: impl Fn(&Path) + Send + Sync + 'static) {
+        *self.copied_hook.lock() = Some(Box::new(hook));
     }
 
     pub fn bytes_done(&self) -> u64 {
@@ -98,6 +212,10 @@ impl ProgressSink for Progress {
             self.bytes_file.store(get("bytes"), Ordering::Relaxed);
             self.file_total.store(get("total"), Ordering::Relaxed);
         }
+        if matches!(kind, Some("verify") | Some("verified")) {
+            self.verifying
+                .store(kind == Some("verify"), Ordering::Relaxed);
+        }
         if matches!(kind, Some("done") | Some("skip")) {
             self.done.fetch_add(1, Ordering::Relaxed);
             let finished = self.file_total.swap(0, Ordering::Relaxed);
@@ -112,6 +230,26 @@ impl ProgressSink for Progress {
     fn is_aborted(&self) -> bool {
         self.is_cancelled()
     }
+
+    fn wait_if_paused(&self) {
+        Progress::wait_if_paused(self);
+    }
+
+    fn verify_copies(&self) -> bool {
+        self.verify.load(Ordering::Relaxed)
+    }
+
+    fn copied(&self, dst: &Path) {
+        if let Some(hook) = &*self.copied_hook.lock() {
+            hook(dst);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryItem {
+    pub src: PathBuf,
+    pub dst: PathBuf,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -119,6 +257,7 @@ pub struct BatchReport {
     pub done: usize,
     pub skipped: u64,
     pub failed: Vec<(String, String)>,
+    pub retry: Vec<RetryItem>,
     pub cancelled: bool,
     pub changes: Vec<Change>,
 }
@@ -188,6 +327,12 @@ pub fn run(
     run_renamed(kind, sources, dest_dir, policy, &[], progress)
 }
 
+struct Step<'a> {
+    src: &'a Path,
+    dir: Option<&'a Path>,
+    target: String,
+}
+
 pub fn run_renamed(
     kind: BatchKind,
     sources: &[PathBuf],
@@ -199,7 +344,58 @@ pub fn run_renamed(
     if kind == BatchKind::Compress {
         return compress(sources, dest_dir, progress);
     }
-    let summaries: Vec<_> = sources.iter().map(|s| path_size(s)).collect();
+    let steps: Vec<Step> = sources
+        .iter()
+        .map(|src| Step {
+            src,
+            dir: dest_dir,
+            target: renames
+                .iter()
+                .find(|(path, _)| path == src)
+                .map_or_else(|| name_of(src), |(_, new)| new.clone()),
+        })
+        .collect();
+    run_steps(kind, &steps, policy, progress)
+}
+
+pub fn retry(
+    kind: BatchKind,
+    items: &[RetryItem],
+    policy: OverwritePolicy,
+    progress: &Progress,
+) -> BatchReport {
+    let steps: Vec<Step> = items
+        .iter()
+        .map(|item| Step {
+            src: &item.src,
+            dir: item.dst.parent(),
+            target: name_of(&item.dst),
+        })
+        .collect();
+    run_steps(kind, &steps, policy, progress)
+}
+
+fn record_failures(report: &mut BatchReport, src: &Path, name: &str, failures: Vec<FileFailure>) {
+    for failure in failures {
+        let inside = failure.src.strip_prefix(src).unwrap_or(&failure.src);
+        report.failed.push((
+            Path::new(name).join(inside).to_string_lossy().into_owned(),
+            failure.error,
+        ));
+        report.retry.push(RetryItem {
+            src: failure.src,
+            dst: failure.dst,
+        });
+    }
+}
+
+fn run_steps(
+    kind: BatchKind,
+    steps: &[Step],
+    policy: OverwritePolicy,
+    progress: &Progress,
+) -> BatchReport {
+    let summaries: Vec<_> = steps.iter().map(|s| path_size(s.src)).collect();
     let sizes: Vec<u64> = summaries.iter().map(|s| s.files.max(1)).collect();
     if matches!(kind, BatchKind::Copy | BatchKind::Move) {
         progress
@@ -210,9 +406,11 @@ pub fn run_renamed(
         .total
         .store(sizes.iter().sum::<u64>().max(1), Ordering::Relaxed);
     let mut report = BatchReport::default();
-    for ((src, files), summary) in sources.iter().zip(sizes).zip(&summaries) {
+    for ((step, files), summary) in steps.iter().zip(sizes).zip(&summaries) {
+        let (src, dest_dir) = (step.src, step.dir);
         let summary_bytes = summary.bytes;
         let bytes_before = progress.bytes_finished.load(Ordering::Relaxed);
+        progress.wait_if_paused();
         if progress.is_cancelled() {
             report.cancelled = true;
             break;
@@ -225,11 +423,7 @@ pub fn run_renamed(
         let mut trashed: Option<Change> = None;
         let result: Result<Option<TransferOut>, String> = match (kind, dest_dir) {
             (BatchKind::Copy | BatchKind::Move, Some(dir)) => {
-                let target = renames
-                    .iter()
-                    .find(|(path, _)| path == src)
-                    .map_or_else(|| name.clone(), |(_, new)| new.clone());
-                let dst = destination(dir, src, &target, policy);
+                let dst = destination(dir, src, &step.target, policy);
                 if dst.starts_with(src) {
                     Err("can't put a folder inside itself".into())
                 } else {
@@ -262,22 +456,31 @@ pub fn run_renamed(
             }
         };
         match result {
-            Ok(Some(out)) if out.cancelled == Some(true) => {
-                report.cancelled = true;
-                break;
-            }
-            Ok(Some(out)) if !out.ok => report
-                .failed
-                .push((name, out.error.unwrap_or_else(|| "failed".into()))),
-            Ok(Some(out)) => {
-                report.skipped += out.skipped.unwrap_or(0);
-                if out.src_kept != Some(true) {
-                    report.done += 1;
+            Ok(Some(mut out)) => {
+                let clean = out.failures.is_empty();
+                record_failures(&mut report, src, &name, std::mem::take(&mut out.failures));
+                if out.cancelled == Some(true) {
+                    report.cancelled = true;
+                    break;
                 }
-                if out.skipped.unwrap_or(0) == 0 && out.src_kept != Some(true) && !replaced {
+                if !out.ok {
                     report
-                        .changes
-                        .extend(landed(kind, src, moved_to.as_deref()));
+                        .failed
+                        .push((name, out.error.unwrap_or_else(|| "failed".into())));
+                    report.retry.extend(moved_to.map(|dst| RetryItem {
+                        src: src.to_path_buf(),
+                        dst,
+                    }));
+                } else {
+                    report.skipped += out.skipped.unwrap_or(0);
+                    if out.src_kept != Some(true) && clean {
+                        report.done += 1;
+                    }
+                    if out.skipped.unwrap_or(0) == 0 && out.src_kept != Some(true) && !replaced {
+                        report
+                            .changes
+                            .extend(landed(kind, src, moved_to.as_deref()));
+                    }
                 }
             }
             Ok(None) => {
@@ -378,6 +581,7 @@ fn compress(sources: &[PathBuf], dest_dir: Option<&Path>, progress: &Progress) -
 mod tests {
     use super::*;
     use std::fs;
+    use std::sync::Arc;
 
     fn tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
@@ -699,5 +903,518 @@ mod tests {
             archive_target(&[src.join("a.txt")], &dst),
             dst.join("a.zip")
         );
+    }
+
+    fn flat(names: &[&str]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(src.join("folder")).unwrap();
+        fs::create_dir_all(dst.join("folder")).unwrap();
+        for name in names {
+            fs::write(src.join("folder").join(name), format!("data of {name}")).unwrap();
+        }
+        (tmp, src, dst)
+    }
+
+    fn age(path: &Path) {
+        filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(1_000_000_000, 0))
+            .unwrap();
+    }
+
+    fn mtime(path: &Path) -> i64 {
+        filetime::FileTime::from_last_modification_time(&fs::metadata(path).unwrap()).unix_seconds()
+    }
+
+    #[test]
+    fn speed_is_bytes_over_active_time() {
+        assert_eq!(speed(0, Duration::from_secs(1)), None);
+        assert_eq!(speed(100, Duration::ZERO), None);
+        assert_eq!(speed(1, Duration::from_secs(10)), None);
+        assert_eq!(speed(1000, Duration::from_secs(2)), Some(500));
+        assert_eq!(speed(1000, Duration::from_millis(500)), Some(2000));
+    }
+
+    #[test]
+    fn time_left_is_remaining_bytes_over_speed_rounded_up() {
+        assert_eq!(time_left(1000, 0), None);
+        assert_eq!(time_left(0, 100), Some(Duration::ZERO));
+        assert_eq!(time_left(1000, 100), Some(Duration::from_secs(10)));
+        assert_eq!(time_left(1001, 100), Some(Duration::from_secs(11)));
+    }
+
+    #[test]
+    fn active_time_leaves_out_the_time_spent_paused() {
+        let start = Instant::now();
+        let running = Gate {
+            started: start,
+            paused_at: None,
+            paused_for: Duration::from_secs(3),
+        };
+        assert_eq!(
+            running.active(start + Duration::from_secs(10)),
+            Duration::from_secs(7)
+        );
+        let paused = Gate {
+            started: start,
+            paused_at: Some(start + Duration::from_secs(10)),
+            paused_for: Duration::from_secs(2),
+        };
+        assert_eq!(
+            paused.active(start + Duration::from_secs(100)),
+            Duration::from_secs(8)
+        );
+        assert_eq!(running.active(start), Duration::ZERO);
+    }
+
+    #[test]
+    fn pause_freezes_the_clock_and_resume_restarts_it() {
+        let p = Progress::default();
+        assert!(!p.is_paused());
+        p.pause();
+        p.pause();
+        assert!(p.is_paused());
+        let frozen = p.active_time();
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(p.active_time(), frozen);
+        p.resume();
+        assert!(!p.is_paused());
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(p.active_time() > frozen);
+        p.resume();
+        assert!(!p.is_paused());
+    }
+
+    #[test]
+    fn speed_and_time_left_follow_the_bytes_done() {
+        let p = Progress::default();
+        assert_eq!(p.speed(), None);
+        assert_eq!(p.time_left(), None);
+        p.bytes_total.store(4_000_000, Ordering::Relaxed);
+        p.emit(serde_json::json!({"type": "file", "path": "x", "bytes": 1_000_000, "total": 4_000_000}));
+        std::thread::sleep(Duration::from_millis(20));
+        let speed = p.speed().unwrap();
+        assert!(speed > 0);
+        let left = p.time_left().unwrap();
+        assert!(left >= Duration::from_secs(3_000_000 / speed));
+        p.emit(serde_json::json!({"type": "file", "path": "x", "bytes": 9_000_000, "total": 4_000_000}));
+        assert_eq!(p.time_left(), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn wait_if_paused_blocks_until_resume_and_returns_at_once_when_running() {
+        let p = Arc::new(Progress::default());
+        p.wait_if_paused();
+        p.pause();
+        let waiter = {
+            let p = p.clone();
+            std::thread::spawn(move || p.wait_if_paused())
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!waiter.is_finished());
+        p.resume();
+        waiter.join().unwrap();
+    }
+
+    #[test]
+    fn cancel_wakes_a_paused_wait() {
+        let p = Arc::new(Progress::default());
+        p.pause();
+        let waiter = {
+            let p = p.clone();
+            std::thread::spawn(move || ProgressSink::wait_if_paused(&*p))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!waiter.is_finished());
+        p.cancel();
+        waiter.join().unwrap();
+        assert!(p.is_paused());
+    }
+
+    #[test]
+    fn a_paused_batch_copies_nothing_until_resumed() {
+        let (_tmp, src, dst) = tree();
+        let p = Progress::default();
+        p.pause();
+        let items = vec![src.join("a.txt"), src.join("folder")];
+        let report = std::thread::scope(|scope| {
+            let job = scope.spawn(|| {
+                run(
+                    BatchKind::Copy,
+                    &items,
+                    Some(&dst),
+                    OverwritePolicy::Overwrite,
+                    &p,
+                )
+            });
+            std::thread::sleep(Duration::from_millis(80));
+            assert!(!job.is_finished());
+            assert_eq!(fs::read_dir(&dst).unwrap().count(), 0);
+            p.resume();
+            job.join().unwrap()
+        });
+        assert_eq!(report.done, 2);
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "a");
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/inner/c.txt")).unwrap(),
+            "ccc"
+        );
+    }
+
+    #[test]
+    fn a_batch_paused_between_items_holds_nothing_open_and_reports_vanished_sources() {
+        let (_tmp, src, dst) = tree();
+        let p = Progress::default();
+        p.pause();
+        let items = vec![src.join("a.txt"), src.join("folder")];
+        let report = std::thread::scope(|scope| {
+            let job = scope.spawn(|| {
+                run(
+                    BatchKind::Copy,
+                    &items,
+                    Some(&dst),
+                    OverwritePolicy::Overwrite,
+                    &p,
+                )
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            fs::rename(src.join("a.txt"), src.join("moved.txt")).unwrap();
+            fs::remove_dir_all(src.join("folder")).unwrap();
+            p.resume();
+            job.join().unwrap()
+        });
+        assert_eq!(report.done, 0);
+        assert_eq!(report.failed.len(), 2);
+        assert!(!report.cancelled);
+        assert!(src.join("moved.txt").exists());
+    }
+
+    struct PauseAfterFirstFile {
+        finished: AtomicBool,
+        renamed: AtomicBool,
+        folder: PathBuf,
+        moved: PathBuf,
+    }
+
+    impl ProgressSink for PauseAfterFirstFile {
+        fn emit(&self, payload: Value) {
+            if payload["type"] == "done" {
+                self.finished.store(true, Ordering::SeqCst);
+            }
+        }
+
+        fn is_aborted(&self) -> bool {
+            false
+        }
+
+        fn wait_if_paused(&self) {
+            if self.finished.load(Ordering::SeqCst) && !self.renamed.swap(true, Ordering::SeqCst) {
+                fs::rename(&self.folder, &self.moved).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_job_paused_between_files_of_one_folder_holds_no_handle_on_it() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt", "c.txt"]);
+        let sink = PauseAfterFirstFile {
+            finished: AtomicBool::new(false),
+            renamed: AtomicBool::new(false),
+            folder: src.join("folder"),
+            moved: src.join("renamed"),
+        };
+        let out = copy(
+            &sink,
+            &src.join("folder"),
+            &dst.join("folder"),
+            OverwritePolicy::Overwrite,
+        );
+        assert!(sink.renamed.load(Ordering::SeqCst));
+        assert!(out.ok);
+        assert_eq!(out.failures.len(), 2);
+        assert_eq!(fs::read_dir(dst.join("folder")).unwrap().count(), 1);
+        assert!(src.join("renamed").is_dir());
+    }
+
+    #[test]
+    fn cancel_while_paused_stops_the_batch() {
+        let (_tmp, src, dst) = tree();
+        let p = Progress::default();
+        p.pause();
+        let items = vec![src.join("a.txt")];
+        let report = std::thread::scope(|scope| {
+            let job = scope.spawn(|| {
+                run(
+                    BatchKind::Copy,
+                    &items,
+                    Some(&dst),
+                    OverwritePolicy::Overwrite,
+                    &p,
+                )
+            });
+            std::thread::sleep(Duration::from_millis(50));
+            p.cancel();
+            job.join().unwrap()
+        });
+        assert!(report.cancelled);
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_failed_file_in_a_folder_does_not_stop_the_others_and_carries_what_retry_needs() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt", "c.txt"]);
+        fs::create_dir_all(dst.join("folder/b.txt")).unwrap();
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(
+            report.failed[0].0,
+            Path::new("folder").join("b.txt").to_string_lossy()
+        );
+        assert_eq!(
+            report.retry,
+            vec![RetryItem {
+                src: src.join("folder/b.txt"),
+                dst: dst.join("folder/b.txt"),
+            }]
+        );
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/a.txt")).unwrap(),
+            "data of a.txt"
+        );
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/c.txt")).unwrap(),
+            "data of c.txt"
+        );
+    }
+
+    #[test]
+    fn retry_copies_only_the_failed_files() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt", "c.txt"]);
+        fs::create_dir_all(dst.join("folder/b.txt")).unwrap();
+        let first = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(first.retry.len(), 1);
+        age(&dst.join("folder/a.txt"));
+        age(&dst.join("folder/c.txt"));
+        fs::remove_dir(dst.join("folder/b.txt")).unwrap();
+
+        let second = retry(
+            BatchKind::Copy,
+            &first.retry,
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+
+        assert_eq!(second.done, 1);
+        assert!(second.failed.is_empty(), "{:?}", second.failed);
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/b.txt")).unwrap(),
+            "data of b.txt"
+        );
+        assert_eq!(mtime(&dst.join("folder/a.txt")), 1_000_000_000);
+        assert_eq!(mtime(&dst.join("folder/c.txt")), 1_000_000_000);
+    }
+
+    #[test]
+    fn a_failed_top_level_file_is_retried_into_the_same_place_under_a_new_name() {
+        let (_tmp, src, dst) = flat(&[]);
+        fs::write(src.join("a.txt"), "a").unwrap();
+        fs::create_dir_all(dst.join("renamed.txt")).unwrap();
+        let first = run_renamed(
+            BatchKind::Copy,
+            &[src.join("a.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &[(src.join("a.txt"), "renamed.txt".into())],
+            &Progress::default(),
+        );
+        assert_eq!(first.failed.len(), 1);
+        assert_eq!(
+            first.retry,
+            vec![RetryItem {
+                src: src.join("a.txt"),
+                dst: dst.join("renamed.txt"),
+            }]
+        );
+        fs::remove_dir(dst.join("renamed.txt")).unwrap();
+        let second = retry(
+            BatchKind::Copy,
+            &first.retry,
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(second.done, 1);
+        assert_eq!(fs::read_to_string(dst.join("renamed.txt")).unwrap(), "a");
+    }
+
+    #[test]
+    fn a_failed_move_keeps_the_source_and_retry_moves_the_file() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
+        fs::write(dst.join("folder/keep.txt"), "keep").unwrap();
+        fs::create_dir_all(dst.join("folder/b.txt")).unwrap();
+        let first = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(first.done, 0);
+        assert_eq!(first.failed.len(), 1);
+        assert!(first.changes.is_empty());
+        assert!(src.join("folder/a.txt").exists());
+        assert!(src.join("folder/b.txt").exists());
+        fs::remove_dir(dst.join("folder/b.txt")).unwrap();
+
+        let second = retry(
+            BatchKind::Move,
+            &first.retry,
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+
+        assert_eq!(second.done, 1);
+        assert!(!src.join("folder/b.txt").exists());
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/b.txt")).unwrap(),
+            "data of b.txt"
+        );
+    }
+
+    #[test]
+    fn a_failure_that_has_no_destination_is_not_retried() {
+        let (_tmp, src, _dst) = tree();
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&src.join("folder/inner")),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.retry.is_empty());
+    }
+
+    fn corrupt_after_copy(p: &Progress, name: &'static str) {
+        p.on_copied(move |dst| {
+            if dst.file_name().is_some_and(|n| n == name) {
+                fs::write(dst, "corrupted").unwrap();
+            }
+        });
+    }
+
+    #[test]
+    fn verify_passes_good_copies() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
+        let p = Progress::default();
+        p.set_verify(true);
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &p,
+        );
+        assert_eq!(report.done, 1);
+        assert!(report.failed.is_empty());
+        assert!(!p.is_verifying());
+    }
+
+    #[test]
+    fn verify_reports_a_corrupted_copy_and_retry_fixes_it() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
+        let p = Progress::default();
+        p.set_verify(true);
+        corrupt_after_copy(&p, "b.txt");
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Skip,
+            &p,
+        );
+        assert_eq!(report.done, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].1, "the copy does not match the original");
+        assert!(!dst.join("folder/b.txt").exists());
+        assert_eq!(report.retry.len(), 1);
+
+        let again = Progress::default();
+        again.set_verify(true);
+        let second = retry(
+            BatchKind::Copy,
+            &report.retry,
+            OverwritePolicy::Skip,
+            &again,
+        );
+        assert_eq!(second.done, 1);
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/b.txt")).unwrap(),
+            "data of b.txt"
+        );
+    }
+
+    #[test]
+    fn without_verify_a_corrupted_copy_goes_unnoticed() {
+        let (_tmp, src, dst) = flat(&["a.txt"]);
+        let p = Progress::default();
+        corrupt_after_copy(&p, "a.txt");
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &p,
+        );
+        assert!(report.failed.is_empty());
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/a.txt")).unwrap(),
+            "corrupted"
+        );
+    }
+
+    #[test]
+    fn a_move_that_fails_verify_does_not_delete_the_source() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
+        fs::write(dst.join("folder/keep.txt"), "keep").unwrap();
+        let p = Progress::default();
+        p.set_verify(true);
+        corrupt_after_copy(&p, "a.txt");
+        let report = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &p,
+        );
+        assert_eq!(report.done, 0);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(
+            fs::read_to_string(src.join("folder/a.txt")).unwrap(),
+            "data of a.txt"
+        );
+        assert!(src.join("folder/b.txt").exists());
+    }
+
+    #[test]
+    fn the_verify_events_set_and_clear_the_verifying_flag() {
+        let p = Progress::default();
+        assert!(!p.is_verifying());
+        p.emit(serde_json::json!({"type": "verify", "path": "x"}));
+        assert!(p.is_verifying());
+        p.emit(serde_json::json!({"type": "verified"}));
+        assert!(!p.is_verifying());
     }
 }

@@ -3514,3 +3514,340 @@ fn each_folder_keeps_its_own_view_and_sort_across_panes_and_a_restart(cx: &mut T
     assert_eq!(folder_view(cx, &ws, 0), defaults);
     assert_eq!(folder_view(cx, &ws, 1), list_by_name_desc);
 }
+
+fn start_copy(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    name: &str,
+) {
+    cursor_to(cx, ws, name);
+    send(cx, window, crate::actions::CopyToOther);
+    dispatch_now(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+    if overlays(cx, ws).contains(&"dialog") {
+        dispatch_now(cx, window, crate::actions::ConfirmPrompt);
+    }
+}
+
+fn job_progress(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+) -> std::sync::Arc<oryn_core::batch::Progress> {
+    cx.update(|cx| ws.read(cx).job_progress_for_test())
+        .expect("a job is running")
+}
+
+fn job_view(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> crate::workspace::JobView {
+    cx.update(|cx| ws.read(cx).job_view_for_test())
+        .expect("a job is running")
+}
+
+fn failed_lines(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<Vec<String>> {
+    cx.update(|cx| ws.read(cx).failed_lines_for_test())
+}
+
+fn age_file(path: &Path) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000))
+        .unwrap();
+}
+
+fn modified_secs(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+fn tree_of(a: &Path, name: &str, files: &[&str]) -> PathBuf {
+    let dir = a.join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in files {
+        std::fs::write(dir.join(file), format!("contents of {file}")).unwrap();
+    }
+    dir
+}
+
+fn read_tree(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| {
+            let e = e.unwrap();
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                std::fs::read(e.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[gpui_kit::test]
+fn a_paused_copy_waits_and_the_bytes_match_when_it_finishes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let big = a.join("big");
+    std::fs::create_dir_all(&big).unwrap();
+    for n in 0..300 {
+        let bytes: Vec<u8> = (0..4096).map(|i| ((i + n) % 251) as u8).collect();
+        std::fs::write(big.join(format!("file-{n:03}.bin")), bytes).unwrap();
+    }
+    let huge: Vec<u8> = (0..3 * 1024 * 1024).map(|i| (i % 249) as u8).collect();
+    std::fs::write(big.join("huge.bin"), huge).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let release = crate::workspace::hold_next_job();
+    start_copy(cx, window, &ws, "big");
+
+    let progress = job_progress(cx, &ws);
+    assert_eq!(job_view(cx, &ws).title, "Copying\u{2026}");
+    click(cx, window, "job-pause");
+    assert!(progress.is_paused());
+    assert_eq!(job_view(cx, &ws).title, "Paused");
+    frame(cx, window);
+    let resumed = std::thread::spawn({
+        let progress = progress.clone();
+        let target = b.join("big");
+        move || {
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!target.exists(), "a paused job copied something");
+            progress.resume();
+        }
+    });
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    resumed.join().unwrap();
+
+    assert!(cx.update(|cx| ws.read(cx).job_view_for_test()).is_none());
+    assert_eq!(read_tree(&b.join("big")), read_tree(&big));
+    assert_eq!(failed_lines(cx, &ws), None);
+}
+
+#[gpui_kit::test]
+fn the_pause_button_toggles_and_a_job_keeps_no_state_after_it_ends(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    let release = crate::workspace::hold_next_job();
+    start_copy(cx, window, &ws, "notes.txt");
+    let progress = job_progress(cx, &ws);
+    click(cx, window, "job-pause");
+    assert!(progress.is_paused());
+    click(cx, window, "job-pause");
+    assert!(!progress.is_paused());
+    assert_eq!(job_view(cx, &ws).title, "Copying\u{2026}");
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "hello"
+    );
+}
+
+#[gpui_kit::test]
+fn the_progress_line_shows_the_file_bytes_speed_and_time_left(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    let release = crate::workspace::hold_next_job();
+    start_copy(cx, window, &ws, "notes.txt");
+    let progress = job_progress(cx, &ws);
+    for selector in ["job-file", "job-bytes", "job-title"] {
+        bounds_of(cx, window, selector);
+    }
+    let mut v = VisualTestContext::from_window(window, cx);
+    assert!(v.debug_bounds("job-speed").is_none());
+    assert!(v.debug_bounds("job-eta").is_none());
+
+    progress
+        .bytes_total
+        .store(4_000_000, std::sync::atomic::Ordering::Relaxed);
+    oryn_core::services::fs_transfer::sink::ProgressSink::emit(
+        &*progress,
+        serde_json::json!({"type": "file", "path": "movie.mkv", "bytes": 1_000_000, "total": 4_000_000}),
+    );
+    std::thread::sleep(Duration::from_millis(30));
+    let view = job_view(cx, &ws);
+    assert_eq!(view.file, "movie.mkv");
+    assert_eq!(view.bytes, "977 kB of 3.8 MB");
+    assert!(
+        view.speed.as_deref().is_some_and(|s| s.ends_with("/s")),
+        "{:?}",
+        view.speed
+    );
+    assert!(
+        view.eta.as_deref().is_some_and(|s| s.ends_with(" left")),
+        "{:?}",
+        view.eta
+    );
+    for selector in ["job-speed", "job-eta"] {
+        bounds_of(cx, window, selector);
+    }
+
+    progress.pause();
+    let paused = job_view(cx, &ws);
+    assert_eq!((paused.speed, paused.eta), (None, None));
+    progress.resume();
+    release.send(()).unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_failed_file_is_listed_and_retry_copies_only_that_file(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    tree_of(&a, "tree", &["x.txt", "y.txt", "z.txt"]);
+    std::fs::create_dir_all(b.join("tree/y.txt")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    start_copy(cx, window, &ws, "tree");
+    cx.run_until_parked();
+
+    let lines = failed_lines(cx, &ws).expect("the failed list is shown");
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].starts_with(
+            &Path::new("tree")
+                .join("y.txt")
+                .to_string_lossy()
+                .into_owned()
+        ),
+        "{lines:?}"
+    );
+    frame(cx, window);
+    bounds_of(cx, window, "job-failed");
+    assert_eq!(
+        std::fs::read_to_string(b.join("tree/x.txt")).unwrap(),
+        "contents of x.txt"
+    );
+    age_file(&b.join("tree/x.txt"));
+    age_file(&b.join("tree/z.txt"));
+
+    std::fs::remove_dir(b.join("tree/y.txt")).unwrap();
+    click(cx, window, "job-retry");
+    cx.run_until_parked();
+
+    assert_eq!(failed_lines(cx, &ws), None);
+    assert_eq!(
+        std::fs::read_to_string(b.join("tree/y.txt")).unwrap(),
+        "contents of y.txt"
+    );
+    assert_eq!(modified_secs(&b.join("tree/x.txt")), 1_000_000_000);
+    assert_eq!(modified_secs(&b.join("tree/z.txt")), 1_000_000_000);
+    frame(cx, window);
+    let mut v = VisualTestContext::from_window(window, cx);
+    assert!(v.debug_bounds("job-failed").is_none());
+}
+
+#[gpui_kit::test]
+fn skip_closes_the_failed_list_and_a_second_failure_keeps_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    tree_of(&a, "tree", &["x.txt", "y.txt"]);
+    std::fs::create_dir_all(b.join("tree/y.txt")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    start_copy(cx, window, &ws, "tree");
+    cx.run_until_parked();
+    assert_eq!(failed_lines(cx, &ws).map(|l| l.len()), Some(1));
+
+    click(cx, window, "job-retry");
+    cx.run_until_parked();
+    assert_eq!(failed_lines(cx, &ws).map(|l| l.len()), Some(1));
+
+    click(cx, window, "job-skip-failed");
+    assert_eq!(failed_lines(cx, &ws), None);
+    frame(cx, window);
+    let mut v = VisualTestContext::from_window(window, cx);
+    assert!(v.debug_bounds("job-failed").is_none());
+    assert!(b.join("tree/y.txt").is_dir());
+}
+
+#[gpui_kit::test]
+fn the_failed_list_shows_fifty_and_counts_the_rest(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let names: Vec<String> = (0..53).map(|n| format!("f{n:02}.txt")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    tree_of(&a, "many", &refs);
+    for name in &names {
+        std::fs::create_dir_all(b.join("many").join(name)).unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    start_copy(cx, window, &ws, "many");
+    cx.run_until_parked();
+    let lines = failed_lines(cx, &ws).unwrap();
+    assert_eq!(lines.len(), 51);
+    assert_eq!(lines[50], "and 3 more");
+}
+
+fn corrupt_next_copy(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &'static str) {
+    job_progress(cx, ws).on_copied(move |dst| {
+        if dst.file_name().is_some_and(|n| n == name) {
+            std::fs::write(dst, "corrupted").unwrap();
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn verify_after_copy_catches_a_corrupted_copy_and_retry_repairs_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    tree_of(&a, "tree", &["x.txt", "y.txt"]);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "settings-verify");
+    click(cx, window, "btn-settings-done");
+
+    let release = crate::workspace::hold_next_job();
+    start_copy(cx, window, &ws, "tree");
+    corrupt_next_copy(cx, &ws, "y.txt");
+    release.send(()).unwrap();
+    cx.run_until_parked();
+
+    let lines = failed_lines(cx, &ws).expect("the mismatch is reported");
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].ends_with("the copy does not match the original"),
+        "{lines:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.join("tree/x.txt")).unwrap(),
+        "contents of x.txt"
+    );
+    assert!(!b.join("tree/y.txt").exists());
+
+    click(cx, window, "job-retry");
+    cx.run_until_parked();
+    assert_eq!(failed_lines(cx, &ws), None);
+    assert_eq!(
+        std::fs::read_to_string(b.join("tree/y.txt")).unwrap(),
+        "contents of y.txt"
+    );
+}
+
+#[gpui_kit::test]
+fn without_verify_a_corrupted_copy_is_not_noticed(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    tree_of(&a, "tree", &["x.txt"]);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "settings-verify");
+    click(cx, window, "settings-verify");
+    click(cx, window, "btn-settings-done");
+
+    let release = crate::workspace::hold_next_job();
+    start_copy(cx, window, &ws, "tree");
+    corrupt_next_copy(cx, &ws, "x.txt");
+    release.send(()).unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(failed_lines(cx, &ws), None);
+    assert_eq!(
+        std::fs::read_to_string(b.join("tree/x.txt")).unwrap(),
+        "corrupted"
+    );
+}

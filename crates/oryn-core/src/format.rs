@@ -18,6 +18,15 @@ pub fn fmt_size(bytes: Option<u64>) -> String {
     }
 }
 
+pub fn fmt_duration(span: std::time::Duration) -> String {
+    let secs = span.as_secs();
+    match secs {
+        0..=59 => format!("{secs}s"),
+        60..=3599 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
+    }
+}
+
 pub fn rfc3339_millis(mtime: &str) -> i64 {
     DateTime::parse_from_rfc3339(mtime)
         .map(|d| d.timestamp_millis())
@@ -69,6 +78,20 @@ mod tests {
     fn rfc3339_millis_parses_or_falls_back_to_zero() {
         assert_eq!(rfc3339_millis("1970-01-01T00:00:01Z"), 1000);
         assert_eq!(rfc3339_millis(""), 0);
+    }
+
+    #[test]
+    fn durations_read_as_seconds_minutes_or_hours() {
+        use std::time::Duration;
+        assert_eq!(fmt_duration(Duration::from_secs(0)), "0s");
+        assert_eq!(fmt_duration(Duration::from_secs(59)), "59s");
+        assert_eq!(fmt_duration(Duration::from_secs(60)), "1m 00s");
+        assert_eq!(fmt_duration(Duration::from_secs(125)), "2m 05s");
+        assert_eq!(fmt_duration(Duration::from_secs(3600)), "1h 00m");
+        assert_eq!(
+            fmt_duration(Duration::from_secs(3 * 3600 + 25 * 60 + 9)),
+            "3h 25m"
+        );
     }
 
     #[test]

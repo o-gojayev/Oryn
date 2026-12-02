@@ -1,4 +1,5 @@
 use serde_json::json;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -62,11 +63,21 @@ impl From<std::io::Error> for CopyError {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileFailure {
+    pub src: PathBuf,
+    pub dst: PathBuf,
+    pub error: String,
+}
+
+pub const MISMATCH: &str = "the copy does not match the original";
+
 pub struct CopyEngine<'a> {
     sink: &'a dyn ProgressSink,
     policy: OverwritePolicy,
     rel_base: PathBuf,
     stats: CopyStats,
+    failures: Vec<FileFailure>,
 }
 
 impl<'a> CopyEngine<'a> {
@@ -76,13 +87,19 @@ impl<'a> CopyEngine<'a> {
             policy,
             rel_base: rel_base.to_path_buf(),
             stats: CopyStats::default(),
+            failures: Vec::new(),
         }
     }
 
-    pub fn run(mut self, src: &Path, dst: &Path) -> Result<CopyStats, CopyError> {
-        Self::guard_dst_not_inside_src(src, dst)?;
-        self.copy_tree(src, dst)?;
-        Ok(self.stats)
+    pub fn run_detailed(
+        mut self,
+        src: &Path,
+        dst: &Path,
+    ) -> (Result<CopyStats, CopyError>, Vec<FileFailure>) {
+        let result = Self::guard_dst_not_inside_src(src, dst)
+            .and_then(|_| self.copy_tree(src, dst))
+            .map(|_| self.stats);
+        (result, self.failures)
     }
 
     fn guard_dst_not_inside_src(src: &Path, dst: &Path) -> Result<(), CopyError> {
@@ -113,6 +130,7 @@ impl<'a> CopyEngine<'a> {
     }
 
     fn check_abort(&self) -> Result<(), CopyError> {
+        self.sink.wait_if_paused();
         if self.sink.is_aborted() {
             return Err(CopyError::Aborted);
         }
@@ -153,9 +171,19 @@ impl<'a> CopyEngine<'a> {
         }
 
         fs::create_dir_all(dst)?;
-        for entry in fs::read_dir(src)? {
-            let entry = entry?;
-            self.copy_tree(&src.join(entry.file_name()), &dst.join(entry.file_name()))?;
+        let names = fs::read_dir(src)?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<Result<Vec<_>, _>>()?;
+        for name in names {
+            let (from, to) = (src.join(&name), dst.join(&name));
+            match self.copy_tree(&from, &to) {
+                Err(CopyError::Failed(error)) => self.failures.push(FileFailure {
+                    src: from,
+                    dst: to,
+                    error,
+                }),
+                other => other?,
+            }
         }
         preserve_metadata(&meta, dst);
         Ok(())
@@ -214,11 +242,43 @@ impl<'a> CopyEngine<'a> {
         }
 
         self.copy_file_with_progress(src, dst)?;
+        self.sink.copied(dst);
+        self.verify(src, dst)?;
         preserve_metadata(meta, dst);
         self.stats.copied += 1;
         self.sink
             .emit(json!({"type": "done", "path": Self::name_of(src)}));
         Ok(())
+    }
+
+    fn verify(&self, src: &Path, dst: &Path) -> Result<(), CopyError> {
+        if !self.sink.verify_copies() {
+            return Ok(());
+        }
+        self.sink
+            .emit(json!({"type": "verify", "path": Self::name_of(src)}));
+        let sums = self.sha256(src).and_then(|a| Ok((a, self.sha256(dst)?)));
+        self.sink.emit(json!({"type": "verified"}));
+        let (original, copy) = sums?;
+        if original == copy {
+            return Ok(());
+        }
+        let _ = fs::remove_file(dst);
+        Err(CopyError::Failed(MISMATCH.to_string()))
+    }
+
+    fn sha256(&self, path: &Path) -> Result<String, CopyError> {
+        let mut file = fs::File::open(path)?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            self.check_abort()?;
+            let read = file.read(&mut buf)?;
+            if read == 0 {
+                return Ok(hex::encode(hasher.finalize()));
+            }
+            hasher.update(&buf[..read]);
+        }
     }
 
     fn copy_file_with_progress(&self, src: &Path, dst: &Path) -> Result<(), CopyError> {
@@ -266,6 +326,23 @@ impl<'a> CopyEngine<'a> {
         let mut writer = root
             .create_file(Path::new(dst_name), None)
             .map_err(|e| CopyError::Failed(e.to_string()))?;
+        let streamed = self.stream(&mut reader, &mut writer, src, name, rel, total);
+        if streamed.is_err() {
+            drop(writer);
+            let _ = fs::remove_file(dst);
+        }
+        streamed
+    }
+
+    fn stream(
+        &self,
+        reader: &mut fs::File,
+        writer: &mut impl Write,
+        src: &Path,
+        name: &str,
+        rel: &str,
+        total: u64,
+    ) -> Result<(), CopyError> {
         let mut buf = vec![0u8; 256 * 1024];
         let mut done = 0u64;
 
@@ -373,23 +450,63 @@ mod tests {
     #[derive(Default)]
     struct TestSink {
         aborted: AtomicBool,
+        verify: AtomicBool,
+        abort_on_verify: AtomicBool,
         events: Mutex<Vec<Value>>,
     }
 
     impl ProgressSink for TestSink {
         fn emit(&self, payload: Value) {
+            if payload["type"] == "verify" && self.abort_on_verify.load(Ordering::SeqCst) {
+                self.aborted.store(true, Ordering::SeqCst);
+            }
             self.events.lock().unwrap().push(payload);
         }
         fn is_aborted(&self) -> bool {
             self.aborted.load(Ordering::SeqCst)
         }
+        fn verify_copies(&self) -> bool {
+            self.verify.load(Ordering::SeqCst)
+        }
+    }
+
+    struct HoldAt {
+        calls: std::sync::atomic::AtomicUsize,
+        at: usize,
+        reached: Mutex<std::sync::mpsc::Sender<()>>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl ProgressSink for HoldAt {
+        fn emit(&self, _: Value) {}
+        fn is_aborted(&self) -> bool {
+            false
+        }
+        fn wait_if_paused(&self) {
+            if self.calls.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+                self.reached.lock().unwrap().send(()).unwrap();
+                self.release.lock().unwrap().recv().unwrap();
+            }
+        }
+    }
+
+    struct AbortAfter {
+        checks: std::sync::atomic::AtomicUsize,
+        limit: usize,
+    }
+
+    impl ProgressSink for AbortAfter {
+        fn emit(&self, _: Value) {}
+        fn is_aborted(&self) -> bool {
+            self.checks.fetch_add(1, Ordering::SeqCst) >= self.limit
+        }
     }
 
     fn run_copy(src: &Path, dst: &Path, policy: OverwritePolicy) -> CopyStats {
         let sink = TestSink::default();
-        CopyEngine::new(&sink, policy, src)
-            .run(src, dst)
-            .expect("copy should succeed")
+        let (result, failures) = CopyEngine::new(&sink, policy, src).run_detailed(src, dst);
+        assert!(failures.is_empty(), "{failures:?}");
+        result.expect("copy should succeed")
     }
 
     #[test]
@@ -495,7 +612,8 @@ mod tests {
         let sink = TestSink::default();
         sink.aborted.store(true, Ordering::SeqCst);
         let err = CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src)
-            .run(&src, &tmp.path().join("dst"))
+            .run_detailed(&src, &tmp.path().join("dst"))
+            .0
             .unwrap_err();
         assert!(matches!(err, CopyError::Aborted));
     }
@@ -511,7 +629,8 @@ mod tests {
 
         let sink = TestSink::default();
         let stats = CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path())
-            .run(&src, &dst)
+            .run_detailed(&src, &dst)
+            .0
             .unwrap();
 
         assert_eq!(stats.copied, 1);
@@ -566,5 +685,124 @@ mod tests {
             last_event.unwrap().get("bytes").and_then(|b| b.as_u64()),
             Some(data.len() as u64)
         );
+    }
+
+    #[test]
+    fn a_file_paused_mid_stream_keeps_a_partial_copy_until_resumed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("big.bin");
+        let dst = tmp.path().join("out.bin");
+        let data: Vec<u8> = (0..4 * 1024 * 1024).map(|i| (i % 251) as u8).collect();
+        fs::write(&src, &data).unwrap();
+        let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let sink = HoldAt {
+            calls: Default::default(),
+            at: 6,
+            reached: Mutex::new(reached_tx),
+            release: Mutex::new(release_rx),
+        };
+        std::thread::scope(|scope| {
+            let copying = scope.spawn(|| {
+                CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path())
+                    .copy_file_buffered(
+                        &src,
+                        &dst,
+                        tmp.path(),
+                        "big.bin",
+                        "big.bin",
+                        data.len() as u64,
+                    )
+                    .unwrap();
+            });
+            reached_rx.recv().unwrap();
+            let partial = fs::metadata(&dst).unwrap().len();
+            assert!(partial > 0 && partial < data.len() as u64, "{partial}");
+            release_tx.send(()).unwrap();
+            copying.join().unwrap();
+        });
+        assert_eq!(fs::read(&dst).unwrap(), data);
+    }
+
+    #[test]
+    fn a_copy_cut_short_leaves_no_partial_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("big.bin");
+        let dst = tmp.path().join("out.bin");
+        fs::write(&src, vec![7u8; 2 * 1024 * 1024]).unwrap();
+        let sink = AbortAfter {
+            checks: Default::default(),
+            limit: 4,
+        };
+        let err = CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path())
+            .copy_file_buffered(
+                &src,
+                &dst,
+                tmp.path(),
+                "big.bin",
+                "big.bin",
+                2 * 1024 * 1024,
+            )
+            .unwrap_err();
+        assert!(matches!(err, CopyError::Aborted));
+        assert!(!dst.exists());
+    }
+
+    #[test]
+    fn a_failed_file_is_listed_and_the_rest_are_copied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(dst.join("sub/b.txt")).unwrap();
+        for name in ["a.txt", "sub/b.txt", "sub/c.txt"] {
+            fs::write(src.join(name), name).unwrap();
+        }
+        let sink = TestSink::default();
+        let (result, failures) =
+            CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src).run_detailed(&src, &dst);
+        assert_eq!(result.unwrap().copied, 2);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].src, src.join("sub/b.txt"));
+        assert_eq!(failures[0].dst, dst.join("sub/b.txt"));
+        assert_eq!(fs::read(dst.join("sub/c.txt")).unwrap(), b"sub/c.txt");
+    }
+
+    #[test]
+    fn verify_hashes_each_copied_file_and_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        fs::write(src.join("empty.txt"), b"").unwrap();
+        let sink = TestSink::default();
+        sink.verify.store(true, Ordering::SeqCst);
+        let (result, failures) =
+            CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src).run_detailed(&src, &dst);
+        assert_eq!(result.unwrap().copied, 2);
+        assert!(failures.is_empty());
+        let kinds: Vec<String> = sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["type"].as_str().map(str::to_string))
+            .filter(|t| t.starts_with("verif"))
+            .collect();
+        assert_eq!(kinds, ["verify", "verified", "verify", "verified"]);
+    }
+
+    #[test]
+    fn a_cancel_during_verify_stops_the_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("a.txt");
+        fs::write(&src, b"alpha").unwrap();
+        let sink = TestSink::default();
+        sink.verify.store(true, Ordering::SeqCst);
+        sink.abort_on_verify.store(true, Ordering::SeqCst);
+        let (result, _) = CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path())
+            .run_detailed(&src, &tmp.path().join("b.txt"));
+        assert!(matches!(result, Err(CopyError::Aborted)));
     }
 }

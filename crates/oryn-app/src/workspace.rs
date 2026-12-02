@@ -37,6 +37,8 @@ mod watch;
 
 use dialog::Dialog;
 use jobs::Job;
+#[cfg(test)]
+pub use jobs::{JobView, hold_next_job};
 
 const TRAFFIC_LIGHTS: f32 = 78.0;
 
@@ -61,6 +63,7 @@ pub struct Workspace {
     dialog_error: Option<SharedString>,
     dialog_focus: FocusHandle,
     job: Option<Job>,
+    failed: Option<jobs::Failed>,
     menu: Option<menu::Menu>,
     batch: Option<batch_rename::BatchRename>,
     palette: Option<palette::CommandPalette>,
@@ -249,6 +252,7 @@ impl Workspace {
             dialog_error: None,
             dialog_focus: cx.focus_handle(),
             job: None,
+            failed: None,
             menu: None,
             batch: None,
             palette: None,
@@ -1835,6 +1839,7 @@ impl Workspace {
                     .child(self.render_status(&p, cx)),
             )
             .children(self.render_job(&p, cx))
+            .children(self.render_failed(&p, cx))
             .children(self.render_batch_rename(&p, cx))
             .children(self.render_palette(&p, cx))
             .children(self.render_settings(&p, cx))
