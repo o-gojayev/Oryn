@@ -178,3 +178,88 @@ fn select_all_in_the_first_column_marks_only_the_rows_shown(cx: &mut TestAppCont
     send(cx, window, crate::actions::MarkAll);
     assert!(marked(cx, &ws).is_empty());
 }
+
+const ALL: [&str; 9] = [
+    "invoice-01.pdf",
+    "invoice-02.pdf",
+    "invoice-03.pdf",
+    "notes.txt",
+    "photo-01.jpg",
+    "photo-02.jpg",
+    "photo-03.jpg",
+    "photo-04.jpg",
+    "scan.jpg",
+];
+
+const KEPT: [&str; 6] = [
+    "notes.txt",
+    "photo-01.jpg",
+    "photo-02.jpg",
+    "photo-03.jpg",
+    "photo-04.jpg",
+    "scan.jpg",
+];
+
+fn names_in(dir: &Path) -> Vec<String> {
+    sorted(
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect(),
+    )
+}
+
+fn finish(cx: &mut TestAppContext, ws: &Entity<Workspace>) {
+    cx.run_until_parked();
+    settle(cx, ws, 0);
+    settle(cx, ws, 1);
+}
+
+#[gpui_kit::test]
+fn copy_after_select_all_under_a_filter_copies_only_the_rows_shown(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = files();
+    let (window, ws) = open(cx, &a, &b);
+    filter(cx, &ws, "invoice");
+
+    send(cx, window, crate::actions::MarkAll);
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    finish(cx, &ws);
+
+    assert_eq!(names_in(&b), INVOICES);
+    assert_eq!(names_in(&a), ALL);
+}
+
+#[gpui_kit::test]
+fn move_after_select_all_under_a_filter_moves_only_the_rows_shown(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = files();
+    let (window, ws) = open(cx, &a, &b);
+    filter(cx, &ws, "invoice");
+
+    send(cx, window, crate::actions::MarkAll);
+    send(cx, window, crate::actions::MoveToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    finish(cx, &ws);
+
+    assert_eq!(names_in(&b), INVOICES);
+    assert_eq!(names_in(&a), KEPT);
+}
+
+#[gpui_kit::test]
+fn delete_after_select_all_under_a_filter_deletes_only_the_rows_shown(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = files();
+    let (window, ws) = open(cx, &a, &b);
+    filter(cx, &ws, "invoice");
+
+    send(cx, window, crate::actions::MarkAll);
+    send(cx, window, crate::actions::DeletePermanently);
+    assert!(overlays(cx, &ws).contains(&"dialog"));
+    send(cx, window, crate::actions::ConfirmPrompt);
+    finish(cx, &ws);
+
+    assert_eq!(names_in(&a), KEPT);
+    assert!(names_in(&b).is_empty());
+}
