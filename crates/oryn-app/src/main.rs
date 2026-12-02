@@ -17,6 +17,7 @@ mod tooltip;
 #[cfg(test)]
 mod ui_tests;
 mod update;
+mod view_store;
 mod workspace;
 
 use std::path::PathBuf;

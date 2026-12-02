@@ -48,6 +48,8 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("package-open", "Extract Here", "", || Box::new(ExtractHere)),
     ("clipboard", "Copy Path", "", || Box::new(CopyPath)),
     ("refresh-cw", "Refresh", "Ctrl+R", || Box::new(RefreshPanes)),
+    ("undo-2", "Undo", "Ctrl+Z", || Box::new(Undo)),
+    ("redo-2", "Redo", "Ctrl+Shift+Z", || Box::new(Redo)),
     ("list-checks", "Select by Mask", "Alt+S", || {
         Box::new(SelectByMask)
     }),
@@ -66,6 +68,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("files", "List View", "Ctrl+1", || Box::new(ViewList)),
     ("files", "Grid View", "Ctrl+2", || Box::new(ViewGrid)),
     ("files", "Column View", "Ctrl+3", || Box::new(ViewColumns)),
+    ("refresh-cw", "Reset View for This Folder", "", || {
+        Box::new(ResetFolderView)
+    }),
     ("folder-plus", "New Tab", "Ctrl+T", || Box::new(NewTab)),
     ("x", "Close Tab", "Ctrl+W", || Box::new(CloseTab)),
     ("files", "Dual or Single Pane", "Ctrl+\\", || {
@@ -213,6 +218,16 @@ impl Workspace {
         self.focus_pane(self.active, window, cx);
     }
 
+    #[cfg(test)]
+    pub fn palette_input(&self) -> Option<Entity<InputState>> {
+        self.palette.as_ref().map(|p| p.input.clone())
+    }
+
+    #[cfg(test)]
+    pub fn run_palette_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_palette(window, cx);
+    }
+
     fn run_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.palette else {
             return;
@@ -240,6 +255,18 @@ impl Workspace {
         {
             p.selected = (p.selected as isize + delta).rem_euclid(n as isize) as usize;
             cx.notify();
+        }
+    }
+
+    fn command_label(&self, label: &str) -> String {
+        match label {
+            "Undo" => self
+                .undo_label()
+                .map_or("Undo".into(), |l| format!("Undo {l}")),
+            "Redo" => self
+                .redo_label()
+                .map_or("Redo".into(), |l| format!("Redo {l}")),
+            _ => label.into(),
         }
     }
 
@@ -279,11 +306,12 @@ impl Workspace {
                 .enumerate()
                 .map(|(row, &ix)| {
                     let (name, label, keys, _) = COMMANDS[ix];
+                    let label = self.command_label(label);
                     let on = row == pal.selected;
                     div()
                         .id(("cmd", ix))
                         .role(Role::ListBoxOption)
-                        .aria_label(label)
+                        .aria_label(label.clone())
                         .aria_selected(on)
                         .flex()
                         .items_center()

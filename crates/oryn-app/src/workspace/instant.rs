@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use oryn_core::name_index::{Hit, NameIndex, parse_query};
+use oryn_core::name_index::{Hit, MAX_ENTRIES, NameIndex, parse_query};
 use oryn_core::services::fs_watcher::FsWatcherService;
 use parking_lot::Mutex;
 
@@ -18,13 +18,26 @@ use crate::theme::{Palette, black_alpha, hex, white_alpha};
 const LIMIT: usize = 50;
 const POLL: Duration = Duration::from_millis(200);
 
+static CAP: AtomicUsize = AtomicUsize::new(MAX_ENTRIES);
+
 #[cfg(test)]
-pub static BUILDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub static BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+pub fn set_cap(cap: usize) {
+    CAP.store(cap, Ordering::Relaxed);
+}
 
 pub struct Instant {
     root: PathBuf,
     hidden: bool,
     index: Option<NameIndex>,
+    indexed: bool,
+    watching: bool,
+    truncated: bool,
+    incomplete: bool,
+    scroll: ScrollHandle,
+    _refresh: Option<Task<()>>,
     _service: FsWatcherService,
     dirty: Arc<Mutex<HashSet<PathBuf>>>,
     cancel: Arc<AtomicBool>,
@@ -58,7 +71,7 @@ impl Workspace {
                 instant.error = None;
             }
         } else {
-            self.sync_instant(cx);
+            self.sync_instant(true, cx);
             for instant in self.instant.iter_mut() {
                 instant.highlight = 0;
             }
@@ -67,15 +80,20 @@ impl Workspace {
         cx.notify();
     }
 
-    fn sync_instant(&mut self, cx: &mut Context<Self>) {
+    fn scope(&self, cx: &App) -> Option<(PathBuf, bool)> {
         let pane = self.active_pane().read(cx);
-        let target = (!pane.in_remote() && !pane.in_archive())
-            .then(|| (pane.path.clone(), pane.show_hidden));
+        (!pane.in_remote() && !pane.in_archive()).then(|| (pane.path.clone(), pane.show_hidden))
+    }
+
+    fn sync_instant(&mut self, build: bool, cx: &mut Context<Self>) {
+        let target = self.scope(cx);
         let current = self.instant.as_ref().map(|i| (i.root.clone(), i.hidden));
         if current == target {
             return;
         }
-        self.instant = target.map(|(root, hidden)| Self::start_instant(root, hidden, cx));
+        self.instant = target
+            .filter(|_| build)
+            .map(|(root, hidden)| Self::start_instant(root, hidden, cx));
     }
 
     fn start_instant(root: PathBuf, hidden: bool, cx: &mut Context<Self>) -> Instant {
@@ -84,17 +102,25 @@ impl Workspace {
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let walk_root = root.clone();
-        let build = cx.background_spawn(async move {
-            NameIndex::build(&walk_root, hidden, &|| stop.load(Ordering::Relaxed))
-        });
         let dirty = Arc::new(Mutex::new(HashSet::new()));
         let service = FsWatcherService::default();
         service.set_sink(Arc::new(Collect(dirty.clone())));
-        let _ = service.watch_tree(&root.to_string_lossy());
+        let watching = service.watch_tree(&root.to_string_lossy()).is_ok();
+        let build = cx.background_spawn(async move {
+            NameIndex::build_limited(&walk_root, hidden, CAP.load(Ordering::Relaxed), &|| {
+                stop.load(Ordering::Relaxed)
+            })
+        });
         Instant {
             root,
             hidden,
             index: None,
+            indexed: false,
+            watching,
+            truncated: false,
+            incomplete: false,
+            scroll: ScrollHandle::new(),
+            _refresh: None,
             _service: service,
             dirty,
             cancel,
@@ -118,7 +144,11 @@ impl Workspace {
     fn instant_ready(&mut self, index: NameIndex, cx: &mut Context<Self>) {
         let mut ready = Some(index);
         for instant in self.instant.iter_mut() {
-            instant.index = ready.take();
+            let index = ready.take();
+            instant.indexed = true;
+            instant.truncated = index.as_ref().is_some_and(NameIndex::truncated);
+            instant.incomplete = index.as_ref().is_some_and(NameIndex::incomplete);
+            instant.index = index;
         }
         self.requery(cx);
     }
@@ -146,34 +176,47 @@ impl Workspace {
     }
 
     pub(super) fn poll_instant(&mut self, cx: &mut Context<Self>) {
-        if self.search.read(cx).value().trim().is_empty() {
-            self.instant = None;
-            return;
-        }
+        let wanted = !self.search.read(cx).value().trim().is_empty();
         let before = self.instant.as_ref().map(|i| (i.root.clone(), i.hidden));
-        self.sync_instant(cx);
+        self.sync_instant(wanted, cx);
         let after = self.instant.as_ref().map(|i| (i.root.clone(), i.hidden));
         let Some(instant) = self.instant.as_mut().filter(|_| after == before) else {
             return;
         };
-        let Some(index) = &mut instant.index else {
+        let Some(mut index) = instant.index.take() else {
             return;
         };
         let changed = std::mem::take(&mut *instant.dirty.lock());
-        let folders: HashSet<&Path> = changed.iter().filter_map(|p| p.parent()).collect();
-        let mut fresh = false;
-        for folder in folders {
-            fresh |= index.refresh_dir(folder);
+        if changed.iter().any(|path| index.is_root(path)) {
+            self.instant = None;
+            self.sync_instant(wanted, cx);
+            return;
         }
-        if fresh {
-            self.requery(cx);
+        let folders: HashSet<PathBuf> = changed
+            .iter()
+            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .collect();
+        if folders.is_empty() {
+            instant.index = Some(index);
+            return;
         }
+        let work = cx.background_spawn(async move {
+            for folder in &folders {
+                index.refresh_dir(folder);
+            }
+            index
+        });
+        instant._refresh = Some(cx.spawn(async move |this, cx| {
+            let index = work.await;
+            let _ = this.update(cx, |ws, cx| ws.instant_ready(index, cx));
+        }));
     }
 
     fn step_instant(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
         for instant in self.instant.iter_mut() {
             let last = instant.hits.len().saturating_sub(1) as isize;
             instant.highlight = (instant.highlight as isize + delta).clamp(0, last) as usize;
+            instant.scroll.scroll_to_item(instant.highlight);
             cx.notify();
         }
         self.instant.is_some()
@@ -183,6 +226,10 @@ impl Workspace {
         let Some(instant) = &self.instant else {
             return;
         };
+        if Some((instant.root.clone(), instant.hidden)) != self.scope(cx) {
+            self.instant_changed(cx);
+            return;
+        }
         let Some(hit) = instant.hits.get(instant.highlight) else {
             return;
         };
@@ -230,7 +277,17 @@ impl Workspace {
     pub fn instant_state(&self) -> Option<(bool, Option<String>, usize)> {
         self.instant
             .as_ref()
-            .map(|i| (i.index.is_some(), i.error.clone(), i.highlight))
+            .map(|i| (i.indexed, i.error.clone(), i.highlight))
+    }
+
+    #[cfg(test)]
+    pub fn visits(&self, dir: &Path) -> u32 {
+        self.opens.get(dir).copied().unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub fn instant_dirty(&self) -> usize {
+        self.instant.as_ref().map_or(0, |i| i.dirty.lock().len())
     }
 
     #[cfg(test)]
@@ -255,7 +312,28 @@ impl Workspace {
             .instant
             .as_ref()
             .filter(|_| !self.search.read(cx).value().trim().is_empty())?;
-        let body: Vec<AnyElement> = if instant.index.is_none() {
+        let notes: Vec<AnyElement> = [
+            (
+                !instant.watching,
+                "instant-stale",
+                "Results may be out of date.".to_string(),
+            ),
+            (
+                instant.truncated,
+                "instant-truncated",
+                format!("Only the first {MAX_ENTRIES} items are searched."),
+            ),
+            (
+                instant.incomplete,
+                "instant-incomplete",
+                "Some folders could not be read.".to_string(),
+            ),
+        ]
+        .into_iter()
+        .filter(|(shown, _, _)| *shown && instant.indexed)
+        .map(|(_, id, text)| note(id, text, p))
+        .collect();
+        let body: Vec<AnyElement> = if !instant.indexed {
             vec![note("instant-indexing", "Indexing\u{2026}", p)]
         } else if let Some(message) = &instant.error {
             vec![note("instant-error", message.clone(), p)]
@@ -312,6 +390,7 @@ impl Workspace {
                     .right_0()
                     .w(px(440.0))
                     .max_h(px(420.0))
+                    .track_scroll(&instant.scroll)
                     .overflow_y_scroll()
                     .p(px(4.0))
                     .flex()
@@ -327,7 +406,8 @@ impl Workspace {
                         spread_radius: px(0.0),
                         inset: false,
                     }])
-                    .children(body),
+                    .children(body)
+                    .children(notes),
             )
             .with_priority(2)
             .into_any_element(),

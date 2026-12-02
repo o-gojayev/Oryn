@@ -14,6 +14,7 @@ use crate::pane::ViewMode;
 use crate::tools::ToolKind;
 use crate::tools::file_history::{FileHistoryTool, Tab};
 use crate::workspace::Workspace;
+use oryn_core::ui::arrange::{SortField, SortOrder};
 
 static SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
@@ -26,6 +27,7 @@ fn serial() -> parking_lot::MutexGuard<'static, ()> {
         "tags.json",
         "bookmarks.json",
         "tag_defs.json",
+        "folder_views.json",
     ] {
         let _ = std::fs::remove_file(data.join(name));
     }
@@ -75,7 +77,7 @@ fn open(
         )
         .expect("open window")
     });
-    send(cx, handle.0, crate::actions::ViewList);
+    cx.run_until_parked();
     (handle.0, handle.1)
 }
 
@@ -415,7 +417,7 @@ fn sidebar_and_toolbar_controls_respond(cx: &mut TestAppContext) {
     assert_eq!(overlays(cx, &ws), ["menu"]);
     click(cx, window, "menu-Grid View");
     assert!(overlays(cx, &ws).is_empty());
-    assert_eq!(cx.update(|cx| ws.read(cx).view_mode()), ViewMode::Grid);
+    assert_eq!(cx.update(|cx| ws.read(cx).view_mode(cx)), ViewMode::Grid);
     send(cx, window, crate::actions::ViewList);
 
     click(cx, window, "path-edit");
@@ -3075,6 +3077,327 @@ fn grid_thumbnails_arrive_from_disk_cache_and_refresh_on_change(cx: &mut TestApp
     assert!(cache_store.path_of(&new_key).exists());
 }
 
+fn undo_notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
+    notice_of(cx, ws, 0)
+}
+
+fn dispatch_now(cx: &mut TestAppContext, window: AnyWindowHandle, action: impl Action) {
+    cx.update_window(window, |_, w, cx| {
+        w.dispatch_action(Box::new(action), cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_wait_while_a_job_runs(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    dispatch_now(cx, window, crate::actions::ConfirmPrompt);
+    dispatch_now(cx, window, crate::actions::Undo);
+    assert_eq!(
+        undo_notice(cx, &ws).as_deref(),
+        Some("Wait for the current operation to finish.")
+    );
+    dispatch_now(cx, window, crate::actions::Redo);
+    assert_eq!(
+        undo_notice(cx, &ws).as_deref(),
+        Some("Wait for the current operation to finish.")
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "hello"
+    );
+}
+
+#[gpui_kit::test]
+fn a_duplicate_is_undone_and_redone(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::DuplicateItems);
+    assert!(a.join("notes - Copy.txt").is_file());
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).undo_label().map(str::to_string))
+            .as_deref(),
+        Some("Copy of 1 item")
+    );
+    send(cx, window, crate::actions::Undo);
+    assert!(!a.join("notes - Copy.txt").exists());
+    send(cx, window, crate::actions::Redo);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes - Copy.txt")).unwrap(),
+        "hello"
+    );
+}
+
+fn set_palette_query(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    text: &str,
+) {
+    let input = cx.update(|cx| ws.read(cx).palette_input()).unwrap();
+    cx.update_window(window, |_, w, cx| {
+        input.update(cx, |s, cx| s.set_value(text.to_string(), w, cx))
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_run_from_the_command_palette(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "renamed.txt");
+    click(cx, window, "dialog-Rename");
+    cx.run_until_parked();
+
+    send(cx, window, crate::actions::OpenPalette);
+    frame(cx, window);
+    set_palette_query(cx, window, &ws, "redo");
+    frame(cx, window);
+    set_palette_query(cx, window, &ws, "undo");
+    frame(cx, window);
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.run_palette_for_test(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(a.join("notes.txt").is_file());
+    assert!(!a.join("renamed.txt").exists());
+
+    send(cx, window, crate::actions::OpenPalette);
+    set_palette_query(cx, window, &ws, "redo");
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.run_palette_for_test(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(a.join("renamed.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn undo_with_nothing_to_undo_says_so(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(undo_notice(cx, &ws).as_deref(), Some("Nothing to undo."));
+    assert!(a.join("notes.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn rename_is_undone_and_redone_on_the_file_system(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "renamed.txt");
+    click(cx, window, "dialog-Rename");
+    cx.run_until_parked();
+    assert!(a.join("renamed.txt").is_file());
+    assert!(!a.join("notes.txt").exists());
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).undo_label().map(str::to_string))
+            .as_deref(),
+        Some("Rename \"notes.txt\"")
+    );
+
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "hello"
+    );
+    assert!(!a.join("renamed.txt").exists());
+    assert_eq!(
+        undo_notice(cx, &ws).as_deref(),
+        Some("Undid Rename \"notes.txt\".")
+    );
+
+    send(cx, window, crate::actions::Redo);
+    assert!(a.join("renamed.txt").is_file());
+    assert!(!a.join("notes.txt").exists());
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).redo_label().map(str::to_string)),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn a_move_of_thirty_files_comes_back_in_one_undo(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    for i in 0..29 {
+        std::fs::write(a.join(format!("f{i}.txt")), format!("{i}")).unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    send(cx, window, crate::actions::MoveToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_dir(&a).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 30);
+
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(std::fs::read_dir(&a).unwrap().count(), 30);
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 0);
+    assert_eq!(std::fs::read_to_string(a.join("f7.txt")).unwrap(), "7");
+    assert_eq!(
+        undo_notice(cx, &ws).as_deref(),
+        Some("Undid Move of 30 items.")
+    );
+
+    send(cx, window, crate::actions::Redo);
+    assert_eq!(std::fs::read_dir(&a).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 30);
+}
+
+#[gpui_kit::test]
+fn copy_is_undone_by_removing_the_copies_and_redone_again(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "hello"
+    );
+
+    send(cx, window, crate::actions::Undo);
+    assert!(!b.join("notes.txt").exists());
+    assert!(a.join("notes.txt").is_file());
+
+    send(cx, window, crate::actions::Redo);
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "hello"
+    );
+    assert!(a.join("notes.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn a_new_folder_and_a_new_file_are_undone_and_redone(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::NewFolder);
+    type_into_dialog(cx, window, &ws, "made");
+    click(cx, window, "dialog-Create");
+    cx.run_until_parked();
+    assert!(a.join("made").is_dir());
+
+    send(cx, window, crate::actions::Undo);
+    assert!(!a.join("made").exists());
+    send(cx, window, crate::actions::Redo);
+    assert!(a.join("made").is_dir());
+
+    send(cx, window, crate::actions::NewFile);
+    type_into_dialog(cx, window, &ws, "made.txt");
+    click(cx, window, "dialog-Create");
+    cx.run_until_parked();
+    assert!(a.join("made.txt").is_file());
+
+    send(cx, window, crate::actions::Undo);
+    assert!(!a.join("made.txt").exists());
+    assert_eq!(
+        undo_notice(cx, &ws).as_deref(),
+        Some("Undid New file \"made.txt\".")
+    );
+    send(cx, window, crate::actions::Redo);
+    assert!(a.join("made.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn an_edited_file_blocks_undo_and_nothing_changes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "renamed.txt");
+    click(cx, window, "dialog-Rename");
+    cx.run_until_parked();
+
+    std::fs::write(a.join("renamed.txt"), "edited by hand").unwrap();
+    send(cx, window, crate::actions::Undo);
+    let notice = undo_notice(cx, &ws).unwrap();
+    assert!(notice.contains("changed"), "{notice}");
+    assert_eq!(
+        std::fs::read_to_string(a.join("renamed.txt")).unwrap(),
+        "edited by hand"
+    );
+    assert!(!a.join("notes.txt").exists());
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).undo_label().map(str::to_string))
+            .as_deref(),
+        Some("Rename \"notes.txt\"")
+    );
+}
+
+#[gpui_kit::test]
+fn a_taken_name_blocks_undo_and_nothing_changes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "renamed.txt");
+    click(cx, window, "dialog-Rename");
+    cx.run_until_parked();
+
+    std::fs::write(a.join("notes.txt"), "someone new").unwrap();
+    send(cx, window, crate::actions::Undo);
+    let notice = undo_notice(cx, &ws).unwrap();
+    assert!(notice.contains("in the way"), "{notice}");
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "someone new"
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.join("renamed.txt")).unwrap(),
+        "hello"
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn a_move_to_trash_is_undone_and_redone(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::DeleteItems);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+    assert!(!a.join("notes.txt").exists());
+
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "hello"
+    );
+
+    send(cx, window, crate::actions::Redo);
+    assert!(!a.join("notes.txt").exists());
+
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "hello"
+    );
+}
+
 mod tags;
 
 mod file_history;
@@ -3086,6 +3409,112 @@ mod sftp;
 mod stats;
 
 mod quick_view;
+fn run_command(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
+    let make = crate::workspace::palette::COMMANDS
+        .iter()
+        .find(|c| c.1 == label)
+        .unwrap_or_else(|| panic!("no palette command called {label}"))
+        .3;
+    cx.update_window(window, |_, w, cx| w.dispatch_action(make(), cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+fn folder_view(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+    side: usize,
+) -> (ViewMode, SortOrder) {
+    cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(side);
+        let p = pane.read(cx);
+        (p.view, p.order)
+    })
+}
+
+fn sort_in(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, field: SortField) {
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(side)
+            .update(cx, |p, cx| p.sort_by(field, cx));
+    });
+}
+
+#[gpui_kit::test]
+fn each_folder_keeps_its_own_view_and_sort_across_panes_and_a_restart(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let photos = a.join("photos");
+    let code = b.join("code");
+    std::fs::create_dir_all(photos.join("sub")).unwrap();
+    std::fs::create_dir_all(&code).unwrap();
+    let grid_by_date = (
+        ViewMode::Grid,
+        SortOrder {
+            field: SortField::Date,
+            ascending: false,
+        },
+    );
+    let list_by_name_desc = (
+        ViewMode::List,
+        SortOrder {
+            field: SortField::Name,
+            ascending: false,
+        },
+    );
+    let defaults = (ViewMode::List, SortOrder::default());
+
+    let (window, ws) = open(cx, &photos, &code);
+    settle(cx, &ws, 0);
+    settle(cx, &ws, 1);
+
+    send(cx, window, crate::actions::ViewGrid);
+    sort_in(cx, &ws, 0, SortField::Date);
+    sort_in(cx, &ws, 0, SortField::Date);
+    assert_eq!(folder_view(cx, &ws, 0), grid_by_date);
+
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .update(cx, |p, cx| p.load(photos.clone(), None, cx));
+    });
+    settle(cx, &ws, 0);
+    assert_eq!(folder_view(cx, &ws, 0), grid_by_date);
+
+    send(cx, window, crate::actions::SwitchPane);
+    sort_in(cx, &ws, 1, SortField::Name);
+    assert_eq!(folder_view(cx, &ws, 1), list_by_name_desc);
+    assert_eq!(folder_view(cx, &ws, 0), grid_by_date);
+
+    navigate_pane(cx, &ws, 1, photos.clone());
+    assert_eq!(folder_view(cx, &ws, 1), grid_by_date);
+    navigate_pane(cx, &ws, 1, code.clone());
+    assert_eq!(folder_view(cx, &ws, 1), list_by_name_desc);
+
+    navigate_pane(cx, &ws, 1, photos.join("sub"));
+    assert_eq!(folder_view(cx, &ws, 1), defaults);
+
+    let (window, ws) = open(cx, &photos, &code);
+    settle(cx, &ws, 0);
+    settle(cx, &ws, 1);
+    assert_eq!(folder_view(cx, &ws, 0), grid_by_date);
+    assert_eq!(folder_view(cx, &ws, 1), list_by_name_desc);
+
+    run_command(cx, window, "Reset View for This Folder");
+    assert_eq!(folder_view(cx, &ws, 0), defaults);
+    assert_eq!(folder_view(cx, &ws, 1), list_by_name_desc);
+
+    navigate_pane(cx, &ws, 0, code.clone());
+    navigate_pane(cx, &ws, 0, photos.clone());
+    assert_eq!(folder_view(cx, &ws, 0), defaults);
+
+    let (_window, ws) = open(cx, &photos, &code);
+    settle(cx, &ws, 0);
+    settle(cx, &ws, 1);
+    assert_eq!(folder_view(cx, &ws, 0), defaults);
+    assert_eq!(folder_view(cx, &ws, 1), list_by_name_desc);
+}
+
 fn instant_tree(a: &Path) {
     for d in 0..30 {
         let dir = a.join(format!("dir{d:02}"));
@@ -3379,7 +3808,7 @@ fn arrows_move_the_highlight_and_enter_opens_the_item_in_its_folder(cx: &mut Tes
     });
     assert_eq!(cursor, name);
     assert_eq!(cx.update(|cx| ws.read(cx).search_value(cx)), "");
-    assert_eq!(cx.update(|cx| ws.read(cx).instant_state()), None);
+    assert!(instant_rows(cx, &ws).is_empty());
 
     keys(cx, window, "down");
     keys(cx, window, "enter");
@@ -3432,7 +3861,7 @@ fn escape_closes_the_box_and_returns_to_the_pane(cx: &mut TestAppContext) {
     bounds_of(cx, window, "instant-results");
     keys(cx, window, "escape");
     assert_eq!(cx.update(|cx| ws.read(cx).search_value(cx)), "");
-    assert_eq!(cx.update(|cx| ws.read(cx).instant_state()), None);
+    assert!(instant_rows(cx, &ws).is_empty());
     let focused = cx
         .update_window(window, |_, w, cx| {
             ws.read(cx)
@@ -3466,8 +3895,198 @@ fn clearing_the_text_closes_the_dropdown(cx: &mut TestAppContext) {
     keys(cx, window, "enter");
     assert_eq!(pane_path(cx, &ws, 0), a);
     cx.update(|cx| ws.update(cx, |ws, cx| ws.poll_instant_for_test(cx)));
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).instant_state()),
+        Some((true, None, 0))
+    );
+    navigate_pane(cx, &ws, 0, a.join("dir00"));
+    cx.update(|cx| ws.update(cx, |ws, cx| ws.poll_instant_for_test(cx)));
     assert_eq!(cx.update(|cx| ws.read(cx).instant_state()), None);
     keys(cx, window, "down");
     keys(cx, window, "enter");
+    assert_eq!(pane_path(cx, &ws, 0), a.join("dir00"));
+}
+
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        crate::workspace::set_instant_cap(oryn_core::name_index::MAX_ENTRIES);
+    }
+}
+
+fn poll_instant(cx: &mut TestAppContext, ws: &Entity<Workspace>) {
+    cx.update(|cx| ws.update(cx, |ws, cx| ws.poll_instant_for_test(cx)));
+}
+
+#[gpui_kit::test]
+fn a_cleared_box_keeps_its_index_for_the_next_search(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    let before = builds();
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "needle");
+    instant_ready(cx, &ws);
+    keys(cx, window, "escape");
+    poll_instant(cx, &ws);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "needle");
+    assert_eq!(instant_rows(cx, &ws), ["dir05/deep/needle.rs"]);
+    assert_eq!(builds(), before + 1);
+}
+
+#[gpui_kit::test]
+fn every_way_of_opening_a_folder_counts_one_visit(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("x")).unwrap();
+    std::fs::create_dir_all(a.join("y")).unwrap();
+    std::fs::write(a.join("y/log.txt"), "1").unwrap();
+    let (_window, ws) = open(cx, &a, &b);
+    settle(cx, &ws, 0);
+    let visits = |cx: &mut TestAppContext, dir: &Path| cx.update(|cx| ws.read(cx).visits(dir));
+    let (x, y) = (a.join("x"), a.join("y"));
+    navigate_pane(cx, &ws, 0, x.clone());
+    assert_eq!(visits(cx, &x), 1);
+    cx.update(|cx| ws.read(cx).pane_at(0).update(cx, |p, cx| p.go_back(cx)));
+    settle(cx, &ws, 0);
+    cx.update(|cx| ws.read(cx).pane_at(0).update(cx, |p, cx| p.go_forward(cx)));
+    settle(cx, &ws, 0);
+    assert_eq!(visits(cx, &x), 2);
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .update(cx, |p, cx| p.reveal(&y.join("log.txt"), cx))
+    });
+    settle(cx, &ws, 0);
+    assert_eq!(visits(cx, &y), 1);
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .update(cx, |p, cx| p.reveal(&y.join("log.txt"), cx))
+    });
+    settle(cx, &ws, 0);
+    assert_eq!(visits(cx, &y), 1);
+}
+
+#[gpui_kit::test]
+fn changes_made_while_indexing_reach_the_results(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _restore = Restore;
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.type_for_test("latecomer", w, cx))
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).instant_state()),
+        Some((false, None, 0))
+    );
+    std::fs::write(a.join("dir03/latecomer.txt"), "new").unwrap();
+    for _ in 0..200 {
+        if cx.update(|cx| ws.read(cx).instant_dirty()) > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    assert!(cx.update(|cx| ws.read(cx).instant_dirty()) > 0);
+    instant_ready(cx, &ws);
+    wait_until(cx, "the file in the dropdown", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(250));
+        instant_rows(cx, &ws) == ["dir03/latecomer.txt"]
+    });
+}
+
+#[gpui_kit::test]
+fn a_folder_that_cannot_be_watched_says_results_may_be_stale(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let gone = a.join("gone");
+    std::fs::create_dir_all(&gone).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 0, gone.clone());
+    std::fs::remove_dir_all(&gone).unwrap();
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "x");
+    instant_ready(cx, &ws);
+    bounds_of(cx, window, "instant-stale");
+    bounds_of(cx, window, "instant-incomplete");
+    bounds_of(cx, window, "instant-empty");
+}
+
+#[gpui_kit::test]
+fn a_removed_root_empties_the_results(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let sub = a.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(sub.join("inner.txt"), "i").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 0, sub.clone());
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "inner");
+    instant_ready(cx, &ws);
+    assert_eq!(instant_rows(cx, &ws), ["inner.txt"]);
+    std::fs::remove_dir_all(&sub).unwrap();
+    wait_until(cx, "the results to empty", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(250));
+        instant_rows(cx, &ws).is_empty()
+    });
+}
+
+#[gpui_kit::test]
+fn a_cut_off_index_says_so(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _restore = Restore;
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    crate::workspace::set_instant_cap(100);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "file");
+    instant_ready(cx, &ws);
+    bounds_of(cx, window, "instant-truncated");
+}
+
+#[gpui_kit::test]
+fn a_result_from_another_pane_is_not_opened_in_this_one(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    std::fs::write(b.join("other.txt"), "o").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "needle");
+    instant_ready(cx, &ws);
+    bounds_of(cx, window, "instant-row-0");
+    send(cx, window, crate::actions::SwitchPane);
+    click(cx, window, "instant-row-0");
+    settle(cx, &ws, 1);
+    assert_eq!(pane_path(cx, &ws, 1), b);
     assert_eq!(pane_path(cx, &ws, 0), a);
+    instant_ready(cx, &ws);
+    assert!(instant_rows(cx, &ws).is_empty());
+}
+
+#[gpui_kit::test]
+fn the_highlighted_row_scrolls_into_view(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "file");
+    instant_ready(cx, &ws);
+    keys(cx, window, &["down"; 49].join(" "));
+    frame(cx, window);
+    frame(cx, window);
+    let list = bounds_of(cx, window, "instant-results");
+    let last = bounds_of(cx, window, "instant-row-49");
+    assert!(last.bottom() <= list.bottom());
+    assert!(last.top() >= list.top());
 }

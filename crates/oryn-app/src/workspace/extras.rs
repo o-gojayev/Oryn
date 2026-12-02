@@ -218,7 +218,7 @@ impl Workspace {
 
     pub(super) fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
-        self.instant = None;
+        self.instant_changed(cx);
         let pane = self.active_pane().clone();
         pane.update(cx, |p, cx| p.set_filter("", cx));
         self.focus_pane(self.active, window, cx);
@@ -606,8 +606,8 @@ impl Workspace {
     }
 
     #[cfg(test)]
-    pub fn view_mode(&self) -> crate::pane::ViewMode {
-        self.view
+    pub fn view_mode(&self, cx: &gpui_kit::App) -> crate::pane::ViewMode {
+        self.active_pane().read(cx).view
     }
 
     #[cfg(test)]

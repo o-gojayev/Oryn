@@ -10,6 +10,8 @@ use oryn_core::tools::launch::{Os, open_with_command, remember, split_command};
 use oryn_core::ui::rename::{numbered_name, validate_name};
 use oryn_core::update::Release;
 
+use oryn_core::undo::Change;
+
 use super::Workspace;
 use crate::actions::*;
 use crate::theme::{Palette, black_alpha, hex, white_alpha, with_alpha};
@@ -503,6 +505,7 @@ impl Workspace {
                         };
                     match result {
                         Ok(()) => {
+                            self.record(format!("Rename \"{old}\""), Change::moved(&src, &dst));
                             self.close_prompt(window, cx);
                             self.refresh_all(Some(&name), cx);
                         }
@@ -753,6 +756,11 @@ impl Workspace {
         };
         match result {
             Ok(()) => {
+                let noun = if folder { "folder" } else { "file" };
+                self.record(
+                    format!("New {noun} \"{name}\""),
+                    Change::created(&path, folder),
+                );
                 self.close_prompt(window, cx);
                 self.refresh_all(Some(&name), cx);
             }

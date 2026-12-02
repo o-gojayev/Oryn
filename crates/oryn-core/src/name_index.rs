@@ -44,6 +44,7 @@ pub struct NameIndex {
     include_hidden: bool,
     cap: usize,
     truncated: bool,
+    incomplete: bool,
     entries: BTreeMap<PathBuf, Entry>,
 }
 
@@ -73,7 +74,11 @@ pub struct Hit {
 pub fn parse_query(text: &str) -> Result<Query, String> {
     let mut query = Query::default();
     let mut words: Vec<&str> = Vec::new();
-    for token in text.split_whitespace() {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let mut at = 0;
+    while at < tokens.len() {
+        let token = tokens[at];
+        at += 1;
         let Some((key, value)) = token.split_once(':') else {
             words.push(token);
             continue;
@@ -93,10 +98,11 @@ pub fn parse_query(text: &str) -> Result<Query, String> {
                     _ => return Err("Use type:file or type:folder.".into()),
                 });
             }
-            "size" => match filter::parse_size(value).map_err(|e| format!("Size: {e}"))? {
-                Some(range) => query.size = Some(range),
-                None => return Err("Add a size after size:, like size:>10MB.".into()),
-            },
+            "size" => {
+                let (range, used) = spaced_size(&tokens[at - 1..], value)?;
+                query.size = Some(range);
+                at += used;
+            }
             "modified" => {
                 match filter::parse_modified(value).map_err(|e| format!("Modified: {e}"))? {
                     Some(range) => query.modified = Some(range),
@@ -115,6 +121,22 @@ pub fn parse_query(text: &str) -> Result<Query, String> {
         None => query.name = name.to_lowercase(),
     }
     Ok(query)
+}
+
+fn spaced_size(tokens: &[&str], first: &str) -> Result<(SizeRange, usize), String> {
+    let mut value = first.to_string();
+    let mut failure = "Add a size after size:, like size:>10MB.".to_string();
+    for (used, extra) in std::iter::once(&"").chain(&tokens[1..]).take(4).enumerate() {
+        value.push_str(&" ".repeat(used.min(1)));
+        value.push_str(extra);
+        match filter::parse_size(&value) {
+            Ok(Some(range)) => return Ok((range, used)),
+            Ok(None) => {}
+            Err(err) if used == 0 => failure = format!("Size: {err}"),
+            Err(_) => {}
+        }
+    }
+    Err(failure)
 }
 
 impl Query {
@@ -163,10 +185,10 @@ fn stat(meta: &std::fs::Metadata) -> (u64, i64) {
 
 impl NameIndex {
     pub fn build(root: &Path, include_hidden: bool, cancelled: &dyn Fn() -> bool) -> NameIndex {
-        Self::build_capped(root, include_hidden, MAX_ENTRIES, cancelled)
+        Self::build_limited(root, include_hidden, MAX_ENTRIES, cancelled)
     }
 
-    fn build_capped(
+    pub fn build_limited(
         root: &Path,
         include_hidden: bool,
         cap: usize,
@@ -178,6 +200,7 @@ impl NameIndex {
             include_hidden,
             cap,
             truncated: false,
+            incomplete: false,
             entries: BTreeMap::new(),
         };
         index.scan(root, cancelled);
@@ -204,13 +227,25 @@ impl NameIndex {
         self.truncated
     }
 
+    pub fn incomplete(&self) -> bool {
+        self.incomplete
+    }
+
+    pub fn is_root(&self, path: &Path) -> bool {
+        path == self.root || path == self.real_root
+    }
+
     fn scan(&mut self, start: &Path, cancelled: &dyn Fn() -> bool) {
         let hidden = self.include_hidden;
         let walk = WalkDir::new(start)
             .min_depth(1)
             .into_iter()
             .filter_entry(|e| !skipped(&e.file_name().to_string_lossy(), hidden));
-        for item in walk.flatten() {
+        for item in walk {
+            let Ok(item) = item else {
+                self.incomplete = true;
+                continue;
+            };
             if cancelled() {
                 return;
             }
@@ -274,14 +309,27 @@ impl NameIndex {
             return false;
         };
         let abs = self.root.join(&rel);
-        let Ok(read) = std::fs::read_dir(&abs) else {
-            let known = self.entries.contains_key(&rel);
-            self.remove_subtree(&rel);
-            return known;
+        let read = match std::fs::read_dir(&abs) {
+            Ok(read) => read,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let known = if rel.as_os_str().is_empty() {
+                    !self.entries.is_empty()
+                } else {
+                    self.entries.contains_key(&rel)
+                };
+                self.remove_subtree(&rel);
+                return known;
+            }
+            Err(_) => {
+                self.incomplete = true;
+                return false;
+            }
         };
+        let (children, failed): (Vec<_>, Vec<_>) = read.partition(Result::is_ok);
+        self.incomplete |= !failed.is_empty();
         let mut changed = false;
         let mut fresh: BTreeMap<PathBuf, Entry> = BTreeMap::new();
-        for item in read.flatten() {
+        for item in children.into_iter().flatten() {
             let name = item.file_name().to_string_lossy().into_owned();
             if skipped(&name, self.include_hidden) {
                 continue;
@@ -290,11 +338,14 @@ impl NameIndex {
             let (len, mtime) = item.metadata().map(|m| stat(&m)).unwrap_or_default();
             fresh.insert(rel.join(&name), Entry::new(&name, is_dir, len, mtime));
         }
-        for key in self.children_of(&rel) {
-            if !fresh.contains_key(&key) {
-                self.remove_subtree(&key);
-                changed = true;
-            }
+        let gone: Vec<PathBuf> = self
+            .children_of(&rel)
+            .into_iter()
+            .filter(|key| failed.is_empty() && !fresh.contains_key(key))
+            .collect();
+        changed |= !gone.is_empty();
+        for key in gone {
+            self.remove_subtree(&key);
         }
         for (key, entry) in fresh {
             let was = self.entries.get(&key);
@@ -451,10 +502,10 @@ mod tests {
     fn build_stops_at_the_cap_and_says_so() {
         let tmp = tempfile::tempdir().unwrap();
         make(tmp.path(), &["a", "b", "c", "d", "e"]);
-        let index = NameIndex::build_capped(tmp.path(), false, 3, &|| false);
+        let index = NameIndex::build_limited(tmp.path(), false, 3, &|| false);
         assert_eq!(index.len(), 3);
         assert!(index.truncated());
-        let roomy = NameIndex::build_capped(tmp.path(), false, 5, &|| false);
+        let roomy = NameIndex::build_limited(tmp.path(), false, 5, &|| false);
         assert_eq!(roomy.len(), 5);
         assert!(!roomy.truncated());
         assert_eq!(MAX_ENTRIES, 200_000);
@@ -592,7 +643,7 @@ mod tests {
     fn refresh_respects_the_cap() {
         let tmp = tempfile::tempdir().unwrap();
         make(tmp.path(), &["a", "b"]);
-        let mut index = NameIndex::build_capped(tmp.path(), false, 3, &|| false);
+        let mut index = NameIndex::build_limited(tmp.path(), false, 3, &|| false);
         make(tmp.path(), &["c", "d", "e"]);
         index.refresh_dir(tmp.path());
         assert_eq!(index.len(), 3);
@@ -846,5 +897,64 @@ mod tests {
         for (text, want) in cases {
             assert_eq!(count(text), want, "query {text}");
         }
+    }
+
+    #[test]
+    fn size_accepts_a_space_before_the_unit() {
+        let tmp = tempfile::tempdir().unwrap();
+        make(tmp.path(), &["small.txt"]);
+        std::fs::write(tmp.path().join("big.bin"), vec![0u8; 3 * 1024]).unwrap();
+        std::fs::write(tmp.path().join("mid.bin"), vec![0u8; 1500]).unwrap();
+        let index = build(tmp.path(), false);
+        assert_eq!(find(&index, "size:>2 kB"), ["big.bin"]);
+        assert_eq!(find(&index, "size:1 kB..2 kB"), ["mid.bin"]);
+        assert_eq!(find(&index, "size: >2kB"), ["big.bin"]);
+        assert_eq!(find(&index, "size:>2 kB bin"), ["big.bin"]);
+        assert_eq!(find(&index, "size:>2kB big"), ["big.bin"]);
+        assert_eq!(
+            parse_query("size:>10 foo").unwrap_err(),
+            "Size: Add a unit: B, kB, MB or GB."
+        );
+        assert_eq!(
+            parse_query("size:> 10 XB").unwrap_err(),
+            "Size: Size must be a number, like 10 MB."
+        );
+    }
+
+    #[test]
+    fn a_missing_root_is_an_incomplete_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let index = build(&tmp.path().join("nope"), false);
+        assert!(index.incomplete());
+        assert!(index.is_empty());
+        let whole = build(tmp.path(), false);
+        assert!(!whole.incomplete());
+    }
+
+    #[test]
+    fn an_unreadable_folder_keeps_its_entries_and_marks_the_index_incomplete() {
+        let tmp = tempfile::tempdir().unwrap();
+        make(tmp.path(), &["thing/inside.txt", "keep.txt"]);
+        let mut index = build(tmp.path(), false);
+        std::fs::remove_dir_all(tmp.path().join("thing")).unwrap();
+        std::fs::write(tmp.path().join("thing"), "now a file").unwrap();
+        assert!(!index.refresh_dir(&tmp.path().join("thing")));
+        assert!(index.incomplete());
+        assert!(rels(&index).contains(&"thing/inside.txt".to_string()));
+    }
+
+    #[test]
+    fn refreshing_a_vanished_root_empties_the_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        make(&root, &["a.txt", "b/c.txt"]);
+        let mut index = build(&root, false);
+        assert!(index.is_root(&root));
+        assert!(index.is_root(&root.canonicalize().unwrap()));
+        assert!(!index.is_root(tmp.path()));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(index.refresh_dir(&root));
+        assert!(index.is_empty());
+        assert!(!index.refresh_dir(&root));
     }
 }

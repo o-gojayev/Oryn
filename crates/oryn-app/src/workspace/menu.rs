@@ -358,7 +358,7 @@ impl Workspace {
     ) {
         let pane = self.active_pane().read(cx);
         let ctx = MoreCtx {
-            view: self.view,
+            view: pane.view,
             sort: pane.order.field,
             hidden: self.settings.show_hidden,
             favorite: self.favorites.contains(&pane.path),
