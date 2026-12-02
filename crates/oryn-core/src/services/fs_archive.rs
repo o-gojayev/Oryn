@@ -10,6 +10,9 @@ use zip::read::ZipFile;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime as ZipDate};
 
+const FILE_MODE: u32 = 0o644;
+const FOLDER_MODE: u32 = 0o755;
+
 pub fn compress_zip(sources: &[PathBuf], destination_zip: &Path) -> Result<()> {
     if sources.is_empty() {
         return Err(anyhow!("No files selected for compression"));
@@ -20,16 +23,20 @@ pub fn compress_zip(sources: &[PathBuf], destination_zip: &Path) -> Result<()> {
     }
 
     let file = File::create(destination_zip)?;
-    let mut zip_writer = zip::write::ZipWriter::new(file);
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .unix_permissions(0o755);
+    let written = write_zip(sources, file);
+    if written.is_err() {
+        let _ = fs::remove_file(destination_zip);
+    }
+    written
+}
 
+fn write_zip(sources: &[PathBuf], file: File) -> Result<()> {
+    let mut zip_writer = zip::write::ZipWriter::new(file);
     let mut buffer = vec![0u8; 64 * 1024];
 
     for src in sources {
         if !src.exists() {
-            continue;
+            return Err(anyhow!("Cannot find {}", src.display()));
         }
 
         let base_name = src
@@ -38,18 +45,11 @@ pub fn compress_zip(sources: &[PathBuf], destination_zip: &Path) -> Result<()> {
             .unwrap_or_else(|| "item".to_string());
 
         if src.is_file() {
-            zip_writer.start_file(&base_name, dated(options, src))?;
-            let mut f = File::open(src)?;
-            loop {
-                let count = f.read(&mut buffer)?;
-                if count == 0 {
-                    break;
-                }
-                zip_writer.write_all(&buffer[..count])?;
-            }
+            add_file(&mut zip_writer, &mut buffer, &base_name, src)?;
         } else if src.is_dir() {
             let parent_dir = src.parent().unwrap_or(src);
-            for entry in WalkDir::new(src).into_iter().filter_map(|e| e.ok()) {
+            for entry in WalkDir::new(src) {
+                let entry = entry?;
                 let path = entry.path();
                 let Ok(rel_path) = path.strip_prefix(parent_dir) else {
                     continue;
@@ -66,17 +66,9 @@ pub fn compress_zip(sources: &[PathBuf], destination_zip: &Path) -> Result<()> {
                     } else {
                         format!("{rel_str}/")
                     };
-                    zip_writer.add_directory(&dir_entry, dated(options, path))?;
+                    zip_writer.add_directory(&dir_entry, entry_options(path, FOLDER_MODE))?;
                 } else if entry.file_type().is_file() {
-                    zip_writer.start_file(&rel_str, dated(options, path))?;
-                    let mut f = File::open(path)?;
-                    loop {
-                        let count = f.read(&mut buffer)?;
-                        if count == 0 {
-                            break;
-                        }
-                        zip_writer.write_all(&buffer[..count])?;
-                    }
+                    add_file(&mut zip_writer, &mut buffer, &rel_str, path)?;
                 }
             }
         }
@@ -84,6 +76,46 @@ pub fn compress_zip(sources: &[PathBuf], destination_zip: &Path) -> Result<()> {
 
     zip_writer.finish()?;
     Ok(())
+}
+
+fn add_file(
+    zip_writer: &mut zip::write::ZipWriter<File>,
+    buffer: &mut [u8],
+    name: &str,
+    path: &Path,
+) -> Result<()> {
+    let mut f = File::open(path).map_err(|e| unreadable(path, e))?;
+    zip_writer.start_file(name, entry_options(path, FILE_MODE))?;
+    loop {
+        let count = f.read(buffer).map_err(|e| unreadable(path, e))?;
+        if count == 0 {
+            break;
+        }
+        zip_writer.write_all(&buffer[..count])?;
+    }
+    Ok(())
+}
+
+fn unreadable(path: &Path, error: std::io::Error) -> anyhow::Error {
+    anyhow!("Cannot read {}: {error}", path.display())
+}
+
+fn entry_options(path: &Path, fallback_mode: u32) -> SimpleFileOptions {
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .unix_permissions(permission_bits(path).unwrap_or(fallback_mode));
+    dated(options, path)
+}
+
+#[cfg(unix)]
+fn permission_bits(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).ok().map(|m| m.permissions().mode())
+}
+
+#[cfg(not(unix))]
+fn permission_bits(_: &Path) -> Option<u32> {
+    None
 }
 
 const MAX_EXTRACT_ENTRIES: usize = 50_000;
@@ -653,5 +685,214 @@ mod tests {
     fn zip_time_is_none_for_a_path_without_a_date() {
         assert_eq!(zip_time(Path::new("/no/such/oryn/file")), None);
         assert!(zip_time(Path::new("/")).is_some());
+    }
+
+    fn stored_mode(zip_path: &Path, name: &str) -> Option<u32> {
+        let mut archive = zip::ZipArchive::new(File::open(zip_path).unwrap()).unwrap();
+        let mode = archive.by_name(name).unwrap().unix_mode();
+        mode.map(|m| m & 0o777)
+    }
+
+    #[cfg(unix)]
+    fn zip_names(zip_path: &Path) -> Vec<String> {
+        let archive = zip::ZipArchive::new(File::open(zip_path).unwrap()).unwrap();
+        archive
+            .file_names()
+            .map(|n| n.unwrap().into_owned())
+            .collect()
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    struct Locked {
+        path: PathBuf,
+        mode: u32,
+    }
+
+    #[cfg(unix)]
+    impl Locked {
+        fn lock(path: &Path) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(path).unwrap().permissions().mode();
+            set_mode(path, 0);
+            Self {
+                path: path.to_path_buf(),
+                mode,
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for Locked {
+        fn drop(&mut self) {
+            set_mode(&self.path, self.mode);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compress_keeps_the_permission_bits_of_each_file_and_folder() {
+        let tmp = tempdir().unwrap();
+        let tools = tmp.path().join("tools");
+        fs::create_dir_all(tools.join("inner")).unwrap();
+        fs::write(tools.join("notes.txt"), b"notes").unwrap();
+        fs::write(tools.join("inner").join("run.sh"), b"#!/bin/sh").unwrap();
+        set_mode(&tools.join("notes.txt"), 0o640);
+        set_mode(&tools.join("inner").join("run.sh"), 0o4751);
+        set_mode(&tools.join("inner"), 0o750);
+        set_mode(&tools, 0o700);
+
+        let zip_path = tmp.path().join("tools.zip");
+        compress_zip(&[tools], &zip_path).unwrap();
+
+        assert_eq!(stored_mode(&zip_path, "tools/notes.txt"), Some(0o640));
+        assert_eq!(stored_mode(&zip_path, "tools/inner/run.sh"), Some(0o751));
+        assert_eq!(stored_mode(&zip_path, "tools/inner/"), Some(0o750));
+        assert_eq!(stored_mode(&zip_path, "tools/"), Some(0o700));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn compress_stores_the_fixed_modes_on_windows() {
+        let tmp = tempdir().unwrap();
+        let tools = tmp.path().join("tools");
+        fs::create_dir_all(tools.join("inner")).unwrap();
+        fs::write(tools.join("notes.txt"), b"notes").unwrap();
+        fs::write(tools.join("inner").join("run.bat"), b"echo").unwrap();
+
+        let zip_path = tmp.path().join("tools.zip");
+        compress_zip(&[tools], &zip_path).unwrap();
+
+        assert_eq!(stored_mode(&zip_path, "tools/notes.txt"), Some(0o644));
+        assert_eq!(stored_mode(&zip_path, "tools/inner/run.bat"), Some(0o644));
+        assert_eq!(stored_mode(&zip_path, "tools/inner/"), Some(0o755));
+        assert_eq!(stored_mode(&zip_path, "tools/"), Some(0o755));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compress_fails_for_a_folder_that_cannot_be_read() {
+        let tmp = tempdir().unwrap();
+        let folder = tmp.path().join("locked-folder");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("a.txt"), b"a").unwrap();
+        let _locked = Locked::lock(&folder);
+
+        let zip_path = tmp.path().join("out.zip");
+        let err = compress_zip(std::slice::from_ref(&folder), &zip_path).unwrap_err();
+        assert!(err.to_string().contains("locked-folder"), "{err}");
+        assert!(!zip_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compress_fails_for_a_nested_folder_that_cannot_be_read() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        fs::create_dir_all(tree.join("secret-folder")).unwrap();
+        fs::write(tree.join("a.txt"), b"a").unwrap();
+        fs::write(tree.join("secret-folder").join("b.txt"), b"b").unwrap();
+        let _locked = Locked::lock(&tree.join("secret-folder"));
+
+        let zip_path = tmp.path().join("out.zip");
+        let err = compress_zip(&[tree], &zip_path).unwrap_err();
+        assert!(err.to_string().contains("secret-folder"), "{err}");
+        assert!(!zip_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compress_fails_for_a_file_that_cannot_be_read() {
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("secret.txt");
+        fs::write(&file, b"s").unwrap();
+        let _locked = Locked::lock(&file);
+
+        let zip_path = tmp.path().join("out.zip");
+        let err = compress_zip(&[file], &zip_path).unwrap_err();
+        assert!(err.to_string().contains("secret.txt"), "{err}");
+        assert!(!zip_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compress_fails_for_a_file_inside_a_folder_that_cannot_be_read() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("a.txt"), b"a").unwrap();
+        fs::write(tree.join("b.txt"), b"b").unwrap();
+        let _locked = Locked::lock(&tree.join("b.txt"));
+
+        let zip_path = tmp.path().join("out.zip");
+        let err = compress_zip(&[tree], &zip_path).unwrap_err();
+        assert!(err.to_string().contains("b.txt"), "{err}");
+        assert!(!zip_path.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn compress_fails_for_a_file_held_without_sharing() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("held.txt");
+        fs::write(&file, b"h").unwrap();
+        let _held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+
+        let zip_path = tmp.path().join("out.zip");
+        let err = compress_zip(&[file], &zip_path).unwrap_err();
+        assert!(err.to_string().contains("held.txt"), "{err}");
+        assert!(!zip_path.exists());
+    }
+
+    #[test]
+    fn compress_fails_for_a_missing_source_between_two_good_ones() {
+        let tmp = tempdir().unwrap();
+        let first = tmp.path().join("first.txt");
+        let second = tmp.path().join("second.txt");
+        let gone = tmp.path().join("gone.txt");
+        fs::write(&first, b"1").unwrap();
+        fs::write(&second, b"2").unwrap();
+
+        let zip_path = tmp.path().join("out.zip");
+        let err = compress_zip(&[first, gone, second], &zip_path).unwrap_err();
+        assert!(err.to_string().contains("gone.txt"), "{err}");
+        assert!(!zip_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compress_fails_for_a_selected_link_whose_target_is_gone() {
+        let tmp = tempdir().unwrap();
+        let link = tmp.path().join("link.txt");
+        std::os::unix::fs::symlink(tmp.path().join("nowhere.txt"), &link).unwrap();
+
+        let zip_path = tmp.path().join("out.zip");
+        let err = compress_zip(&[link], &zip_path).unwrap_err();
+        assert!(err.to_string().contains("link.txt"), "{err}");
+        assert!(!zip_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compress_leaves_out_links_inside_a_folder() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("real.txt"), b"r").unwrap();
+        std::os::unix::fs::symlink(tree.join("real.txt"), tree.join("link.txt")).unwrap();
+
+        let zip_path = tmp.path().join("out.zip");
+        compress_zip(&[tree], &zip_path).unwrap();
+        assert_eq!(zip_names(&zip_path), ["tree/", "tree/real.txt"]);
     }
 }
