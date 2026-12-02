@@ -41,6 +41,7 @@ mod shelf;
 mod sync;
 mod title_bar;
 mod tool_sheet;
+mod trash_bin;
 mod updates;
 mod watch;
 
@@ -1073,6 +1074,19 @@ impl Workspace {
                             cx.listener(|this, _, w, cx| this.open_tool(ToolKind::Home, w, cx)),
                         ),
                     )
+                    .child(
+                        Self::sidebar_item(
+                            "sidebar-trash",
+                            "Trash".into(),
+                            icon("trash", 16.0, p.accent).into_any_element(),
+                            false,
+                            p,
+                        )
+                        .debug_selector(|| "sidebar-trash".into())
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.open_tool(ToolKind::Trash, w, cx)),
+                        ),
+                    )
                     .child(self.section_header(
                         "favorites",
                         "Favorites",
@@ -1988,6 +2002,9 @@ impl Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &ShowHome, w, cx| this.open_tool(ToolKind::Home, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowTrash, w, cx| this.open_tool(ToolKind::Trash, w, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &ShowTags, w, cx| this.open_tool(ToolKind::Tags, w, cx)),

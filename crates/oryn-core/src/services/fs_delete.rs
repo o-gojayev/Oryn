@@ -21,12 +21,16 @@ pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) ->
 
     let path = Path::new(cleaned);
     if use_trash {
+        #[cfg(target_os = "macos")]
+        let before = crate::trash_view::trash_names();
         trash::delete(cleaned).map_err(|e| anyhow::anyhow!("Failed to move to trash: {e}"))?;
+        #[cfg(target_os = "macos")]
+        crate::trash_view::note_trashed(&before, path);
         if path.symlink_metadata().is_ok() {
             anyhow::bail!("Failed to move to trash: item is still present at original path");
         }
-    } else if path.symlink_metadata().is_ok() {
-        unlink(path)?;
+    } else {
+        remove_exact(path)?;
     }
 
     if let Some(log_path) = log_path {
@@ -45,6 +49,14 @@ pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) ->
     }
 
     Ok(())
+}
+
+pub fn remove_exact(path: &Path) -> std::io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(_) => unlink(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 fn unlink(path: &Path) -> std::io::Result<()> {
@@ -204,6 +216,36 @@ mod tests {
 
         delete_path(nested.to_str().unwrap(), false, None).unwrap();
         assert!(!nested.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_exact_keeps_trailing_spaces_in_the_name() {
+        let dir = tempdir().unwrap();
+        let plain = dir.path().join("report");
+        let spaced = dir.path().join("report ");
+        fs::write(&plain, "a").unwrap();
+        fs::write(&spaced, "b").unwrap();
+        remove_exact(&spaced).unwrap();
+        assert!(plain.exists());
+        assert!(!spaced.exists());
+        remove_exact(&spaced).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_exact_reports_an_unreadable_folder_instead_of_succeeding() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        let inner = locked.join("x");
+        fs::write(&inner, "x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = remove_exact(&inner);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(denied.is_err());
+        assert!(inner.exists());
     }
 
     #[test]
