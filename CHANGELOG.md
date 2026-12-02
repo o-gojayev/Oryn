@@ -9,9 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Tab could leave Batch Rename, a tool, the palette or a dialog and move the focus to the file list behind it, so the next keys went to the wrong place. The focus now stays inside: after the last field Tab goes back to the first, Shift+Tab goes the other way, and a dialog with one field keeps the focus.
+- The terminal panel stayed empty and ignored typing on Windows, because PowerShell waits for the terminal to answer a cursor position request before it shows a prompt. The terminal now answers those requests, so the prompt appears on Windows, and programs on macOS and Linux that ask for the cursor position get an answer too.
 - The Sync browsing button in the title bar showed an empty square, and some commands had no icon: File History, Empty Folders and System Stats in the tools list, and Open With, Open in Editor, Set Editor, Add Bookmark, Paste as File, Eject and Flat View in menus and the command palette. They now show their icons on every system.
+- Renaming a file selects only its name, so a new name no longer replaces the extension. The same holds for a pasted file and for a copy under a new name. Folder names and names such as `.env` stay fully selected.
+- Long descriptions in Settings were cut off at the right edge. They now wrap to the next line.
+- Disk Space wrote "1 files" for a folder with one file. It now says "1 file".
+- The first two rows of the grid view sat closer together than the rows below them. All rows now have the same spacing.
+- The context menu and the more menu showed the Mac shift symbol on Windows and Linux (⇧F5). They now read Shift+F5, Shift+Del and Shift+F7 there, and keep the symbol on macOS.
 - In a narrow pane the list view hid the file sizes, and the dates did not line up with their header. The columns now shrink together, long dates are shortened and the size always stays visible.
 - Replacing a file no longer loses the old one. A copy is written next to the target and put in its place only when it is complete and verified, so a cancel, a read error, a full disk or a failed verify leaves the old file as it was and no part file behind. Copying a file onto itself through a link or a hard link is refused and the file does not change.
+- Deleting a name that ends with a space or a backslash removed a different file on macOS and Linux: the space and the backslash were cut off the path, so `report ` deleted `report`. Such names now delete only themselves. Permanently deleting an item that no longer exists now reports an error instead of success.
+- Hidden files still showed when Show hidden files was off. An item with the Windows Hidden attribute or the macOS hidden flag now stays out of the list, Flat View, the column view and search, with everything inside a hidden folder. The folder you open is still listed. The setting description names the flag of each system.
+- Select All, Invert, Select by Mask and Select by Extension marked files hidden by a text filter or a type chip, so Delete, Copy or Move could act on files you could not see. They now work only on the rows you can see, in the list, Flat View and the first column of columns view. A second Select All clears only the visible marks, and marks made before the filter stay.
+- Messages about copied, renamed and selected files say "1 item" and "2 items" instead of "1 item(s)".
+- In columns view a narrow pane cut off the details panel (preview, kind, size, date) at its edge. The panel now shrinks to the width of the pane and its text stays inside, and a new folder column is scrolled into view when you select it.
 
 ## [0.0.14] - 2026-12-02
 
