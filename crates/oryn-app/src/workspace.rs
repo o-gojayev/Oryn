@@ -11,6 +11,7 @@ use crate::scale::px;
 use oryn_core::disk_space::DiskSpace;
 use oryn_core::eject::ejectable;
 use oryn_core::format::fmt_size;
+use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::Settings;
 use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label};
 use oryn_core::tools::launch::Os;
@@ -239,6 +240,7 @@ impl Workspace {
         ViewStore::install(cx);
         Self::cancel_drags_on_escape(cx);
         crate::size_store::SizeStore::install(cx);
+        crate::media_store::MediaStore::install(cx);
         let l = Self::spawn_pane(left, settings.dual, window, cx);
         let r = Self::spawn_pane(right, settings.dual, window, cx);
         for pane in [&l, &r] {
@@ -247,6 +249,8 @@ impl Workspace {
                 p.auto_sizes = settings.auto_folder_sizes;
                 p.set_spring(settings.spring_loading, settings.spring_delay, cx);
                 p.type_chips = settings.type_chips;
+                p.show_dimensions = settings.show_dimensions;
+                p.show_length = settings.show_length;
                 p.set_folders_on_top(settings.folders_on_top, cx);
                 if !settings.show_hidden {
                     p.show_hidden = false;
@@ -436,12 +440,15 @@ impl Workspace {
         let auto_sizes = self.settings.auto_folder_sizes;
         let (spring, delay) = (self.settings.spring_loading, self.settings.spring_delay);
         let chips = self.settings.type_chips;
+        let (dimensions, length) = (self.settings.show_dimensions, self.settings.show_length);
         let synced = self.sync.is_some().then_some(side);
         pane.update(cx, |p, cx| {
             p.sync_side = synced;
             p.auto_sizes = auto_sizes;
             p.set_spring(spring, delay, cx);
             p.type_chips = chips;
+            p.show_dimensions = dimensions;
+            p.show_length = length;
             p.default_view = view;
             p.set_folders_on_top(folders, cx);
             if !hidden {
@@ -2041,6 +2048,12 @@ impl Workspace {
             .on_action(cx.listener(Self::reset_folder_view))
             .on_action(cx.listener(Self::calculate_folder_sizes))
             .on_action(cx.listener(Self::toggle_flat_view))
+            .on_action(cx.listener(|this, _: &ToggleDimensionsColumn, w, cx| {
+                this.toggle_media_column(MediaColumn::Dimensions, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLengthColumn, w, cx| {
+                this.toggle_media_column(MediaColumn::Length, w, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ViewGrid, w, cx| this.set_view(ViewMode::Grid, w, cx)),
             )

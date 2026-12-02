@@ -5395,6 +5395,7 @@ mod history_list;
 mod home;
 mod jump;
 mod links;
+mod media_columns;
 mod paste_file;
 mod pinned_tabs;
 mod queue;
