@@ -55,6 +55,21 @@ impl ReplaceTool {
         }
     }
 
+    #[cfg(test)]
+    pub fn find_field(&self) -> Entity<InputState> {
+        self.find.clone()
+    }
+
+    #[cfg(test)]
+    pub fn replace_field(&self) -> Entity<InputState> {
+        self.replace.clone()
+    }
+
+    #[cfg(test)]
+    pub fn hit_paths(&self) -> Vec<PathBuf> {
+        self.hits.iter().map(|h| h.path.clone()).collect()
+    }
+
     fn query(&self, cx: &App) -> ReplaceQuery {
         ReplaceQuery {
             root: self.root.clone(),
@@ -282,6 +297,7 @@ impl Render for ReplaceTool {
                             Tone::Plain,
                             &p,
                         )
+                        .debug_selector(|| "rep-preview".into())
                         .on_click(cx.listener(|this, _, _, cx| this.preview(cx))),
                     ),
             )
@@ -319,6 +335,7 @@ impl Render for ReplaceTool {
                                 Tone::Primary,
                                 &p,
                             )
+                            .debug_selector(|| "rep-apply".into())
                             .on_click(cx.listener(|this, _, _, cx| this.apply(cx))),
                         )
                     }),

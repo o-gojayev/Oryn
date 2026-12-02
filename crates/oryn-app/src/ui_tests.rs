@@ -5393,6 +5393,7 @@ mod empty_folders;
 mod flat_view;
 mod folder_sizes;
 mod folder_with_selection;
+mod hidden_flag;
 mod history_list;
 mod home;
 mod icons;

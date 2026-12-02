@@ -106,6 +106,7 @@ fn flat_row(file: FlatFile) -> Row {
         cloud: CloudState::Local,
         link: LinkState::None,
         media: None,
+        hidden: false,
     }
 }
 
@@ -138,6 +139,7 @@ pub struct Row {
     pub cloud: CloudState,
     pub link: LinkState,
     pub media: Option<MediaValue>,
+    pub hidden: bool,
 }
 
 impl ArrangeEntry for Row {
@@ -361,6 +363,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
             .read_dir(&path.to_string_lossy())?
             .into_iter()
             .map(|it| Row {
+                hidden: oryn_core::hidden::is_hidden(&it.base, None),
                 name: it.base.into(),
                 is_dir: it.is_dir,
                 is_parent: false,
@@ -389,6 +392,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
             cloud: it.cloud,
             link: it.link,
             media: None,
+            hidden: it.hidden,
         })
         .collect())
 }
@@ -1267,7 +1271,7 @@ impl FilePane {
         match outcome {
             Ok(mut items) => {
                 if !self.show_hidden {
-                    items.retain(|r| !r.name.starts_with('.'));
+                    items.retain(|r| !r.hidden);
                 }
                 let mut rows = Vec::with_capacity(items.len() + 1);
                 if path.parent().is_some() && !at_server_root(&path) {
@@ -1283,6 +1287,7 @@ impl FilePane {
                         cloud: CloudState::Local,
                         link: LinkState::None,
                         media: None,
+                        hidden: false,
                     });
                 }
                 rows.extend(items);
@@ -1585,7 +1590,10 @@ impl FilePane {
         self.col_ix = want.min(self.columns.len() - 1);
     }
 
-    fn push_column(&mut self, path: PathBuf, rows: Vec<Row>, cx: &mut Context<Self>) {
+    fn push_column(&mut self, path: PathBuf, mut rows: Vec<Row>, cx: &mut Context<Self>) {
+        if !self.show_hidden {
+            rows.retain(|r| !r.hidden);
+        }
         let mut col = Column::new(path, self.arranged(rows));
         if let Some((_, sel)) = self.column_kept.iter().find(|(p, _)| *p == col.path) {
             col.selection = sel.clone();
@@ -1944,7 +1952,7 @@ impl FilePane {
                     .map(str::to_string)
                     .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
                 if !self.show_hidden {
-                    items.retain(|r| !r.name.starts_with('.'));
+                    items.retain(|r| !r.hidden);
                 }
                 let mut rows = Vec::with_capacity(items.len() + 1);
                 if let Some(parent) = self.all_rows.first().filter(|r| r.is_parent) {
