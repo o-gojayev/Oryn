@@ -4056,3 +4056,34 @@ fn open_loads_the_tag_definitions_from_the_data_dir(cx: &mut TestAppContext) {
     });
     assert!(names.contains(&"Urgent".to_string()));
 }
+
+#[gpui_kit::test]
+fn reporting_the_same_drives_again_keeps_their_rows(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, a, b) = dirs();
+    let one = tmp.path().join("one");
+    let two = tmp.path().join("two");
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&two).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let volumes = vec![
+        oryn_core::stats::Volume {
+            name: "One".into(),
+            mount: one.clone(),
+            total: 100,
+            free: 40,
+            removable: false,
+        },
+        oryn_core::stats::Volume {
+            name: "Two".into(),
+            mount: two.clone(),
+            total: 100,
+            free: 40,
+            removable: false,
+        },
+    ];
+    cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes.clone(), cx)));
+    cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes, cx)));
+    click(cx, window, "drive-1");
+    assert_eq!(pane_path(cx, &ws, 0), two);
+}
