@@ -203,6 +203,7 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("clipboard-paste", "Paste", "Ctrl+V", || {
         Box::new(PasteItems)
     }),
+    ("file-down", "Paste as File", "", || Box::new(PasteAsFile)),
     ("folder-open", "Go to Folder", "Ctrl+L", || {
         Box::new(GoToPath)
     }),
