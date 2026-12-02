@@ -716,6 +716,19 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn tab_paths(&self, side: usize, cx: &gpui_kit::App) -> Vec<std::path::PathBuf> {
+        self.tabs[side]
+            .iter()
+            .map(|p| p.read(cx).path.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn tab_index(&self, side: usize) -> usize {
+        self.tab_ix[side]
+    }
+
+    #[cfg(test)]
     pub fn menu_has(&self, label: &str) -> bool {
         self.has_menu_item(label)
     }

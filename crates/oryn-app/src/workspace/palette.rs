@@ -82,6 +82,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     }),
     ("folder-plus", "New Tab", "Ctrl+T", || Box::new(NewTab)),
     ("x", "Close Tab", "Ctrl+W", || Box::new(CloseTab)),
+    ("rotate-ccw", "Reopen Closed Tab", "Ctrl+Shift+T", || {
+        Box::new(ReopenClosedTab)
+    }),
     ("files", "Dual or Single Pane", "Ctrl+\\", || {
         Box::new(TogglePanes)
     }),
@@ -98,6 +101,7 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
         Box::new(ToggleShelf)
     }),
     ("files", "Add to Shelf", "", || Box::new(AddToShelf)),
+    ("eject", "Eject Drive", "", || Box::new(EjectDrive)),
     ("copy", "Copy Shelf Here", "", || Box::new(CopyShelfHere)),
     ("folder-input", "Move Shelf Here", "", || {
         Box::new(MoveShelfHere)
