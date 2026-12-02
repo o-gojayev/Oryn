@@ -206,3 +206,24 @@ fn a_corrected_rule_applies_after_a_long_error(cx: &mut TestAppContext) {
     );
     assert!(!on_screen(cx, window, "batch-dialog"));
 }
+
+#[gpui_kit::test]
+fn a_leftover_with_a_temporary_name_is_kept(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("a.txt"), "first").unwrap();
+    std::fs::write(a.join("b.txt"), "second").unwrap();
+    let leftover = format!(".oryn-rename-{}-0", std::process::id());
+    std::fs::write(a.join(&leftover), "kept").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    mark(cx, window, &ws, &["a.txt", "b.txt"]);
+    send(cx, window, crate::actions::MultiRename);
+    set_batch_rule(cx, window, &ws, "(a|b)", "x$1", true);
+    click(cx, window, "batch-apply");
+    cx.run_until_parked();
+
+    assert_eq!(std::fs::read_to_string(a.join(&leftover)).unwrap(), "kept");
+    assert_eq!(std::fs::read_to_string(a.join("xa.txt")).unwrap(), "first");
+    assert_eq!(std::fs::read_to_string(a.join("xb.txt")).unwrap(), "second");
+    assert!(!on_screen(cx, window, "batch-dialog"));
+}
