@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Quitting no longer stops a running copy or move without a word. Quit (Cmd+Q, Ctrl+Q), the window's close button and the system close button ask first how many jobs are not finished: Keep working (Enter or Escape) lets them finish, and Quit anyway cancels the running jobs, drops the waiting ones and quits once the running ones have stopped.
 - The Sync browsing button in the title bar showed an empty square, and some commands had no icon: File History, Empty Folders and System Stats in the tools list, and Open With, Open in Editor, Set Editor, Add Bookmark, Paste as File, Eject and Flat View in menus and the command palette. They now show their icons on every system.
 - In a narrow pane the list view hid the file sizes, and the dates did not line up with their header. The columns now shrink together, long dates are shortened and the size always stays visible.
 
