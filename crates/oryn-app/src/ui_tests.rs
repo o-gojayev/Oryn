@@ -33,6 +33,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         "shelf.json",
         "frecency.json",
         "closed_tabs.json",
+        "pinned_tabs.json",
     ] {
         let _ = std::fs::remove_file(data.join(name));
     }
@@ -5395,6 +5396,7 @@ mod home;
 mod jump;
 mod links;
 mod paste_file;
+mod pinned_tabs;
 mod queue;
 mod saved_searches;
 mod scale_zoom;
