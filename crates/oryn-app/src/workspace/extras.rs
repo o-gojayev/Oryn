@@ -764,6 +764,14 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn terminal_text(&self, cx: &gpui_kit::App) -> String {
+        self.terminal
+            .as_ref()
+            .map(|t| t.read(cx).text())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
     pub fn pane_at(&self, side: usize) -> Entity<crate::pane::FilePane> {
         self.pane(side).clone()
     }

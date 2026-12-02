@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::format::plural;
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_size::path_size;
 use crate::services::fs_transfer::sink::ProgressSink;
@@ -265,9 +266,9 @@ pub struct BatchReport {
 impl BatchReport {
     pub fn summary(&self, kind: BatchKind) -> String {
         let mut text = if self.cancelled {
-            format!("Cancelled after {} item(s).", self.done)
+            format!("Cancelled after {}.", plural(self.done, "item"))
         } else {
-            format!("{} {} item(s).", kind.past(), self.done)
+            format!("{} {}.", kind.past(), plural(self.done, "item"))
         };
         if self.skipped > 0 {
             text.push_str(&format!(" Skipped {} existing.", self.skipped));
@@ -616,7 +617,7 @@ mod tests {
         assert_eq!(p.total.load(Ordering::Relaxed), 3);
         assert_eq!(p.fraction(), 1.0);
         assert!(src.join("a.txt").exists());
-        assert_eq!(report.summary(BatchKind::Copy), "Copied 2 item(s).");
+        assert_eq!(report.summary(BatchKind::Copy), "Copied 2 items.");
     }
 
     #[test]
@@ -747,10 +748,7 @@ mod tests {
             &p,
         );
         assert!(report.cancelled);
-        assert_eq!(
-            report.summary(BatchKind::Copy),
-            "Cancelled after 0 item(s)."
-        );
+        assert_eq!(report.summary(BatchKind::Copy), "Cancelled after 0 items.");
         assert_eq!(Progress::default().fraction(), 0.0);
     }
 
