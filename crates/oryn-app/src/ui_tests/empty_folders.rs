@@ -212,6 +212,34 @@ fn the_more_menu_offers_the_scan_for_the_current_folder(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+fn a_single_empty_folder_is_counted_in_the_singular(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    fs::create_dir(a.join("empty167-only")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    run_command(cx, window, LABEL);
+    let tool = open_tool(cx, &ws);
+    assert_eq!(listed(cx, &tool, &a), ["empty167-only"]);
+    assert_eq!(note(cx, &tool), "1 empty folder among 2 folders.");
+}
+
+#[gpui_kit::test]
+fn move_to_trash_does_nothing_while_nothing_is_ticked(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    fs::create_dir(a.join("empty167-only")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    run_command(cx, window, LABEL);
+    let tool = open_tool(cx, &ws);
+    listed(cx, &tool, &a);
+    click(cx, window, "empty-row-0");
+    assert!(cx.update(|cx| tool.read(cx).ticked().is_empty()));
+    click(cx, window, "empty-trash");
+    assert!(a.join("empty167-only").is_dir());
+    assert_eq!(note(cx, &tool), "1 empty folder among 2 folders.");
+}
+
+#[gpui_kit::test]
 fn a_tree_without_empty_folders_says_so(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
@@ -297,10 +325,34 @@ fn an_unreadable_folder_is_named_in_the_note_and_never_listed(cx: &mut TestAppCo
     for dir in &locked {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
     }
-    if unreadable {
-        assert!(found.is_empty());
-        assert!(text.contains(
-            "Skipped 4 folders that could not be read: empty167-locked/l1, empty167-locked/l2, empty167-locked/l3 and 1 more."
-        ));
-    }
+    assert!(!unreadable || found.is_empty());
+    assert!(
+        !unreadable
+            || text.contains(
+                "Skipped 4 folders that could not be read: empty167-locked/l1, empty167-locked/l2, empty167-locked/l3 and 1 more."
+            )
+    );
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn one_unreadable_folder_is_named_without_a_tail(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let locked = a.join("empty167-locked");
+    fs::create_dir_all(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = fs::read_dir(&locked).is_err();
+    let (window, ws) = open(cx, &a, &b);
+    run_command(cx, window, LABEL);
+    let tool = open_tool(cx, &ws);
+    listed(cx, &tool, &a);
+    let text = note(cx, &tool);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        !unreadable
+            || text
+                == "No empty folders among 2 folders. Skipped 1 folder that could not be read: empty167-locked."
+    );
 }

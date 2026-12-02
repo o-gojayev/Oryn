@@ -58,7 +58,7 @@ pub fn scan(
             let entry = match step {
                 Ok(entry) => entry,
                 Err(err) => {
-                    if let Some(path) = err.path() {
+                    for path in err.path() {
                         occupied.insert(path.to_path_buf());
                         skipped.insert(path.to_path_buf());
                     }
@@ -76,9 +76,7 @@ pub fn scan(
                 empty.insert(path.to_path_buf());
             }
             if !hollow {
-                if let Some(parent) = path.parent() {
-                    occupied.insert(parent.to_path_buf());
-                }
+                occupied.extend(path.parent().map(Path::to_path_buf));
             }
         }
         if found.stopped {
@@ -282,10 +280,23 @@ mod tests {
         let readable = fs::read_dir(r.join("outer/locked")).is_ok();
         let found = run(&[r.to_path_buf()], true);
         fs::set_permissions(r.join("outer/locked"), fs::Permissions::from_mode(0o755)).unwrap();
-        if !readable {
-            assert_eq!(names(r, &found), ["free"]);
-            assert_eq!(found.skipped, [r.join("outer/locked")]);
-        }
+        assert!(readable || names(r, &found) == ["free"]);
+        assert!(readable || found.skipped == [r.join("outer/locked")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn trash_reports_a_folder_the_system_cannot_move() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        fs::create_dir_all(r.join("fixed/oryn-pinned")).unwrap();
+        fs::set_permissions(r.join("fixed"), fs::Permissions::from_mode(0o555)).unwrap();
+        let writable = fs::File::create(r.join("fixed/probe")).is_ok();
+        let out = trash(&[r.join("fixed/oryn-pinned")], true);
+        fs::set_permissions(r.join("fixed"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(writable || out.failed.len() == 1);
+        assert!(writable || out.changes.is_empty());
     }
 
     #[test]
