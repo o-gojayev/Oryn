@@ -8,6 +8,16 @@ pub const UI_SCALES: [u16; 6] = [80, 90, 100, 110, 125, 150];
 pub const DEFAULT_UI_SCALE: u16 = 100;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowPlace {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+    pub display: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     pub tray: usize,
@@ -33,6 +43,7 @@ pub struct Settings {
     pub type_chips: bool,
     pub show_dimensions: bool,
     pub show_length: bool,
+    pub window: Option<WindowPlace>,
 }
 
 impl Default for Settings {
@@ -61,6 +72,7 @@ impl Default for Settings {
             type_chips: true,
             show_dimensions: false,
             show_length: false,
+            window: None,
         }
     }
 }

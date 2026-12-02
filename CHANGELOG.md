@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Select All, Invert, Select by Mask and Select by Extension marked files hidden by a text filter or a type chip, so Delete, Copy or Move could act on files you could not see. They now work only on the rows you can see, in the list, Flat View and the first column of columns view. A second Select All clears only the visible marks, and marks made before the filter stay.
 - Messages about copied, renamed and selected files say "1 item" and "2 items" instead of "1 item(s)".
 - In columns view a narrow pane cut off the details panel (preview, kind, size, date) at its edge. The panel now shrinks to the width of the pane and its text stays inside, and a new folder column is scrolled into view when you select it.
+- Oryn forgot the window size and position and always opened at 1440 x 900 in the middle of the screen. The window now reopens with the size and place it had when you closed it, and a maximized window opens maximized. When the saved place is on no connected display, the window opens in the middle of the main screen with its saved size, and it is never smaller than 900 x 560.
 
 ## [0.0.14] - 2026-12-02
 
