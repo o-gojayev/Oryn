@@ -49,6 +49,7 @@ pub(crate) fn normal(bounds: WindowBounds) -> Option<(Bounds<Pixels>, bool)> {
         WindowBounds::Maximized(bounds) => Some((bounds, true)),
         WindowBounds::Fullscreen(_) => None,
     }
+    .filter(|(bounds, _)| !bounds.is_empty())
 }
 
 fn opening(saved: Option<&WindowPlace>, cx: &App) -> (Bounds<Pixels>, Option<DisplayId>, bool) {

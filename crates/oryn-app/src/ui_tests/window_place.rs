@@ -160,6 +160,8 @@ fn only_a_windowed_or_maximized_window_replaces_the_saved_place() {
         Some((bounds, true))
     );
     assert_eq!(normal(WindowBounds::Fullscreen(bounds)), None);
+    let empty = rect(100.0, 80.0, 0.0, 0.0);
+    assert_eq!(normal(WindowBounds::Windowed(empty)), None);
 }
 
 #[gpui_kit::test]
@@ -288,4 +290,17 @@ fn quitting_without_a_change_writes_nothing(cx: &mut TestAppContext) {
     cx.run_until_parked();
     cx.quit();
     assert!(saved_place().is_none());
+}
+
+#[gpui_kit::test]
+fn an_empty_size_sent_on_close_does_not_replace_the_saved_place(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, handle, _workspace) = open_from_settings(cx);
+    cx.simulate_window_resize(handle, size(px(1200.0), px(700.0)));
+    cx.run_until_parked();
+    cx.simulate_window_resize(handle, size(px(0.0), px(0.0)));
+    cx.run_until_parked();
+    cx.quit();
+    let saved = saved_place().expect("the window place is saved on quit");
+    assert_eq!((saved.width, saved.height), (1200, 700));
 }
