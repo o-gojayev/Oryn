@@ -11,6 +11,7 @@ pub struct ListItem {
     pub is_dir: bool,
     pub size: Option<u64>,
     pub mtime: String,
+    pub stamp: i64,
     pub cloud: CloudState,
 }
 
@@ -52,6 +53,7 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
         };
         let effective_meta = target_meta.as_ref().or(link_meta.as_ref());
         let mtime = effective_meta.map(filetime_to_iso).unwrap_or_default();
+        let stamp = effective_meta.map(modified_nanos).unwrap_or_default();
 
         let is_dir = target_meta
             .as_ref()
@@ -75,6 +77,7 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
                 is_dir: true,
                 size,
                 mtime,
+                stamp,
                 cloud,
             });
         } else {
@@ -83,6 +86,7 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
                 is_dir: false,
                 size,
                 mtime,
+                stamp,
                 cloud,
             });
         }
@@ -111,6 +115,7 @@ pub fn list_flat_branch(root: &Path, max_items: usize) -> ServiceResult<Vec<List
             let meta = entry.metadata().ok();
             let mtime = meta.as_ref().map(filetime_to_iso).unwrap_or_default();
             let size = meta.as_ref().map(|m| m.len());
+            let stamp = meta.as_ref().map(modified_nanos).unwrap_or_default();
             let cloud = meta
                 .as_ref()
                 .map(|m| cloud::state_of(path, m))
@@ -121,6 +126,7 @@ pub fn list_flat_branch(root: &Path, max_items: usize) -> ServiceResult<Vec<List
                 is_dir: false,
                 size,
                 mtime,
+                stamp,
                 cloud,
             });
 
@@ -132,6 +138,14 @@ pub fn list_flat_branch(root: &Path, max_items: usize) -> ServiceResult<Vec<List
 
     files.sort_by_cached_key(|item| item.name.to_lowercase());
     Ok(files)
+}
+
+fn modified_nanos(st: &fs::Metadata) -> i64 {
+    st.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or_default()
 }
 
 fn filetime_to_iso(st: &fs::Metadata) -> String {
@@ -146,6 +160,19 @@ fn filetime_to_iso(st: &fs::Metadata) -> String {
 mod tests {
     use super::list_dir;
     use std::fs;
+
+    #[test]
+    fn the_stamp_is_the_modified_time_to_the_nanosecond() {
+        use std::time::{Duration, SystemTime};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        let when = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
+        fs::File::open(&dir).unwrap().set_modified(when).unwrap();
+
+        let items = list_dir(tmp.path()).unwrap();
+        assert_eq!(items[0].stamp, 1_700_000_000_123_456_789);
+    }
 
     #[test]
     fn dirs_first_then_files_sorted_case_insensitive() {

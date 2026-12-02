@@ -20,10 +20,11 @@ enum Toggle {
     Dual,
     Sidebar,
     StartOnHome,
+    FolderSizes,
     CheckUpdates,
 }
 
-const TOGGLES: [(Toggle, &str, &str, &str); 8] = [
+const TOGGLES: [(Toggle, &str, &str, &str); 9] = [
     (
         Toggle::ShowHidden,
         "settings-hidden",
@@ -67,6 +68,12 @@ const TOGGLES: [(Toggle, &str, &str, &str); 8] = [
         "Open Home with your recent files, favourites and drives when Oryn starts.",
     ),
     (
+        Toggle::FolderSizes,
+        "settings-folder-sizes",
+        "Measure folder sizes",
+        "Fill the Size column for folders in the background whenever a folder opens.",
+    ),
+    (
         Toggle::CheckUpdates,
         "settings-updates",
         "Check for updates",
@@ -101,6 +108,7 @@ impl Workspace {
             Toggle::Dual => self.dual,
             Toggle::Sidebar => self.sidebar,
             Toggle::StartOnHome => self.settings.start_on_home,
+            Toggle::FolderSizes => self.settings.auto_folder_sizes,
             Toggle::CheckUpdates => self.settings.check_updates,
         }
     }
@@ -128,6 +136,13 @@ impl Workspace {
             }
             Toggle::Sidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
             Toggle::StartOnHome => self.settings.start_on_home = !self.settings.start_on_home,
+            Toggle::FolderSizes => {
+                let on = !self.settings.auto_folder_sizes;
+                self.settings.auto_folder_sizes = on;
+                for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
+                    pane.update(cx, |p, cx| p.set_auto_sizes(on, cx));
+                }
+            }
             Toggle::CheckUpdates => {
                 self.settings.check_updates = !self.settings.check_updates;
                 if self.settings.check_updates {

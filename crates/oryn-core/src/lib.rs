@@ -9,6 +9,7 @@ pub mod compare;
 pub mod disk_space;
 pub mod events;
 pub mod favorites;
+pub mod folder_sizes;
 pub mod folder_views;
 pub mod format;
 pub mod fs_safe;

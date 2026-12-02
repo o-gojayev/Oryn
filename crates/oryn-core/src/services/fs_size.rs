@@ -1,7 +1,7 @@
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DirSizeSummary {
@@ -141,12 +141,67 @@ pub fn path_size(root: &Path) -> DirSizeSummary {
     dir_size(root)
 }
 
+pub fn folder_size(root: &Path, cancelled: &AtomicBool) -> Option<DirSizeSummary> {
+    let Ok(meta) = std::fs::metadata(root) else {
+        return Some(DirSizeSummary::default());
+    };
+    if !meta.is_dir() {
+        return Some(DirSizeSummary {
+            bytes: meta.len(),
+            files: 1,
+            dirs: 0,
+        });
+    }
+    let scan = Scan {
+        cancelled,
+        device: Some(device_of(&meta)),
+    };
+    let summary = walk(root, &scan);
+    (!cancelled.load(Ordering::Relaxed)).then_some(summary)
+}
+
+#[cfg(unix)]
+fn device_of(meta: &std::fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::dev(meta)
+}
+
+#[cfg(not(unix))]
+fn device_of(_: &std::fs::Metadata) -> u64 {
+    0
+}
+
+static NEVER: AtomicBool = AtomicBool::new(false);
+
+struct Scan<'a> {
+    cancelled: &'a AtomicBool,
+    device: Option<u64>,
+}
+
+impl Scan<'_> {
+    fn stopped(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn on_device(&self, entry: &std::fs::DirEntry) -> bool {
+        self.device
+            .is_none_or(|dev| entry.metadata().is_ok_and(|m| device_of(&m) == dev))
+    }
+}
+
 struct Work {
     queue: Vec<PathBuf>,
     pending: usize,
 }
 
 fn dir_size(root: &Path) -> DirSizeSummary {
+    let scan = Scan {
+        cancelled: &NEVER,
+        device: None,
+    };
+    walk(root, &scan)
+}
+
+fn walk(root: &Path, scan: &Scan) -> DirSizeSummary {
     let bytes = AtomicU64::new(0);
     let files = AtomicU64::new(0);
     let dirs = AtomicU64::new(0);
@@ -178,7 +233,7 @@ fn dir_size(root: &Path) -> DirSizeSummary {
                     }
                 };
 
-                scan_one(&dir, &bytes, &files, &dirs, &work, &available);
+                scan_one(&dir, scan, &bytes, &files, &dirs, &work, &available);
 
                 let mut guard = work.lock();
                 guard.pending -= 1;
@@ -198,12 +253,16 @@ fn dir_size(root: &Path) -> DirSizeSummary {
 
 fn scan_one(
     dir: &Path,
+    scan: &Scan,
     bytes: &AtomicU64,
     files: &AtomicU64,
     dirs: &AtomicU64,
     work: &Mutex<Work>,
     available: &Condvar,
 ) {
+    if scan.stopped() {
+        return;
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -215,11 +274,13 @@ fn scan_one(
             continue;
         }
         if ft.is_dir() {
-            dirs.fetch_add(1, Ordering::Relaxed);
-            let mut guard = work.lock();
-            guard.queue.push(entry.path());
-            guard.pending += 1;
-            available.notify_one();
+            if scan.on_device(&entry) {
+                dirs.fetch_add(1, Ordering::Relaxed);
+                let mut guard = work.lock();
+                guard.queue.push(entry.path());
+                guard.pending += 1;
+                available.notify_one();
+            }
         } else {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             files.fetch_add(1, Ordering::Relaxed);
@@ -230,8 +291,111 @@ fn scan_one(
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze_directory, path_size};
+    use super::{analyze_directory, folder_size, path_size};
     use std::fs;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    fn live() -> AtomicBool {
+        AtomicBool::new(false)
+    }
+
+    #[test]
+    fn folder_size_totals_nested_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a"), vec![0u8; 100]).unwrap();
+        fs::create_dir_all(tmp.path().join("x/y")).unwrap();
+        fs::write(tmp.path().join("x/b"), vec![0u8; 30]).unwrap();
+        fs::write(tmp.path().join("x/y/c"), vec![0u8; 20]).unwrap();
+
+        let s = folder_size(tmp.path(), &live()).unwrap();
+        assert_eq!((s.bytes, s.files, s.dirs), (150, 3, 2));
+    }
+
+    #[test]
+    fn folder_size_of_a_file_is_its_length() {
+        let tmp = tempfile::tempdir().unwrap();
+        let f = tmp.path().join("a.bin");
+        fs::write(&f, vec![0u8; 512]).unwrap();
+        let s = folder_size(&f, &live()).unwrap();
+        assert_eq!((s.bytes, s.files, s.dirs), (512, 1, 0));
+    }
+
+    #[test]
+    fn folder_size_of_a_missing_path_is_zero() {
+        let s = folder_size(std::path::Path::new("/no/such/path"), &live()).unwrap();
+        assert_eq!(s.bytes, 0);
+    }
+
+    #[test]
+    fn a_cancelled_walk_returns_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..40 {
+            let d = tmp.path().join(format!("d{i}/inner"));
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("f"), vec![0u8; 10]).unwrap();
+        }
+        let stop = AtomicBool::new(true);
+        let started = std::time::Instant::now();
+        assert_eq!(folder_size(tmp.path(), &stop), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        stop.store(false, Ordering::SeqCst);
+        assert_eq!(folder_size(tmp.path(), &stop).unwrap().bytes, 400);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_size_does_not_follow_links_inside() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sub = tmp.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("f"), vec![0u8; 10]).unwrap();
+        std::os::unix::fs::symlink(tmp.path(), sub.join("loop")).unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("big"), vec![0u8; 999]).unwrap();
+        std::os::unix::fs::symlink(outside.path(), sub.join("away")).unwrap();
+
+        let s = folder_size(tmp.path(), &live()).unwrap();
+        assert_eq!((s.bytes, s.files, s.dirs), (10, 1, 1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_folder_is_measured_by_its_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let real = tmp.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("f"), vec![0u8; 25]).unwrap();
+        let link = tmp.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(folder_size(&link, &live()).unwrap().bytes, 25);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn folder_size_stays_on_the_device_of_its_root() {
+        use std::os::unix::fs::MetadataExt;
+        let root_dev = fs::metadata("/").unwrap().dev();
+        let other = fs::read_dir("/").unwrap().flatten().find(|e| {
+            e.metadata()
+                .is_ok_and(|m| m.is_dir() && m.dev() != root_dev)
+        });
+        let same = fs::read_dir("/")
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.metadata()
+                    .is_ok_and(|m| m.is_dir() && m.dev() == root_dev)
+            })
+            .unwrap();
+        let scan = super::Scan {
+            cancelled: &super::NEVER,
+            device: Some(root_dev),
+        };
+        assert!(scan.on_device(&same));
+        if let Some(other) = other {
+            assert!(!scan.on_device(&other));
+        }
+    }
 
     #[test]
     fn file_size_is_its_length() {

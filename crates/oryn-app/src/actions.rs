@@ -19,6 +19,7 @@ actions!(
         ViewGrid,
         ViewColumns,
         ResetFolderView,
+        CalculateFolderSizes,
         PageUp,
         PageDown,
         MoveHome,

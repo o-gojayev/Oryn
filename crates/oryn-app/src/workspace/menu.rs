@@ -210,6 +210,12 @@ fn more_entries(m: &MoreCtx) -> Vec<Entry> {
             "",
             ViewColumns,
         ),
+        item(
+            "chart-pie",
+            "Calculate Folder Sizes",
+            "",
+            CalculateFolderSizes,
+        ),
         Entry::Separator,
         item(
             mark(m.sort == SortField::Name, "arrow-up-down"),

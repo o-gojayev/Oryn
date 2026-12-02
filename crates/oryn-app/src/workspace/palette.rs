@@ -70,6 +70,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("files", "List View", "Ctrl+1", || Box::new(ViewList)),
     ("files", "Grid View", "Ctrl+2", || Box::new(ViewGrid)),
     ("files", "Column View", "Ctrl+3", || Box::new(ViewColumns)),
+    ("chart-pie", "Calculate Folder Sizes", "", || {
+        Box::new(CalculateFolderSizes)
+    }),
     ("refresh-cw", "Reset View for This Folder", "", || {
         Box::new(ResetFolderView)
     }),
