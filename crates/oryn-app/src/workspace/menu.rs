@@ -88,6 +88,9 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 OpenInTerminal,
             ));
         }
+        if !m.inside_archive {
+            v.push(item("files", "Add to Shelf", "", AddToShelf));
+        }
         v.push(Entry::Separator);
         if m.inside_archive {
             v.extend([
@@ -209,6 +212,12 @@ fn more_entries(m: &MoreCtx) -> Vec<Entry> {
             "Column View",
             "",
             ViewColumns,
+        ),
+        item(
+            "chart-pie",
+            "Calculate Folder Sizes",
+            "",
+            CalculateFolderSizes,
         ),
         Entry::Separator,
         item(

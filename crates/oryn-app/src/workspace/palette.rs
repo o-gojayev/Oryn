@@ -74,6 +74,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("files", "List View", "Ctrl+1", || Box::new(ViewList)),
     ("files", "Grid View", "Ctrl+2", || Box::new(ViewGrid)),
     ("files", "Column View", "Ctrl+3", || Box::new(ViewColumns)),
+    ("chart-pie", "Calculate Folder Sizes", "", || {
+        Box::new(CalculateFolderSizes)
+    }),
     ("refresh-cw", "Reset View for This Folder", "", || {
         Box::new(ResetFolderView)
     }),
@@ -90,6 +93,14 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     }),
     ("terminal", "Toggle Terminal", "Ctrl+`", || {
         Box::new(ToggleTerminal)
+    }),
+    ("files", "Show or Hide Shelf", "Ctrl+Shift+E", || {
+        Box::new(ToggleShelf)
+    }),
+    ("files", "Add to Shelf", "", || Box::new(AddToShelf)),
+    ("copy", "Copy Shelf Here", "", || Box::new(CopyShelfHere)),
+    ("folder-input", "Move Shelf Here", "", || {
+        Box::new(MoveShelfHere)
     }),
     ("search", "Filter Files", "Ctrl+F", || Box::new(FocusSearch)),
     ("search", "Search Files", "Ctrl+Shift+F", || {

@@ -15,7 +15,7 @@ use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label};
 use oryn_core::tools::launch::Os;
 
 use crate::actions::*;
-use crate::icons::{icon, oryn_icon};
+use crate::icons::{file_icon, icon, oryn_icon};
 use crate::pane::{FilePane, ViewMode};
 use crate::terminal::TerminalView;
 use crate::theme::{
@@ -34,6 +34,7 @@ mod menu;
 pub(crate) mod palette;
 mod quick;
 mod settings_view;
+mod shelf;
 mod sync;
 mod title_bar;
 mod tool_sheet;
@@ -55,6 +56,8 @@ use dialog::Dialog;
 use jobs::Job;
 #[cfg(test)]
 pub use jobs::{JobView, hold_next_job};
+#[cfg(test)]
+pub(crate) use shelf::offered_files;
 
 const TRAFFIC_LIGHTS: f32 = 78.0;
 
@@ -75,6 +78,8 @@ pub struct Workspace {
     sidebar: bool,
     terminal: Option<Entity<TerminalView>>,
     show_terminal: bool,
+    shelf: oryn_core::shelf::Shelf,
+    show_shelf: bool,
     search: Entity<InputState>,
     dialog_input: Entity<InputState>,
     dialog: Option<Dialog>,
@@ -222,11 +227,13 @@ impl Workspace {
             _ => ViewMode::List,
         };
         ViewStore::install(cx);
+        crate::size_store::SizeStore::install(cx);
         let l = Self::spawn_pane(left, settings.dual, window, cx);
         let r = Self::spawn_pane(right, settings.dual, window, cx);
         for pane in [&l, &r] {
             pane.update(cx, |p, cx| {
                 p.default_view = view;
+                p.auto_sizes = settings.auto_folder_sizes;
                 p.set_folders_on_top(settings.folders_on_top, cx);
                 if !settings.show_hidden {
                     p.show_hidden = false;
@@ -284,6 +291,8 @@ impl Workspace {
             sidebar: settings.sidebar,
             terminal: None,
             show_terminal: false,
+            shelf: oryn_core::shelf::Shelf::load(),
+            show_shelf: false,
             search,
             dialog_input,
             dialog: None,
@@ -395,9 +404,11 @@ impl Workspace {
         let view = self.view;
         let hidden = self.settings.show_hidden;
         let folders = self.settings.folders_on_top;
+        let auto_sizes = self.settings.auto_folder_sizes;
         let synced = self.sync.is_some().then_some(side);
         pane.update(cx, |p, cx| {
             p.sync_side = synced;
+            p.auto_sizes = auto_sizes;
             p.default_view = view;
             p.set_folders_on_top(folders, cx);
             if !hidden {
@@ -424,6 +435,17 @@ impl Workspace {
     ) {
         let pane = self.active_pane().clone();
         pane.update(cx, |p, cx| p.reset_folder_view(cx));
+        self.focus_pane(self.active, window, cx);
+    }
+
+    fn calculate_folder_sizes(
+        &mut self,
+        _: &CalculateFolderSizes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.active_pane().clone();
+        pane.update(cx, |p, cx| p.calculate_sizes(cx));
         self.focus_pane(self.active, window, cx);
     }
 
@@ -1296,6 +1318,14 @@ impl Workspace {
                         })),
                     )
                     .child(
+                        Self::icon_button("shelf", "shelf", "Toggle Shelf", self.show_shelf, p)
+                            .on_click(
+                                cx.listener(|this, _, w, cx| {
+                                    this.toggle_shelf(&ToggleShelf, w, cx)
+                                }),
+                            ),
+                    )
+                    .child(
                         Self::icon_button("settings", "settings", "Settings", false, p).on_click(
                             cx.listener(|this, _, w, cx| this.open_settings(&OpenSettings, w, cx)),
                         ),
@@ -1795,6 +1825,7 @@ impl Workspace {
                 cx.listener(|this, _: &ViewList, w, cx| this.set_view(ViewMode::List, w, cx)),
             )
             .on_action(cx.listener(Self::reset_folder_view))
+            .on_action(cx.listener(Self::calculate_folder_sizes))
             .on_action(
                 cx.listener(|this, _: &ViewGrid, w, cx| this.set_view(ViewMode::Grid, w, cx)),
             )
@@ -1807,6 +1838,10 @@ impl Workspace {
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::toggle_shelf))
+            .on_action(cx.listener(Self::add_to_shelf))
+            .on_action(cx.listener(Self::copy_shelf_here))
+            .on_action(cx.listener(Self::move_shelf_here))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::cycle_tray))
             .on_action(cx.listener(|this, _: &SelectByMask, w, cx| this.open_mask(true, w, cx)))
@@ -1943,6 +1978,7 @@ impl Workspace {
                     })
                     .child(self.render_status(&p, cx)),
             )
+            .children(self.render_shelf(&p, cx))
             .children(self.render_job(&p, cx))
             .children(self.render_failed(&p, cx))
             .children(self.render_batch_rename(&p, cx))
