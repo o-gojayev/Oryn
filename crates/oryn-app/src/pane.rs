@@ -54,6 +54,10 @@ const FOLDER_COL: f32 = 240.0;
 const NAME_MIN: f32 = 120.0;
 const DIMS_COL: f32 = 100.0;
 const LENGTH_COL: f32 = 70.0;
+
+fn meta_cell(width: f32) -> Div {
+    div().w(px(width)).min_w_0().overflow_hidden()
+}
 const MEDIA_PARALLEL: usize = 3;
 
 #[cfg(not(test))]
@@ -1588,6 +1592,9 @@ impl FilePane {
             col.selection.retain(&col.rows);
         }
         self.columns.push(col);
+        if self.column_restore.is_none() {
+            self.col_scroll.scroll_to_item(self.columns.len() - 1);
+        }
         self.continue_columns(cx);
         cx.notify();
     }
@@ -2687,17 +2694,15 @@ impl FilePane {
             )
             .when(self.is_flat(), |d| {
                 d.child(
-                    div()
+                    meta_cell(FOLDER_COL)
                         .id("flat-folder-head")
                         .debug_selector(|| "flat-folder-head".into())
-                        .w(px(FOLDER_COL))
                         .child("Folder"),
                 )
             })
             .when(self.show_dimensions, |d| {
                 d.child(
-                    div()
-                        .w(px(DIMS_COL))
+                    meta_cell(DIMS_COL)
                         .flex()
                         .justify_end()
                         .child(self.header_cell(
@@ -2711,23 +2716,24 @@ impl FilePane {
             })
             .when(self.show_length, |d| {
                 d.child(
-                    div()
-                        .w(px(LENGTH_COL))
+                    meta_cell(LENGTH_COL)
                         .flex()
                         .justify_end()
                         .child(self.header_cell("sort-length", "Length", SortField::Length, p, cx)),
                 )
             })
             .child(
-                div()
-                    .w(px(DATE_COL))
+                meta_cell(DATE_COL)
+                    .debug_selector(|| "head-date".into())
                     .flex()
                     .justify_end()
                     .child(self.header_cell("sort-date", "Date modified", SortField::Date, p, cx)),
             )
             .child(
                 div()
+                    .debug_selector(|| "head-size".into())
                     .w(px(SIZE_COL))
+                    .flex_none()
                     .flex()
                     .justify_end()
                     .child(self.header_cell("sort-size", "Size", SortField::Size, p, cx)),
@@ -2994,7 +3000,6 @@ impl FilePane {
                                     .gap(px(TILE_GAP))
                                     .px(px(GRID_PAD))
                                     .pb(px(TILE_GAP))
-                                    .when(line == 0, |d| d.pt(px(GRID_PAD)))
                                     .children(
                                         (start..end)
                                             .map(|ix| this.render_tile(ix, tile_w, active, &p, cx)),
@@ -3004,6 +3009,7 @@ impl FilePane {
                     }),
                 )
                 .track_scroll(&self.scroll)
+                .pt(px(GRID_PAD))
                 .size_full(),
             )
             .into_any_element()
@@ -3154,7 +3160,7 @@ impl FilePane {
     }
 
     fn render_inspector(&self, dir: &Path, row: &Row, p: &Palette) -> AnyElement {
-        let meta = |label: &'static str, value: String| {
+        let meta = |label: &'static str, value: String, sel: &'static str| {
             div()
                 .flex()
                 .justify_between()
@@ -3165,6 +3171,7 @@ impl FilePane {
                         .min_w_0()
                         .truncate()
                         .text_color(p.text_secondary)
+                        .debug_selector(move || sel.into())
                         .child(value),
                 )
         };
@@ -3174,8 +3181,10 @@ impl FilePane {
         };
         div()
             .id("inspector")
+            .debug_selector(|| "inspector".into())
             .flex_none()
             .w(px(INSPECTOR_WIDTH))
+            .max_w(relative(1.0))
             .h_full()
             .flex()
             .flex_col()
@@ -3204,12 +3213,15 @@ impl FilePane {
             )
             .child(
                 div()
+                    .w_full()
+                    .overflow_hidden()
                     .mb(px(16.0))
                     .text_center()
                     .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(17.0))
                     .text_color(p.text_strong)
+                    .debug_selector(|| "inspector-name".into())
                     .child(row.name.clone()),
             )
             .child(
@@ -3224,9 +3236,13 @@ impl FilePane {
                     .border_1()
                     .border_color(white_alpha(0.06))
                     .text_size(px(11.5))
-                    .child(meta("Kind", kind))
-                    .child(meta("Size", fmt_size(row.size)))
-                    .child(meta("Modified", row_date_text(&row.mtime))),
+                    .child(meta("Kind", kind, "inspector-kind"))
+                    .child(meta("Size", fmt_size(row.size), "inspector-size"))
+                    .child(meta(
+                        "Modified",
+                        row_date_text(&row.mtime),
+                        "inspector-modified",
+                    )),
             )
             .into_any_element()
     }
@@ -3239,6 +3255,7 @@ impl FilePane {
         });
         div()
             .id("columns")
+            .debug_selector(|| "columns".into())
             .flex()
             .flex_row()
             .flex_1()
@@ -3359,10 +3376,8 @@ impl FilePane {
             )
             .when(self.is_flat(), |d| {
                 d.child(
-                    div()
+                    meta_cell(FOLDER_COL)
                         .debug_selector(|| format!("flat-folder-{ix}"))
-                        .w(px(FOLDER_COL))
-                        .flex_none()
                         .truncate()
                         .text_size(px(12.0))
                         .text_color(meta_color)
@@ -3371,10 +3386,9 @@ impl FilePane {
             })
             .when(self.show_dimensions, |d| {
                 d.child(
-                    div()
+                    meta_cell(DIMS_COL)
                         .debug_selector(|| format!("col-dims-{}", row.name))
-                        .w(px(DIMS_COL))
-                        .flex_none()
+                        .truncate()
                         .text_right()
                         .text_size(px(12.0))
                         .text_color(meta_color)
@@ -3383,10 +3397,9 @@ impl FilePane {
             })
             .when(self.show_length, |d| {
                 d.child(
-                    div()
+                    meta_cell(LENGTH_COL)
                         .debug_selector(|| format!("col-length-{}", row.name))
-                        .w(px(LENGTH_COL))
-                        .flex_none()
+                        .truncate()
                         .text_right()
                         .text_size(px(12.0))
                         .text_color(meta_color)
@@ -3394,9 +3407,9 @@ impl FilePane {
                 )
             })
             .child(
-                div()
-                    .w(px(DATE_COL))
-                    .flex_none()
+                meta_cell(DATE_COL)
+                    .debug_selector(|| format!("cell-date-{}", row.name))
+                    .truncate()
                     .text_right()
                     .text_size(px(12.0))
                     .text_color(meta_color)
@@ -3404,6 +3417,7 @@ impl FilePane {
             )
             .child(
                 div()
+                    .debug_selector(|| format!("cell-size-{}", row.name))
                     .w(px(SIZE_COL))
                     .flex_none()
                     .text_right()
