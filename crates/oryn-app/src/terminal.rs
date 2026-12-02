@@ -39,10 +39,14 @@ impl Dimensions for Size {
 }
 
 #[derive(Clone)]
-struct Listener;
+struct Listener(mpsc::UnboundedSender<String>);
 
 impl EventListener for Listener {
-    fn send_event(&self, _: Event) {}
+    fn send_event(&self, event: Event) {
+        if let Event::PtyWrite(reply) = event {
+            let _ = self.0.unbounded_send(reply);
+        }
+    }
 }
 
 pub struct TerminalView {
@@ -54,6 +58,7 @@ pub struct TerminalView {
     pub focus: FocusHandle,
     exited: bool,
     cwd: std::path::PathBuf,
+    replies: mpsc::UnboundedReceiver<String>,
 }
 
 pub fn cd_command(dir: &Path, windows: bool) -> String {
@@ -71,7 +76,8 @@ impl TerminalView {
             cols: 120,
             rows: 12,
         };
-        let term = Term::new(Config::default(), &size, Listener);
+        let (replies_tx, replies) = mpsc::unbounded();
+        let term = Term::new(Config::default(), &size, Listener(replies_tx));
         let mut view = Self {
             term,
             parser: Processor::new(),
@@ -81,12 +87,20 @@ impl TerminalView {
             focus: cx.focus_handle(),
             exited: false,
             cwd: cwd.to_path_buf(),
+            replies,
         };
         if let Err(err) = view.spawn(cwd, cx) {
             let msg = format!("Couldn't start a shell: {err}\r\n");
-            view.parser.advance(&mut view.term, msg.as_bytes());
+            view.advance(msg.as_bytes());
         }
         view
+    }
+
+    fn advance(&mut self, bytes: &[u8]) {
+        self.parser.advance(&mut self.term, bytes);
+        while let Ok(reply) = self.replies.try_recv() {
+            self.write(reply.as_bytes());
+        }
     }
 
     fn spawn(&mut self, cwd: &Path, cx: &mut Context<Self>) -> anyhow::Result<()> {
@@ -134,7 +148,7 @@ impl TerminalView {
                 }
                 if this
                     .update(cx, |view, cx| {
-                        view.parser.advance(&mut view.term, &chunk);
+                        view.advance(&chunk);
                         cx.notify();
                     })
                     .is_err()
