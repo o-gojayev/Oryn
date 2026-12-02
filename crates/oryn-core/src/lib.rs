@@ -13,6 +13,7 @@ pub mod format;
 pub mod fs_safe;
 pub mod git;
 pub mod icons;
+pub mod job_queue;
 pub mod media;
 pub mod name_index;
 pub mod office;
