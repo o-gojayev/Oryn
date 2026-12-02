@@ -15,6 +15,7 @@ use oryn_core::cloud::CloudState;
 use oryn_core::flat::{self, FlatFile};
 use oryn_core::folder_views::{DEFAULT_ICON, FolderView, step_icon};
 use oryn_core::format::{fmt_count, fmt_size, list_date_text, rfc3339_millis, row_date_text};
+use oryn_core::history;
 use oryn_core::services::remote::mount;
 pub use oryn_core::ui::arrange::ViewMode;
 use oryn_core::ui::arrange::{
@@ -1762,19 +1763,33 @@ impl FilePane {
         !self.forward.is_empty()
     }
 
+    pub fn back_list(&self) -> Vec<PathBuf> {
+        history::nearest(&self.back)
+    }
+
+    pub fn forward_list(&self) -> Vec<PathBuf> {
+        history::nearest(&self.forward)
+    }
+
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(prev) = self.back.pop() {
-            let here = self.settled_path();
-            self.forward.extend(here);
-            self.load(prev, None, cx);
-        }
+        self.go_back_steps(1, cx);
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
-        if let Some(next) = self.forward.pop() {
-            let here = self.settled_path();
-            self.back.extend(here);
-            self.load(next, None, cx);
+        self.go_forward_steps(1, cx);
+    }
+
+    pub fn go_back_steps(&mut self, count: usize, cx: &mut Context<Self>) {
+        let here = self.settled_path();
+        if let Some(target) = history::step(&mut self.back, &mut self.forward, here, count) {
+            self.load(target, None, cx);
+        }
+    }
+
+    pub fn go_forward_steps(&mut self, count: usize, cx: &mut Context<Self>) {
+        let here = self.settled_path();
+        if let Some(target) = history::step(&mut self.forward, &mut self.back, here, count) {
+            self.load(target, None, cx);
         }
     }
 
