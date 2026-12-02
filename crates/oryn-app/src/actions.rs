@@ -125,6 +125,7 @@ actions!(
         CutItems,
         CopyItems,
         PasteItems,
+        PasteAsFile,
         GoToPath,
         JumpToFolder,
         ClearFolderHistory,

@@ -5389,6 +5389,7 @@ mod flat_view;
 mod folder_sizes;
 mod home;
 mod jump;
+mod paste_file;
 mod queue;
 mod scale_zoom;
 mod shelf;
