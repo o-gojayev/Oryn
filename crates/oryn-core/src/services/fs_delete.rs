@@ -325,6 +325,13 @@ mod tests {
     }
 
     #[test]
+    fn delete_target_keeps_a_drive_root_whole() {
+        for root in ["/", "\\", "C:", "C:\\", "C:/"] {
+            assert_eq!(delete_target(root).unwrap(), root);
+        }
+    }
+
+    #[test]
     fn delete_target_refuses_blank_and_separator_only_paths() {
         assert!(delete_target("   ").is_err());
         assert!(delete_target("//").is_err());
