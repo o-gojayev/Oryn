@@ -216,6 +216,16 @@ mod tests {
     }
 
     #[test]
+    fn a_mount_with_a_space_is_found_through_its_octal_escape() {
+        let table = "/dev/sdb1 /media/u/My\\040Drive vfat rw 0 0\n";
+        assert_eq!(
+            device_for(table, Path::new("/media/u/My Drive")).as_deref(),
+            Some("/dev/sdb1")
+        );
+        assert_eq!(device_for(table, Path::new("/media/u/My\\040Drive")), None);
+    }
+
+    #[test]
     fn mac_ejects_removable_and_unmounts_network_drives() {
         let sync = cmd("sync", &[]);
         assert_eq!(
