@@ -370,6 +370,53 @@ impl Workspace {
         !self.jobs.is_empty() || !self.queue.is_empty()
     }
 
+    pub(super) fn request_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.quitting || matches!(self.dialog, Some(Dialog::Quit { .. })) {
+            return;
+        }
+        if self.has_jobs() {
+            let jobs = self.job_paths().len();
+            self.open_dialog(Dialog::Quit { jobs }, "", window, cx);
+        } else {
+            self.quit_app(cx);
+        }
+    }
+
+    pub(super) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.has_jobs() {
+            self.request_quit(window, cx);
+            false
+        } else {
+            true
+        }
+    }
+
+    pub(super) fn quit_anyway(&mut self, cx: &mut Context<Self>) {
+        self.quitting = true;
+        let waiting: Vec<_> = self.queue.waiting().into_iter().map(|(id, _)| id).collect();
+        for id in waiting {
+            self.queue.cancel(id);
+        }
+        for job in &self.jobs {
+            job.progress.cancel();
+        }
+        self.quit_if_idle(cx);
+    }
+
+    pub(super) fn quit_if_idle(&mut self, cx: &mut Context<Self>) {
+        if self.quitting && self.jobs.is_empty() {
+            self.quit_app(cx);
+        }
+    }
+
+    fn quit_app(&mut self, cx: &mut App) {
+        #[cfg(test)]
+        {
+            self.quit_asked = true;
+        }
+        cx.quit();
+    }
+
     fn busy(&mut self, cx: &mut Context<Self>) -> bool {
         if self.has_jobs() || self.grouping {
             self.notify_active("Wait for the current operation to finish.".into(), cx);
@@ -435,6 +482,19 @@ impl Workspace {
             .into_iter()
             .map(|(_, q)| queue_text(q))
             .collect()
+    }
+
+    #[cfg(test)]
+    pub fn quit_for_test(&self) -> bool {
+        self.quit_asked
+    }
+
+    #[cfg(test)]
+    pub fn quit_jobs_for_test(&self) -> Option<usize> {
+        match &self.dialog {
+            Some(Dialog::Quit { jobs }) => Some(*jobs),
+            _ => None,
+        }
     }
 
     #[cfg(test)]
@@ -602,6 +662,7 @@ impl Workspace {
             let _ = this.update(cx, |ws, cx| {
                 ws.jobs.retain(|j| j.id != id);
                 ws.pump(cx);
+                ws.quit_if_idle(cx);
                 if !report.failed.is_empty() {
                     ws.failed.push(Failed {
                         id,
@@ -792,7 +853,7 @@ impl Workspace {
         }
         let pane = self.active_pane().read(cx);
         let dir = pane.op_dir();
-        let Some((old, _)) = pane.cursor_entry() else {
+        let Some((old, is_dir)) = pane.cursor_entry() else {
             return self.notify_active("Put the cursor on a file first.".into(), cx);
         };
         let rel = Path::new(&old);
@@ -805,6 +866,9 @@ impl Workspace {
             .map_or(old.clone(), |n| n.to_string_lossy().into_owned());
         let value = old.clone();
         self.open_dialog(Dialog::Rename { dir, old }, &value, w, cx);
+        if !is_dir {
+            self.select_stem(&value, cx);
+        }
     }
 
     pub(super) fn new_folder(&mut self, _: &NewFolder, w: &mut Window, cx: &mut Context<Self>) {
