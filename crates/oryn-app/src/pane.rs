@@ -1600,6 +1600,9 @@ impl FilePane {
             col.selection.retain(&col.rows);
         }
         self.columns.push(col);
+        if self.column_restore.is_none() {
+            self.col_scroll.scroll_to_item(self.columns.len() - 1);
+        }
         self.continue_columns(cx);
         cx.notify();
     }
@@ -1819,7 +1822,7 @@ impl FilePane {
         let in_columns = self.view == ViewMode::Columns && ci > 0;
         match self.columns.get_mut(ci) {
             Some(col) if in_columns => (&col.rows, &mut col.selection),
-            _ => (&self.all_rows, &mut self.selection),
+            _ => (&self.rows, &mut self.selection),
         }
     }
 
@@ -2593,7 +2596,7 @@ impl FilePane {
         let (rows, selection) = self.marks_mut();
         let sum = selection.summary(rows);
         if sum.sel_count == sum.total_files + sum.total_dirs {
-            selection.clear();
+            selection.deselect_all(rows);
         } else {
             selection.select_all(rows);
         }
@@ -3005,7 +3008,6 @@ impl FilePane {
                                     .gap(px(TILE_GAP))
                                     .px(px(GRID_PAD))
                                     .pb(px(TILE_GAP))
-                                    .when(line == 0, |d| d.pt(px(GRID_PAD)))
                                     .children(
                                         (start..end)
                                             .map(|ix| this.render_tile(ix, tile_w, active, &p, cx)),
@@ -3015,6 +3017,7 @@ impl FilePane {
                     }),
                 )
                 .track_scroll(&self.scroll)
+                .pt(px(GRID_PAD))
                 .size_full(),
             )
             .into_any_element()
@@ -3165,7 +3168,7 @@ impl FilePane {
     }
 
     fn render_inspector(&self, dir: &Path, row: &Row, p: &Palette) -> AnyElement {
-        let meta = |label: &'static str, value: String| {
+        let meta = |label: &'static str, value: String, sel: &'static str| {
             div()
                 .flex()
                 .justify_between()
@@ -3176,6 +3179,7 @@ impl FilePane {
                         .min_w_0()
                         .truncate()
                         .text_color(p.text_secondary)
+                        .debug_selector(move || sel.into())
                         .child(value),
                 )
         };
@@ -3185,8 +3189,10 @@ impl FilePane {
         };
         div()
             .id("inspector")
+            .debug_selector(|| "inspector".into())
             .flex_none()
             .w(px(INSPECTOR_WIDTH))
+            .max_w(relative(1.0))
             .h_full()
             .flex()
             .flex_col()
@@ -3215,12 +3221,15 @@ impl FilePane {
             )
             .child(
                 div()
+                    .w_full()
+                    .overflow_hidden()
                     .mb(px(16.0))
                     .text_center()
                     .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(17.0))
                     .text_color(p.text_strong)
+                    .debug_selector(|| "inspector-name".into())
                     .child(row.name.clone()),
             )
             .child(
@@ -3235,9 +3244,13 @@ impl FilePane {
                     .border_1()
                     .border_color(white_alpha(0.06))
                     .text_size(px(11.5))
-                    .child(meta("Kind", kind))
-                    .child(meta("Size", fmt_size(row.size)))
-                    .child(meta("Modified", row_date_text(&row.mtime))),
+                    .child(meta("Kind", kind, "inspector-kind"))
+                    .child(meta("Size", fmt_size(row.size), "inspector-size"))
+                    .child(meta(
+                        "Modified",
+                        row_date_text(&row.mtime),
+                        "inspector-modified",
+                    )),
             )
             .into_any_element()
     }
@@ -3250,6 +3263,7 @@ impl FilePane {
         });
         div()
             .id("columns")
+            .debug_selector(|| "columns".into())
             .flex()
             .flex_row()
             .flex_1()
