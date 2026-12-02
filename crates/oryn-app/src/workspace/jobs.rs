@@ -7,15 +7,26 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oryn_core::batch::{self, BatchKind, BatchReport, Progress};
 use oryn_core::format::fmt_size;
+use oryn_core::services::fs_delete::delete_path;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
-use oryn_core::services::remote::mount;
+use oryn_core::services::remote::{mount, transfer};
 use oryn_core::ui::rename::duplicate_name;
 
 use super::Workspace;
 use super::dialog::Dialog;
-use super::extras::SERVER_FOLDER_COPY_ONLY;
+use super::extras::SERVER_FOLDER_NO_CHANGES;
 use crate::actions::*;
 use crate::theme::{Palette, black_alpha, hex, white_alpha};
+
+const SERVER_BETWEEN_COPY: &str = "Copying between server folders is not supported yet.";
+const SERVER_ARCHIVE_UPLOAD: &str = "Extract the files first to copy them to a server.";
+const ARCHIVE_ONLY_COPY: &str = "Files inside an archive can only be copied out.";
+
+fn name_of(path: &std::path::Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
 
 fn copy_out_of_archive(
     sources: &[PathBuf],
@@ -23,10 +34,11 @@ fn copy_out_of_archive(
     policy: OverwritePolicy,
     renames: &[(PathBuf, String)],
     p: &Progress,
-) -> BatchReport {
+) -> (BatchReport, Vec<PathBuf>) {
     use oryn_core::vfs::{VfsRouter, VirtualFileSystem};
     let router = VfsRouter::new();
     let mut report = BatchReport::default();
+    let mut landed = Vec::new();
     p.total.store(sources.len() as u64, Ordering::Relaxed);
     for src in sources {
         if p.is_cancelled() {
@@ -43,13 +55,14 @@ fn copy_out_of_archive(
             .map_or_else(|| name.clone(), |(_, new)| new.clone());
         let target = batch::destination(dest, src, &target_name, policy);
         let overwrite = !policy.keeps_existing();
+        let kept = !overwrite && target.symlink_metadata().is_ok();
         let result = if super::dialog::virtual_dir(src) {
             router
                 .copy_dir_out(&src.to_string_lossy(), &target, overwrite, &|| {
                     p.is_cancelled()
                 })
                 .map(drop)
-        } else if !overwrite && target.symlink_metadata().is_ok() {
+        } else if kept {
             Ok(())
         } else {
             router.extract_to_with(&src.to_string_lossy(), &target, &|| p.is_cancelled())
@@ -59,8 +72,56 @@ fn copy_out_of_archive(
             break;
         }
         match result {
-            Ok(()) => report.done += 1,
+            Ok(()) if kept => report.skipped += 1,
+            Ok(()) => {
+                report.done += 1;
+                landed.push(src.clone());
+            }
             Err(e) => report.failed.push((name, e.to_string())),
+        }
+    }
+    (report, landed)
+}
+
+fn copy_out_job(
+    kind: BatchKind,
+    sources: &[PathBuf],
+    dest: &std::path::Path,
+    policy: OverwritePolicy,
+    renames: &[(PathBuf, String)],
+    p: &Progress,
+) -> BatchReport {
+    let (mut report, landed) = copy_out_of_archive(sources, dest, policy, renames, p);
+    if kind == BatchKind::Move {
+        for src in &landed {
+            let Some((id, remote)) = mount::parse(src) else {
+                continue;
+            };
+            let name = name_of(src);
+            for (_, err) in transfer::remove(&id, &[remote]) {
+                report.failed.push((name.clone(), err));
+            }
+        }
+    }
+    report
+}
+
+fn upload_job(
+    kind: BatchKind,
+    id: &str,
+    dir: &str,
+    sources: &[PathBuf],
+    policy: OverwritePolicy,
+    renames: &[(PathBuf, String)],
+    p: &Progress,
+) -> BatchReport {
+    let outcome = transfer::upload(id, sources, dir, policy, renames, p);
+    let mut report = outcome.report;
+    if kind == BatchKind::Move {
+        for src in &outcome.landed {
+            if let Err(e) = delete_path(&src.to_string_lossy(), false, None) {
+                report.failed.push((name_of(src), e.to_string()));
+            }
         }
     }
     report
@@ -170,9 +231,14 @@ impl Workspace {
             return;
         }
         let from_server = sources.iter().any(|s| mount::parse(s).is_some());
-        let to_server = dest.as_deref().is_some_and(|d| mount::parse(d).is_some());
-        if to_server || (from_server && kind != BatchKind::Copy) {
-            return self.notify_active(SERVER_FOLDER_COPY_ONLY.into(), cx);
+        let to_server = dest.as_deref().and_then(mount::parse);
+        if from_server && to_server.is_some() {
+            return self.notify_active(SERVER_BETWEEN_COPY.into(), cx);
+        }
+        if (from_server || to_server.is_some())
+            && !matches!(kind, BatchKind::Copy | BatchKind::Move)
+        {
+            return self.notify_active(SERVER_FOLDER_NO_CHANGES.into(), cx);
         }
         if kind == BatchKind::Move
             && let Some((BatchKind::Move, cut)) = &self.clipboard
@@ -180,18 +246,28 @@ impl Workspace {
         {
             self.clipboard = None;
         }
+        if let Some((id, remote_dir)) = to_server {
+            if sources.iter().any(|s| oryn_core::vfs::is_virtual(s)) {
+                return self.notify_active(SERVER_ARCHIVE_UPLOAD.into(), cx);
+            }
+            return self.run_job(
+                kind.verb().into(),
+                kind,
+                move |p| upload_job(kind, &id, &remote_dir, &sources, policy, &renames, p),
+                cx,
+            );
+        }
         if sources.iter().any(|s| oryn_core::vfs::is_virtual(s)) {
-            if kind != BatchKind::Copy {
-                return self
-                    .notify_active("Files inside an archive can only be copied out.".into(), cx);
+            if kind != BatchKind::Copy && !from_server {
+                return self.notify_active(ARCHIVE_ONLY_COPY.into(), cx);
             }
             let Some(dest) = dest else {
                 return;
             };
             return self.run_job(
-                "Copying".into(),
+                kind.verb().into(),
                 kind,
-                move |p| copy_out_of_archive(&sources, &dest, policy, &renames, p),
+                move |p| copy_out_job(kind, &sources, &dest, policy, &renames, p),
                 cx,
             );
         }
@@ -223,7 +299,7 @@ impl Workspace {
     }
 
     fn transfer(&mut self, kind: BatchKind, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy(cx) || (kind == BatchKind::Move && self.read_only(cx)) {
+        if self.busy(cx) || (kind == BatchKind::Move && self.archive_refused(cx)) {
             return;
         }
         let Some(sources) = self.sources(cx) else {

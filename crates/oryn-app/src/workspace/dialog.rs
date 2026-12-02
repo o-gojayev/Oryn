@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oryn_core::batch::{self, BatchKind};
 use oryn_core::services::fs_transfer::OverwritePolicy;
+use oryn_core::services::remote::{mount, transfer};
 use oryn_core::tools::launch::{Os, open_with_command, remember, split_command};
 use oryn_core::ui::rename::{numbered_name, validate_name};
 use oryn_core::update::Release;
@@ -115,7 +116,16 @@ fn rename_suggestion(dest: &Path, source: &Path) -> String {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let is_dir = source.symlink_metadata().is_ok_and(|m| m.is_dir());
-    numbered_name(&name, is_dir, |n| dest.join(n).symlink_metadata().is_ok())
+    numbered_name(&name, is_dir, |n| exists_in(dest, n))
+}
+
+fn exists_in(dir: &Path, name: &str) -> bool {
+    match mount::parse(dir) {
+        Some((id, remote)) => {
+            transfer::conflicts(&id, &remote, &[name.to_string()]).is_ok_and(|c| !c.is_empty())
+        }
+        None => dir.join(name).symlink_metadata().is_ok(),
+    }
 }
 
 fn count(n: usize) -> String {
@@ -563,7 +573,27 @@ impl Workspace {
                         return;
                     }
                     Choice::Confirm | Choice::Browse | Choice::Recent(_) => {
-                        let clash = batch::conflicts(&sources, &dest);
+                        let clash = match mount::parse(&dest) {
+                            Some((id, remote)) => {
+                                let names: Vec<String> = sources
+                                    .iter()
+                                    .filter_map(|s| s.file_name())
+                                    .map(|n| n.to_string_lossy().into_owned())
+                                    .collect();
+                                match transfer::conflicts(&id, &remote, &names) {
+                                    Ok(clash) => clash,
+                                    Err(e) => {
+                                        self.dialog = Some(Dialog::Transfer {
+                                            kind,
+                                            sources,
+                                            conflicts: None,
+                                        });
+                                        return self.fail(e.to_string(), cx);
+                                    }
+                                }
+                            }
+                            None => batch::conflicts(&sources, &dest),
+                        };
                         if !clash.is_empty() {
                             self.dialog = Some(Dialog::Transfer {
                                 kind,
@@ -595,7 +625,7 @@ impl Workspace {
                     });
                     self.fail(e, cx);
                 }
-                Ok(name) if dest.join(name).symlink_metadata().is_ok() => {
+                Ok(name) if exists_in(&dest, name) => {
                     let taken = format!("\u{201c}{name}\u{201d} already exists.");
                     self.dialog = Some(Dialog::TransferRename {
                         kind,

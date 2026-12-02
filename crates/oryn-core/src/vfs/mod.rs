@@ -7,5 +7,6 @@ mod providers {
     pub mod zip;
 }
 
+pub use providers::remote::CLOSED;
 pub use router::{is_archive_file, is_virtual, VfsRouter};
 pub use types::{FileItem, VirtualFileSystem};
