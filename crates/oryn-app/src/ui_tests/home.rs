@@ -33,6 +33,7 @@ fn scratch(mount: &Path) -> Volume {
         total: 4 * GIB,
         free: GIB,
         removable: false,
+        network: false,
     }
 }
 

@@ -9,6 +9,7 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::disk_space::DiskSpace;
+use oryn_core::eject::ejectable;
 use oryn_core::format::fmt_size;
 use oryn_core::settings::Settings;
 use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label};
@@ -26,6 +27,7 @@ use crate::tooltip::tip;
 
 mod batch_rename;
 mod dialog;
+mod eject;
 mod extras;
 mod home;
 mod instant;
@@ -107,6 +109,7 @@ pub struct Workspace {
     goto: Vec<PathBuf>,
     goto_sel: Option<usize>,
     volumes: Vec<Volume>,
+    picked_drive: Option<PathBuf>,
     _volumes_task: Option<Task<()>>,
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
     drag_armed: bool,
@@ -320,6 +323,7 @@ impl Workspace {
             goto: Vec::new(),
             goto_sel: None,
             volumes: Vec::new(),
+            picked_drive: None,
             _volumes_task: None,
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
             drag_armed: false,
@@ -340,6 +344,11 @@ impl Workspace {
     #[cfg(test)]
     pub fn set_volumes_for_test(&mut self, volumes: Vec<Volume>, cx: &mut Context<Self>) {
         self.set_volumes(volumes, cx);
+    }
+
+    #[cfg(test)]
+    pub fn volumes_for_test(&self) -> Vec<Volume> {
+        self.volumes.clone()
     }
 
     #[cfg(test)]
@@ -716,6 +725,8 @@ impl Workspace {
             .enumerate()
             .flat_map(|(i, v)| {
                 let target = v.mount.clone();
+                let menu_for = v.mount.clone();
+                let eject_for = v.mount.clone();
                 let row = Self::sidebar_item(
                     ("drive", i),
                     volume_label(v, os).into(),
@@ -726,7 +737,33 @@ impl Workspace {
                 .debug_selector(|| format!("drive-{i}"))
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.go_to(target.clone(), window, cx)),
-                );
+                )
+                .when(ejectable(v), |row| {
+                    row.on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                            this.open_drive_menu(menu_for.clone(), e.position, window, cx)
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id(("eject", i))
+                            .debug_selector(|| format!("eject-{i}"))
+                            .role(Role::Button)
+                            .aria_label("Eject")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(18.0))
+                            .rounded(px(4.0))
+                            .hover(|s| s.bg(white_alpha(0.1)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.eject_mount(eject_for.clone(), cx)
+                            }))
+                            .child(icon("eject", 13.0, p.text_muted)),
+                    )
+                });
                 let space = DiskSpace {
                     total: v.total,
                     free: v.free,
@@ -1825,6 +1862,7 @@ impl Workspace {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::toggle_shelf))
+            .on_action(cx.listener(Self::eject_drive))
             .on_action(cx.listener(Self::add_to_shelf))
             .on_action(cx.listener(Self::copy_shelf_here))
             .on_action(cx.listener(Self::move_shelf_here))
