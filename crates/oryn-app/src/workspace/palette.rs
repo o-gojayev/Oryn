@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -690,7 +691,7 @@ impl Workspace {
             div()
                 .id("palette-overlay")
                 .key_context("Dialog")
-                .track_focus(&pal.focus)
+                .focus_trap("palette", &pal.focus)
                 .on_action(cx.listener(|this, _: &CancelPrompt, w, cx| this.close_palette(w, cx)))
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                     match ev.keystroke.key.as_str() {
