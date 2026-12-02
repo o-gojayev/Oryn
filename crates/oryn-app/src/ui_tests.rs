@@ -5328,7 +5328,10 @@ fn the_failed_list_shows_fifty_and_counts_the_rest(cx: &mut TestAppContext) {
 
 fn corrupt_next_copy(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &'static str) {
     job_progress(cx, ws).on_copied(move |dst| {
-        if dst.file_name().is_some_and(|n| n == name) {
+        if dst
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy() == format!(".{name}.oryn-part"))
+        {
             std::fs::write(dst, "corrupted").unwrap();
         }
     });
@@ -5436,6 +5439,8 @@ mod pinned_tabs;
 mod plurals;
 mod queue;
 mod rename_stem;
+#[cfg(unix)]
+mod safe_replace;
 mod saved_searches;
 mod scale_zoom;
 mod select_visible;
