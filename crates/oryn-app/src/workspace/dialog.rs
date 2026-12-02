@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -1120,7 +1121,7 @@ impl Workspace {
                 } else {
                     "ConfirmDialog"
                 })
-                .track_focus(&self.dialog_focus)
+                .focus_trap("dialog", &self.dialog_focus)
                 .on_action(cx.listener(Self::cancel_prompt))
                 .on_action(cx.listener(Self::confirm_prompt))
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
