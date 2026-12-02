@@ -5,7 +5,9 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::batch::BatchKind;
+use oryn_core::path_format::{PathFormat, format_many};
 use oryn_core::recent::{Reason, RecentKind};
+use oryn_core::tools::launch::Os;
 
 use super::Workspace;
 use crate::actions::*;
@@ -100,6 +102,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 item("copy", "Copy to Other Pane", "F5", CopyToOther),
                 item("copy", "Copy", "", CopyItems),
                 item("clipboard", "Copy Path", "", CopyPath),
+                item("clipboard", "Copy Path As\u{2026}", "", CopyPathAs),
                 Entry::Separator,
             ]);
         } else {
@@ -124,6 +127,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
             }
             v.extend([
                 item("clipboard", "Copy Path", "", CopyPath),
+                item("clipboard", "Copy Path As\u{2026}", "", CopyPathAs),
                 item("tag", "Tags\u{2026}", "", ShowTags),
                 item("hash", "Checksums", "", ShowChecksums),
             ]);
@@ -265,6 +269,7 @@ fn more_entries(m: &MoreCtx) -> Vec<Entry> {
         item("square-terminal", "Open in Terminal", "", OpenInTerminal),
         item("info", "Properties", "", ShowProperties),
         item("clipboard", "Copy Path", "", CopyPath),
+        item("clipboard", "Copy Path As\u{2026}", "", CopyPathAs),
         Entry::Separator,
         item("chart-pie", "Disk Space\u{2026}", "", ShowDiskSpace),
         item("files", "Find Duplicates\u{2026}", "", ShowDuplicates),
@@ -473,24 +478,114 @@ impl Workspace {
     }
 
     pub(super) fn copy_path(&mut self, _: &CopyPath, _: &mut Window, cx: &mut Context<Self>) {
-        let paths = self.active_pane().read(cx).targets();
-        let text = if paths.is_empty() {
-            self.active_pane()
-                .read(cx)
-                .path
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            paths
-                .iter()
-                .map(|p| p.to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("\n")
-        };
+        self.copy_path_as(PathFormat::Full, cx);
+    }
+
+    pub(super) fn copy_path_as_name(
+        &mut self,
+        _: &CopyPathName,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_path_as(PathFormat::Name, cx);
+    }
+
+    pub(super) fn copy_path_as_stem(
+        &mut self,
+        _: &CopyPathStem,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_path_as(PathFormat::Stem, cx);
+    }
+
+    pub(super) fn copy_path_as_parent(
+        &mut self,
+        _: &CopyPathParent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_path_as(PathFormat::Parent, cx);
+    }
+
+    pub(super) fn copy_path_as_quoted(
+        &mut self,
+        _: &CopyPathQuoted,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_path_as(PathFormat::Quoted, cx);
+    }
+
+    pub(super) fn copy_path_as_shell(
+        &mut self,
+        _: &CopyPathShell,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_path_as(PathFormat::ShellEscaped, cx);
+    }
+
+    pub(super) fn copy_path_as_posix(
+        &mut self,
+        _: &CopyPathPosix,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_path_as(PathFormat::Posix, cx);
+    }
+
+    pub(super) fn copy_path_as_windows(
+        &mut self,
+        _: &CopyPathWindows,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_path_as(PathFormat::Windows, cx);
+    }
+
+    pub(super) fn copy_path_as_url(
+        &mut self,
+        _: &CopyPathUrl,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_path_as(PathFormat::FileUrl, cx);
+    }
+
+    pub(super) fn copy_path_as_relative(
+        &mut self,
+        _: &CopyPathRelative,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.copy_path_as(PathFormat::RelativeToOther, cx);
+    }
+
+    pub(super) fn pick_path_format(
+        &mut self,
+        _: &CopyPathAs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_picker_with("Copy Path:", window, cx);
+    }
+
+    fn copy_path_as(&mut self, fmt: PathFormat, cx: &mut Context<Self>) {
+        let mut paths = self.active_pane().read(cx).targets();
+        if paths.is_empty() {
+            paths.push(self.active_pane().read(cx).path.clone());
+        }
+        let other = self.other_dir(cx);
+        let text = format_many(&paths, fmt, Os::current(), Some(&other));
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.active_pane().clone().update(cx, |p, cx| {
-            p.report("Copied the path to the clipboard.".into(), cx)
-        });
+        let notice = match paths.len() {
+            1 => "Copied 1 path".to_string(),
+            n => format!("Copied {n} paths"),
+        };
+        self.active_pane()
+            .clone()
+            .update(cx, |p, cx| p.report(notice, cx));
     }
 
     #[cfg(test)]
