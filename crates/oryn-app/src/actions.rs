@@ -49,6 +49,8 @@ actions!(
         CopyToOther,
         MoveToOther,
         DuplicateItems,
+        MakeLink,
+        ShowLinkTarget,
         CompressZip,
         ExtractHere,
         NewFolder,

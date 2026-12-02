@@ -23,6 +23,7 @@ pub mod git;
 pub mod history;
 pub mod icons;
 pub mod job_queue;
+pub mod links;
 pub mod media;
 pub mod name_index;
 pub mod office;

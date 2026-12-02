@@ -5392,6 +5392,7 @@ mod folder_sizes;
 mod history_list;
 mod home;
 mod jump;
+mod links;
 mod paste_file;
 mod pinned_tabs;
 mod queue;

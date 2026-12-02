@@ -6,6 +6,7 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::batch::BatchKind;
 use oryn_core::copy_contents::{Format, Plan, plan as copy_plan};
+use oryn_core::links::LinkState;
 use oryn_core::path_format::{PathFormat, format_many};
 use oryn_core::recent::{Reason, RecentKind};
 use oryn_core::tools::launch::Os;
@@ -116,6 +117,7 @@ fn read_image(path: &std::path::Path, format: Format) -> std::io::Result<(Image,
 pub(super) struct MenuCtx {
     pub on_item: bool,
     pub on_dir: bool,
+    pub on_link: bool,
     pub archive: bool,
     pub inside_archive: bool,
     pub favorite: bool,
@@ -175,6 +177,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 item("copy", "Copy to Other Pane", "F5", CopyToOther),
                 item("folder-input", "Move to Other Pane", "F6", MoveToOther),
                 item("copy-plus", "Duplicate", "\u{21e7}F5", DuplicateItems),
+                item("link", "Make Link", "", MakeLink),
                 item("pencil", "Rename", "F2", RenameItem),
                 item("text-cursor-input", "Batch Rename\u{2026}", "", MultiRename),
                 item("file-archive", "Compress to ZIP", "", CompressZip),
@@ -193,6 +196,14 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 item("tag", "Tags\u{2026}", "", ShowTags),
                 item("hash", "Checksums", "", ShowChecksums),
             ]);
+            if m.on_link {
+                v.push(item(
+                    "corner-up-right",
+                    "Show Link Target",
+                    "",
+                    ShowLinkTarget,
+                ));
+            }
             if !m.on_dir {
                 v.push(item(
                     "file-clock",
@@ -413,6 +424,7 @@ impl Workspace {
         MenuCtx {
             on_item,
             on_dir,
+            on_link: on_item && pane.cursor_link() != LinkState::None,
             archive: pane
                 .targets()
                 .iter()
