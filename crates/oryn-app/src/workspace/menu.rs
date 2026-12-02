@@ -5,6 +5,7 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::batch::BatchKind;
+use oryn_core::copy_contents::{Format, Plan, plan as copy_plan};
 use oryn_core::path_format::{PathFormat, format_many};
 use oryn_core::recent::{Reason, RecentKind};
 use oryn_core::tools::launch::Os;
@@ -22,6 +23,7 @@ pub struct Menu {
     selected: Option<usize>,
     focus: FocusHandle,
     pub(super) drive: Option<PathBuf>,
+    history: Option<bool>,
 }
 
 enum Entry {
@@ -32,7 +34,21 @@ enum Entry {
         danger: bool,
         action: Box<dyn Action>,
     },
+    Folder {
+        name: String,
+        parent: String,
+        missing: bool,
+    },
     Separator,
+}
+
+impl Entry {
+    fn pickable(&self) -> bool {
+        matches!(
+            self,
+            Entry::Item { .. } | Entry::Folder { missing: false, .. }
+        )
+    }
 }
 
 fn item(icon: &'static str, label: &'static str, keys: &'static str, action: impl Action) -> Entry {
@@ -58,6 +74,43 @@ fn danger(
         danger: true,
         action: Box::new(action),
     }
+}
+
+enum Copied {
+    Text { text: String, lines: usize },
+    Image { image: Image, size: (u32, u32) },
+    Notice(String),
+}
+
+fn prepare_copy(paths: &[PathBuf]) -> Copied {
+    match copy_plan(paths) {
+        Plan::Text { text, lines } => Copied::Text { text, lines },
+        Plan::Image { path, format } => match read_image(&path, format) {
+            Ok((image, size)) => Copied::Image { image, size },
+            Err(e) => Copied::Notice(format!("Could not read the image: {e}")),
+        },
+        Plan::Refuse(message) => Copied::Notice(message),
+    }
+}
+
+fn image_size(bytes: &[u8]) -> std::io::Result<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_dimensions()
+        .map_err(std::io::Error::other)
+}
+
+fn read_image(path: &std::path::Path, format: Format) -> std::io::Result<(Image, (u32, u32))> {
+    let bytes = std::fs::read(path)?;
+    let size = image_size(&bytes)?;
+    let format = match format {
+        Format::Png => ImageFormat::Png,
+        Format::Jpeg => ImageFormat::Jpeg,
+        Format::Gif => ImageFormat::Gif,
+        Format::Webp => ImageFormat::Webp,
+        Format::Bmp => ImageFormat::Bmp,
+    };
+    Ok((Image::from_bytes(format, bytes), size))
 }
 
 pub(super) struct MenuCtx {
@@ -132,6 +185,11 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
             v.extend([
                 item("clipboard", "Copy Path", "", CopyPath),
                 item("clipboard", "Copy Path As\u{2026}", "", CopyPathAs),
+            ]);
+            if !m.on_dir {
+                v.push(item("clipboard", "Copy Contents", "", CopyContents));
+            }
+            v.extend([
                 item("tag", "Tags\u{2026}", "", ShowTags),
                 item("hash", "Checksums", "", ShowChecksums),
             ]);
@@ -381,6 +439,7 @@ impl Workspace {
             selected: None,
             focus,
             drive: None,
+            history: None,
         });
         cx.notify();
     }
@@ -401,6 +460,32 @@ impl Workspace {
         self.menu
             .iter_mut()
             .for_each(|menu| menu.drive = Some(mount.clone()));
+    }
+
+    pub(super) fn open_history_menu(
+        &mut self,
+        back: bool,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let list = self.history_list(back, cx);
+        if list.rows.is_empty() {
+            return;
+        }
+        let entries = list
+            .rows
+            .iter()
+            .map(|row| Entry::Folder {
+                name: row.name(),
+                parent: row.parent(),
+                missing: row.missing,
+            })
+            .collect();
+        self.show_menu(position, entries, window, cx);
+        self.menu
+            .iter_mut()
+            .for_each(|menu| menu.history = Some(back));
     }
 
     pub(super) fn open_more_menu(
@@ -452,6 +537,12 @@ impl Workspace {
     fn run_entry(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let action = match self.menu.as_ref().and_then(|m| m.entries.get(ix)) {
             Some(Entry::Item { action, .. }) => action.boxed_clone(),
+            Some(Entry::Folder { missing: false, .. }) => {
+                let back = self.menu.as_ref().and_then(|m| m.history).unwrap_or(true);
+                self.close_menu(window, cx);
+                self.go_history(back, ix + 1, window, cx);
+                return;
+            }
             _ => return,
         };
         let drive = self.menu.as_ref().and_then(|m| m.drive.clone());
@@ -468,7 +559,7 @@ impl Workspace {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches!(e, Entry::Item { .. }))
+            .filter(|(_, e)| e.pickable())
             .map(|(i, _)| i)
             .collect();
         if items.is_empty() {
@@ -597,6 +688,68 @@ impl Workspace {
             .update(cx, |p, cx| p.report(notice, cx));
     }
 
+    pub(super) fn copy_contents(
+        &mut self,
+        _: &CopyContents,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.active_pane().read(cx);
+        if pane.in_archive() || pane.in_remote() {
+            return self.report("Copy Contents works on files in local folders.".into(), cx);
+        }
+        let paths = pane.targets();
+        let target = self.active_pane().clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { prepare_copy(&paths) })
+                .await;
+            let _ = this.update(cx, |_, cx| {
+                let notice = match outcome {
+                    Copied::Text { text, lines } => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        match lines {
+                            1 => "Copied 1 line".to_string(),
+                            n => format!("Copied {n} lines"),
+                        }
+                    }
+                    Copied::Image {
+                        image,
+                        size: (w, h),
+                    } => {
+                        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                        format!("Copied image {w}\u{d7}{h}")
+                    }
+                    Copied::Notice(message) => message,
+                };
+                target.update(cx, |p, cx| p.report(notice, cx));
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(test)]
+    pub fn menu_folders(&self) -> Vec<(String, String, bool)> {
+        self.menu
+            .iter()
+            .flat_map(|m| m.entries.iter())
+            .filter_map(|e| match e {
+                Entry::Folder {
+                    name,
+                    parent,
+                    missing,
+                } => Some((name.clone(), parent.clone(), *missing)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn menu_selected(&self) -> Option<usize> {
+        self.menu.as_ref()?.selected
+    }
+
     #[cfg(test)]
     pub(super) fn has_menu_item(&self, label: &str) -> bool {
         self.menu.as_ref().is_some_and(|m| {
@@ -619,6 +772,61 @@ impl Workspace {
                     .mx(px(6.0))
                     .bg(white_alpha(0.08))
                     .into_any_element(),
+                Entry::Folder {
+                    name,
+                    parent,
+                    missing,
+                } => {
+                    let selected = menu.selected == Some(ix);
+                    let missing = *missing;
+                    let id = if missing {
+                        format!("history-missing-{ix}")
+                    } else {
+                        format!("history-row-{ix}")
+                    };
+                    div()
+                        .id(("menu-item", ix))
+                        .debug_selector(move || id.clone())
+                        .role(Role::MenuItem)
+                        .aria_label(name.clone())
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .text_size(px(12.5))
+                        .text_color(if selected { p.accent } else { p.text })
+                        .when(missing, |d| d.opacity(0.4))
+                        .when(!missing, |d| {
+                            d.cursor_pointer()
+                                .when(selected, |d| d.bg(white_alpha(0.08)))
+                                .hover(|s| s.bg(white_alpha(0.08)))
+                                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                    if let Some(m) = &mut this.menu
+                                        && m.selected != Some(ix)
+                                    {
+                                        m.selected = Some(ix);
+                                        cx.notify();
+                                    }
+                                }))
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| this.run_entry(ix, w, cx)),
+                                )
+                        })
+                        .child(icon("folder", 13.0, p.text_muted))
+                        .child(div().flex_none().child(name.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(p.text_muted)
+                                .child(parent.clone()),
+                        )
+                        .into_any_element()
+                }
                 Entry::Item {
                     icon: name,
                     label,
@@ -724,5 +932,38 @@ impl Workspace {
                 ))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod copy_image_tests {
+    use super::{image_size, read_image};
+    use oryn_core::copy_contents::Format;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::RgbaImage::new(width, height)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn size_comes_from_the_bytes_in_memory() {
+        assert_eq!(image_size(&png(3, 2)).unwrap(), (3, 2));
+    }
+
+    #[test]
+    fn size_of_garbage_is_an_error() {
+        assert!(image_size(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn read_image_reports_the_size_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        std::fs::write(&path, png(4, 5)).unwrap();
+        let (_, size) = read_image(&path, Format::Png).unwrap();
+        assert_eq!(size, (4, 5));
     }
 }
