@@ -382,9 +382,9 @@ impl Workspace {
             window,
             cx,
         );
-        if let Some(menu) = &mut self.menu {
-            menu.drive = Some(mount);
-        }
+        self.menu
+            .iter_mut()
+            .for_each(|menu| menu.drive = Some(mount.clone()));
     }
 
     pub(super) fn open_more_menu(
