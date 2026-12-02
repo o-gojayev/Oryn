@@ -22,7 +22,6 @@ impl ToolHost {
         self.kind
     }
 
-    #[cfg(test)]
     pub fn view<T: 'static>(&self) -> Option<Entity<T>> {
         self.view.clone().downcast::<T>().ok()
     }
@@ -130,6 +129,10 @@ impl Workspace {
                 let e = cx.new(|cx| stats::StatsTool::new(&ctx, window, cx));
                 self.host(kind, e, window, cx)
             }
+            ToolKind::Trash => {
+                let e = cx.new(trash::TrashTool::new);
+                self.host(kind, e, window, cx)
+            }
             ToolKind::Home => {
                 let data = self.home_data();
                 let e = cx.new(|cx| home::HomeTool::new(data, cx));
@@ -170,6 +173,10 @@ impl Workspace {
                     .update(cx, |p, cx| p.open_file(path, cx));
             }
             ToolEvent::ClearRecent => self.clear_recent(),
+            ToolEvent::TrashRestore(entries) => self.ask_restore(entries.clone(), window, cx),
+            ToolEvent::TrashPurge(entries, all) => {
+                self.ask_purge(entries.clone(), *all, window, cx)
+            }
             ToolEvent::Changed => {
                 self.reload_profiles();
                 self.refresh_all(None, cx);

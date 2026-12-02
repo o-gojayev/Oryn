@@ -81,6 +81,7 @@ actions!(
         ShowDiskSpace,
         ShowStats,
         ShowHome,
+        ShowTrash,
         ShowTags,
         ShowSftp,
         QuickLook,

@@ -22,6 +22,7 @@ pub mod search;
 pub mod sftp;
 pub mod stats;
 pub mod tags;
+pub mod trash;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolKind {
@@ -37,11 +38,13 @@ pub enum ToolKind {
     Sftp,
     Stats,
     Home,
+    Trash,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 12] = [
+    pub const ALL: [ToolKind; 13] = [
         ToolKind::Home,
+        ToolKind::Trash,
         ToolKind::Search,
         ToolKind::Replace,
         ToolKind::Git,
@@ -69,6 +72,7 @@ impl ToolKind {
             ToolKind::Sftp => "SFTP",
             ToolKind::Stats => "System Stats",
             ToolKind::Home => "Home",
+            ToolKind::Trash => "Trash",
         }
     }
 
@@ -86,6 +90,7 @@ impl ToolKind {
             ToolKind::Sftp => "server",
             ToolKind::Stats => "activity",
             ToolKind::Home => "house",
+            ToolKind::Trash => "trash",
         }
     }
 }
@@ -105,6 +110,8 @@ pub enum ToolEvent {
     OpenFile(PathBuf),
     ClearRecent,
     Changed,
+    TrashRestore(Vec<oryn_core::trash_view::TrashEntry>),
+    TrashPurge(Vec<oryn_core::trash_view::TrashEntry>, bool),
 }
 
 pub fn run_bg<T: 'static, R: Send + 'static>(
