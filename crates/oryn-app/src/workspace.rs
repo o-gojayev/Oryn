@@ -699,6 +699,16 @@ impl Workspace {
         self.focus_pane(self.active, window, cx);
     }
 
+    fn navigate_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_pane(window, cx, |p, cx| {
+            if forward {
+                p.go_forward(cx)
+            } else {
+                p.go_back(cx)
+            }
+        });
+    }
+
     fn section_header(
         &self,
         key: &'static str,
@@ -2045,6 +2055,14 @@ impl Workspace {
             .role(Role::Application)
             .aria_label("Oryn")
             .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.end_spring(cx)))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _: &MouseDownEvent, w, cx| this.navigate_history(false, w, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _: &MouseDownEvent, w, cx| this.navigate_history(true, w, cx)),
+            )
             .on_action(cx.listener(Self::switch_pane))
             .on_action(cx.listener(Self::toggle_panes))
             .on_action(

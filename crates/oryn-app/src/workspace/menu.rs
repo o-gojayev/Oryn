@@ -420,6 +420,8 @@ impl Workspace {
             PaneEvent::OpenedFile(path) => {
                 self.remember_path(path, RecentKind::File, Reason::Opened)
             }
+            PaneEvent::Back => self.navigate_history(false, window, cx),
+            PaneEvent::Forward => self.navigate_history(true, window, cx),
             PaneEvent::ContextMenu(position, on_item) => {
                 let ctx = self.menu_ctx(pane, *on_item, cx);
                 self.show_menu(*position, entries(&ctx), window, cx);

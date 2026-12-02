@@ -193,6 +193,8 @@ pub enum PaneEvent {
     Drop { paths: Vec<PathBuf>, dir: PathBuf },
     Opened(PathBuf),
     OpenedFile(PathBuf),
+    Back,
+    Forward,
 }
 
 #[derive(Clone)]
@@ -3538,6 +3540,20 @@ impl Render for FilePane {
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     cx.emit(PaneEvent::ContextMenu(ev.position, false));
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PaneEvent::Back);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PaneEvent::Forward);
                 }),
             )
             .drag_over::<DragItem>(|s, _, _, cx| {
