@@ -5406,6 +5406,7 @@ mod queue;
 mod saved_searches;
 mod scale_zoom;
 mod shelf;
+mod space_check;
 mod spring_folders;
 mod type_chips;
 mod type_jump;
