@@ -27,7 +27,7 @@ enum Toggle {
     TypeChips,
 }
 
-const TOGGLES: [(Toggle, &str, &str, &str); 10] = [
+const TOGGLES: [(Toggle, &str, &str, &str); 11] = [
     (
         Toggle::ShowHidden,
         "settings-hidden",
