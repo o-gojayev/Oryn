@@ -228,20 +228,23 @@ fn a_move_that_replaces_a_file_drops_the_tags_of_the_file_it_replaced(cx: &mut T
 fn a_folder_merge_moves_the_tags_inside_and_keeps_the_target_folder(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
-    std::fs::create_dir_all(a.join("photos/trip")).unwrap();
-    std::fs::write(a.join("photos/trip/day.txt"), "day").unwrap();
-    std::fs::write(a.join("photos/inner.txt"), "moved").unwrap();
-    std::fs::write(a.join("photos/new.txt"), "new").unwrap();
+    std::fs::create_dir_all(a.join("photos").join("trip")).unwrap();
+    std::fs::write(a.join("photos").join("trip").join("day.txt"), "day").unwrap();
+    std::fs::write(a.join("photos").join("inner.txt"), "moved").unwrap();
+    std::fs::write(a.join("photos").join("new.txt"), "new").unwrap();
     std::fs::create_dir_all(b.join("photos")).unwrap();
-    std::fs::write(b.join("photos/inner.txt"), "old").unwrap();
-    std::fs::write(b.join("photos/keep.txt"), "keep").unwrap();
+    std::fs::write(b.join("photos").join("inner.txt"), "old").unwrap();
+    std::fs::write(b.join("photos").join("keep.txt"), "keep").unwrap();
     tag(
-        &[a.join("photos/inner.txt"), a.join("photos/new.txt")],
+        &[
+            a.join("photos").join("inner.txt"),
+            a.join("photos").join("new.txt"),
+        ],
         "Red",
     );
-    tag(&[a.join("photos/trip")], "Green");
-    tag(&[a.join("photos/trip/day.txt")], "Purple");
-    tag(&[b.join("photos/keep.txt")], "Yellow");
+    tag(&[a.join("photos").join("trip")], "Green");
+    tag(&[a.join("photos").join("trip").join("day.txt")], "Purple");
+    tag(&[b.join("photos").join("keep.txt")], "Yellow");
     tag(&[b.join("photos")], "Blue");
     let (window, ws) = open(cx, &a, &b);
     cursor_to(cx, &ws, "photos");
@@ -250,13 +253,16 @@ fn a_folder_merge_moves_the_tags_inside_and_keeps_the_target_folder(cx: &mut Tes
     click(cx, window, "dialog-Replace");
     cx.run_until_parked();
 
-    assert_eq!(tags_of(&b.join("photos/inner.txt")), ["Red"]);
-    assert_eq!(tags_of(&b.join("photos/new.txt")), ["Red"]);
-    assert_eq!(tags_of(&b.join("photos/trip")), ["Green"]);
-    assert_eq!(tags_of(&b.join("photos/trip/day.txt")), ["Purple"]);
-    assert_eq!(tags_of(&b.join("photos/keep.txt")), ["Yellow"]);
+    assert_eq!(tags_of(&b.join("photos").join("inner.txt")), ["Red"]);
+    assert_eq!(tags_of(&b.join("photos").join("new.txt")), ["Red"]);
+    assert_eq!(tags_of(&b.join("photos").join("trip")), ["Green"]);
+    assert_eq!(
+        tags_of(&b.join("photos").join("trip").join("day.txt")),
+        ["Purple"]
+    );
+    assert_eq!(tags_of(&b.join("photos").join("keep.txt")), ["Yellow"]);
     assert_eq!(tags_of(&b.join("photos")), ["Blue"]);
-    assert!(tags_of(&a.join("photos/inner.txt")).is_empty());
+    assert!(tags_of(&a.join("photos").join("inner.txt")).is_empty());
 }
 
 #[gpui_kit::test]
