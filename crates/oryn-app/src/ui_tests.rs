@@ -5445,6 +5445,7 @@ mod safe_replace;
 mod saved_searches;
 mod scale_zoom;
 mod select_visible;
+mod settings_delay;
 mod shelf;
 mod spring_folders;
 mod tab_fields;

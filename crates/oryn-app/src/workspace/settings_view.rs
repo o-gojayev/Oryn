@@ -402,6 +402,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, w, cx| this.pick_scale(percent, w, cx)))
                 .child(format!("{percent}%"))
         });
+        let spring_on = self.settings.spring_loading;
         let delays = Delay::ALL.into_iter().map(|delay| {
             let on = self.settings.spring_delay == delay;
             let label = delay.label();
@@ -417,16 +418,42 @@ impl Workspace {
                 .py(px(5.0))
                 .rounded(px(6.0))
                 .text_size(px(12.5))
-                .cursor_pointer()
                 .text_color(if on { p.on_accent } else { p.text })
                 .when(on, |d| d.bg(p.accent))
                 .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_spring(this.settings.spring_loading, delay, cx)
-                }))
+                .when(spring_on, |d| {
+                    d.cursor_pointer().on_click(
+                        cx.listener(move |this, _, _, cx| this.set_spring(true, delay, cx)),
+                    )
+                })
                 .child(label)
         });
-        let toggles = TOGGLES
+        let group = div()
+            .id("spring-delay-group")
+            .role(Role::RadioGroup)
+            .aria_label("How long to hold a drag over a folder before it opens")
+            .test_support()
+            .flex()
+            .flex_col()
+            .when(!spring_on, |d| d.opacity(0.5))
+            .child(
+                div()
+                    .mt(px(4.0))
+                    .flex()
+                    .p(px(2.0))
+                    .gap(px(2.0))
+                    .rounded(px(8.0))
+                    .bg(white_alpha(0.06))
+                    .children(delays),
+            )
+            .child(
+                div()
+                    .mt(px(6.0))
+                    .text_size(px(11.5))
+                    .text_color(p.text_muted)
+                    .child("How long to hold a drag over a folder before it opens: 0.4, 0.7 or 1.2 seconds."),
+            );
+        let mut toggles = TOGGLES
             .iter()
             .enumerate()
             .map(|(ix, (t, sel, label, hint))| {
@@ -477,7 +504,15 @@ impl Workspace {
                             .when(!on, |d| d.bg(white_alpha(0.16)))
                             .child(div().size(px(16.0)).rounded_full().bg(hex(0xffffff))),
                     )
-            });
+            })
+            .map(IntoElement::into_any_element)
+            .collect::<Vec<AnyElement>>();
+        let spring_at = TOGGLES
+            .iter()
+            .position(|(t, ..)| matches!(t, Toggle::Spring))
+            .expect("the spring toggle is listed")
+            + 1;
+        toggles.insert(spring_at, group.into_any_element());
         let editor = if self.settings.editor.trim().is_empty() {
             "System text editor".to_string()
         } else {
@@ -609,23 +644,6 @@ impl Workspace {
                         )
                         .child(section("Behaviour"))
                         .children(toggles)
-                        .child(
-                            div()
-                                .mt(px(4.0))
-                                .flex()
-                                .p(px(2.0))
-                                .gap(px(2.0))
-                                .rounded(px(8.0))
-                                .bg(white_alpha(0.06))
-                                .children(delays),
-                        )
-                        .child(
-                            div()
-                                .mt(px(6.0))
-                                .text_size(px(11.5))
-                                .text_color(p.text_muted)
-                                .child("How long to hold a drag over a folder before it opens: 0.4, 0.7 or 1.2 seconds."),
-                        )
                         .child(editor_row),
                         )
                         .child(
