@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -45,6 +46,20 @@ impl BatchRename {
             start: self.start,
             digits: self.digits,
         }
+    }
+}
+
+#[cfg(test)]
+impl Workspace {
+    pub fn batch_fields_for_test(&self) -> Option<[Entity<InputState>; 4]> {
+        self.batch.as_ref().map(|b| {
+            [
+                b.find.clone(),
+                b.replace.clone(),
+                b.prefix.clone(),
+                b.suffix.clone(),
+            ]
+        })
     }
 }
 
@@ -327,7 +342,7 @@ impl Workspace {
             div()
                 .id("batch-overlay")
                 .key_context("Dialog")
-                .track_focus(&b.focus)
+                .focus_trap("batch-rename", &b.focus)
                 .on_action(cx.listener(|this, _: &CancelPrompt, w, cx| this.close_batch(w, cx)))
                 .occlude()
                 .absolute()

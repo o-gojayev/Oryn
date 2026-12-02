@@ -5436,6 +5436,7 @@ mod saved_searches;
 mod scale_zoom;
 mod shelf;
 mod spring_folders;
+mod tab_fields;
 mod terminal;
 mod type_chips;
 mod type_jump;

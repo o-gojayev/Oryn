@@ -702,6 +702,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn dialog_input_for_test(&self) -> Entity<gpui_kit::component::input::InputState> {
+        self.dialog_input.clone()
+    }
+
+    #[cfg(test)]
     pub fn dialog_input_value(&self, cx: &App) -> String {
         self.dialog_input.read(cx).value().to_string()
     }
