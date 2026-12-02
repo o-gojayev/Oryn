@@ -1,16 +1,8 @@
 use super::*;
-use gpui_kit::{ClipboardEntry, ClipboardItem, Image, ImageFormat};
+use gpui_kit::{ClipboardItem, Image, ImageFormat};
 
 fn clipboard_text(cx: &mut TestAppContext) -> Option<String> {
     cx.read_from_clipboard().and_then(|c| c.text())
-}
-
-fn clipboard_image(cx: &mut TestAppContext) -> Image {
-    let item = cx.read_from_clipboard().expect("the clipboard has an item");
-    match item.entries() {
-        [ClipboardEntry::Image(image)] => image.clone(),
-        other => panic!("{other:?}"),
-    }
 }
 
 fn picture(path: &Path, width: u32, height: u32) {
@@ -61,10 +53,16 @@ fn every_image_format_lands_on_the_clipboard_with_its_size(cx: &mut TestAppConte
     for (name, format) in formats {
         cursor_to(cx, &ws, name);
         run_command(cx, window, "Copy Contents");
-        let image = clipboard_image(cx);
-        assert_eq!(image.format, format, "{name}");
-        assert_eq!(image.bytes, std::fs::read(a.join(name)).unwrap(), "{name}");
-        let decoded = ::image::load_from_memory(&image.bytes).unwrap();
+        let bytes = std::fs::read(a.join(name)).unwrap();
+        assert_eq!(
+            cx.read_from_clipboard(),
+            Some(ClipboardItem::new_image(&Image::from_bytes(
+                format,
+                bytes.clone()
+            ))),
+            "{name}"
+        );
+        let decoded = ::image::load_from_memory(&bytes).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (4, 3), "{name}");
         assert_eq!(
             pane_notice(cx, &ws).as_deref(),

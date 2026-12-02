@@ -117,18 +117,15 @@ mod tests {
     use std::fs;
     use tempfile::tempdir;
 
-    fn text_of(plan: Plan) -> (String, usize) {
-        match plan {
-            Plan::Text { text, lines } => (text, lines),
-            other => panic!("{other:?}"),
+    fn text(text: &str, lines: usize) -> Plan {
+        Plan::Text {
+            text: text.to_string(),
+            lines,
         }
     }
 
-    fn refusal(plan: Plan) -> String {
-        match plan {
-            Plan::Refuse(m) => m,
-            other => panic!("{other:?}"),
-        }
+    fn refused(message: &str) -> Plan {
+        Plan::Refuse(message.to_string())
     }
 
     #[test]
@@ -136,7 +133,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let p = dir.path().join("a.txt");
         fs::write(&p, "one\ntwo\n").unwrap();
-        assert_eq!(text_of(plan(&[p])), ("one\ntwo\n".to_string(), 2));
+        assert_eq!(plan(&[p]), text("one\ntwo\n", 2));
     }
 
     #[test]
@@ -148,12 +145,13 @@ mod tests {
         fs::write(&a, "alpha").unwrap();
         fs::write(&b, "beta\n").unwrap();
         fs::write(&c, "gamma\n").unwrap();
-        let (text, lines) = text_of(plan(&[a, b, c]));
         assert_eq!(
-            text,
-            "==> a.txt <==\nalpha\n\n==> b.rs <==\nbeta\n\n==> c.md <==\ngamma\n"
+            plan(&[a, b, c]),
+            text(
+                "==> a.txt <==\nalpha\n\n==> b.rs <==\nbeta\n\n==> c.md <==\ngamma\n",
+                8
+            )
         );
-        assert_eq!(lines, 8);
     }
 
     #[test]
@@ -161,11 +159,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let p = dir.path().join("a.txt");
         fs::write(&p, "a\r\nb\r\nc").unwrap();
-        assert_eq!(text_of(plan(std::slice::from_ref(&p))).1, 3);
+        assert_eq!(plan(std::slice::from_ref(&p)), text("a\r\nb\r\nc", 3));
         fs::write(&p, "a\nb\n").unwrap();
-        assert_eq!(text_of(plan(std::slice::from_ref(&p))).1, 2);
+        assert_eq!(plan(std::slice::from_ref(&p)), text("a\nb\n", 2));
         fs::write(&p, "").unwrap();
-        assert_eq!(text_of(plan(&[p])).1, 0);
+        assert_eq!(plan(&[p]), text("", 0));
     }
 
     #[test]
@@ -175,8 +173,8 @@ mod tests {
         let f = fs::File::create(&big).unwrap();
         f.set_len(MAX_TEXT_BYTES + 1).unwrap();
         assert_eq!(
-            refusal(plan(std::slice::from_ref(&big))),
-            "\u{201c}big.txt\u{201d} is larger than 10 MB."
+            plan(std::slice::from_ref(&big)),
+            refused("\u{201c}big.txt\u{201d} is larger than 10 MB.")
         );
         let ok = dir.path().join("ok.txt");
         fs::File::create(&ok)
@@ -198,8 +196,8 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(
-            refusal(plan(&[a, b])),
-            "\u{201c}b.txt\u{201d} is larger than 10 MB."
+            plan(&[a, b]),
+            refused("\u{201c}b.txt\u{201d} is larger than 10 MB.")
         );
     }
 
@@ -207,8 +205,8 @@ mod tests {
     fn a_folder_is_refused() {
         let dir = tempdir().unwrap();
         assert_eq!(
-            refusal(plan(&[dir.path().to_path_buf()])),
-            "Copy Contents works on files, not folders."
+            plan(&[dir.path().to_path_buf()]),
+            refused("Copy Contents works on files, not folders.")
         );
     }
 
@@ -218,8 +216,8 @@ mod tests {
         let p = dir.path().join("blob.bin");
         fs::write(&p, [0u8, 1, 2, 255, 0]).unwrap();
         assert_eq!(
-            refusal(plan(&[p])),
-            "\u{201c}blob.bin\u{201d} is not text or an image."
+            plan(&[p]),
+            refused("\u{201c}blob.bin\u{201d} is not text or an image.")
         );
     }
 
@@ -228,7 +226,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let p = dir.path().join("notes.zzz");
         fs::write(&p, "hello").unwrap();
-        assert_eq!(text_of(plan(&[p])), ("hello".to_string(), 1));
+        assert_eq!(plan(&[p]), text("hello", 1));
     }
 
     #[test]
@@ -261,19 +259,21 @@ mod tests {
             fs::write(p, "x").unwrap();
         }
         let msg = "Copy Contents works on one image, or on text files.";
-        assert_eq!(refusal(plan(&[a.clone(), b])), msg);
-        assert_eq!(refusal(plan(&[t, a])), msg);
+        assert_eq!(plan(&[a.clone(), b]), refused(msg));
+        assert_eq!(plan(&[t, a]), refused(msg));
     }
 
     #[test]
     fn nothing_selected_is_refused() {
-        assert_eq!(refusal(plan(&[])), "Select a file first.");
+        assert_eq!(plan(&[]), refused("Select a file first."));
     }
 
     #[test]
     fn a_missing_file_is_refused_with_the_reason() {
         let dir = tempdir().unwrap();
         let p = dir.path().join("gone.txt");
-        assert!(refusal(plan(&[p])).starts_with("Could not read \u{201c}gone.txt\u{201d}"));
+        assert!(
+            matches!(plan(&[p]), Plan::Refuse(m) if m.starts_with("Could not read \u{201c}gone.txt\u{201d}"))
+        );
     }
 }
