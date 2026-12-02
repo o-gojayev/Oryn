@@ -91,6 +91,7 @@ pub(crate) fn open_with_watch(
         .expect("open window")
     });
     cx.run_until_parked();
+    cx.update(|cx| handle.1.update(cx, |w, _| w.drag_out = None));
     (handle.0, handle.1)
 }
 

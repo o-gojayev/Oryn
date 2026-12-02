@@ -355,11 +355,10 @@ fn a_shelf_row_dragged_out_of_the_window_hands_its_real_path_to_the_system(
         Modifiers::none(),
     );
     assert_eq!(shelf_items(cx, &ws), [b.join("other.txt")]);
-    let Some(gpui_kit::ExternalDragPayload::Files(offered)) =
-        crate::pane::DragItem::of(&b.join("other.txt"), false).offered()
-    else {
-        panic!("a shelved local file is offered");
-    };
+    let gpui_kit::ExternalDragPayload::Files(offered) =
+        crate::pane::DragItem::of(&b.join("other.txt"), false)
+            .offered()
+            .unwrap();
     assert_eq!(offered.entries(), [(b.join("other.txt"), false)]);
 }
 

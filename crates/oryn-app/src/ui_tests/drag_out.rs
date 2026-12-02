@@ -245,11 +245,8 @@ fn a_local_file_and_a_folder_are_offered_to_the_system_as_they_are(_: &mut TestA
     let _serial = serial();
     let (_tmp, a, _b) = folder_with_files();
     let offered = |path: PathBuf, is_dir: bool| {
-        let Some(gpui_kit::ExternalDragPayload::Files(files)) =
-            crate::pane::DragItem::of(&path, is_dir).offered()
-        else {
-            panic!("{} is offered", path.display());
-        };
+        let gpui_kit::ExternalDragPayload::Files(files) =
+            crate::pane::DragItem::of(&path, is_dir).offered().unwrap();
         files.entries().to_vec()
     };
     assert_eq!(
@@ -275,6 +272,17 @@ fn a_member_of_an_archive_is_not_offered_to_the_system(cx: &mut TestAppContext) 
     );
 }
 
+fn release_outside(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_event(MouseUpEvent {
+        position: outside(),
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 1,
+    });
+    v.run_until_parked();
+}
+
 #[gpui_kit::test]
 fn leaving_the_window_without_a_system_loop_of_our_own_leaves_the_drag_to_gpui(
     cx: &mut TestAppContext,
@@ -282,26 +290,45 @@ fn leaving_the_window_without_a_system_loop_of_our_own_leaves_the_drag_to_gpui(
     let _serial = serial();
     let (_tmp, a, b) = folder_with_files();
     let (window, ws) = open(cx, &a, &b);
-    grab_and_leave(cx, window, "row-notes.txt");
-    assert!(dragging(cx));
-    assert!(!own_drag(cx));
+    for view in [ViewMode::List, ViewMode::Grid, ViewMode::Columns] {
+        set_view(cx, &ws, view);
+        frame(cx, window);
+        let row = (0..8)
+            .flat_map(|ci| [leak(format!("col-{ci}-x.txt")), "row-x.txt"])
+            .find(|sel| {
+                frame(cx, window);
+                VisualTestContext::from_window(window, cx)
+                    .debug_bounds(sel)
+                    .is_some()
+            })
+            .expect("the row is on screen");
+        grab_and_leave(cx, window, row);
+        assert!(dragging(cx));
+        assert!(!own_drag(cx));
+        release_outside(cx, window);
+        assert!(!dragging(cx));
+    }
     assert_eq!(pane_notice(cx, &ws), None);
+}
+
+#[gpui_kit::test]
+fn dropping_back_on_a_grid_folder_during_the_system_drag_copies_into_that_folder(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = folder_with_files();
+    let (window, ws) = open(cx, &a, &b);
     set_view(cx, &ws, ViewMode::Grid);
     frame(cx, window);
-    grab_and_leave(cx, window, "row-docs");
-    assert!(!own_drag(cx));
-    set_view(cx, &ws, ViewMode::Columns);
-    let column_row = (0..8)
-        .map(|ci| leak(format!("col-{ci}-x.txt")))
-        .find(|sel| {
-            frame(cx, window);
-            VisualTestContext::from_window(window, cx)
-                .debug_bounds(sel)
-                .is_some()
-        })
-        .expect("the column row is on screen");
-    grab_and_leave(cx, window, column_row);
-    assert!(!own_drag(cx));
+    let target = bounds_of(cx, window, "row-docs").center();
+    let reported = b.join("notes.txt");
+    system_loop(cx, &ws, true, move |cx| {
+        drop_on_own_window(cx, window, target, reported.clone());
+    });
+    grab_and_leave(cx, window, "row-notes.txt");
+    finish_jobs(cx, &ws);
+    assert!(a.join("docs/notes.txt").exists());
+    assert!(a.join("notes.txt").exists());
 }
 
 #[gpui_kit::test]

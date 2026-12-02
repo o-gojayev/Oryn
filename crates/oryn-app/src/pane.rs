@@ -2110,9 +2110,7 @@ impl FilePane {
         let own = cx.has_global::<OutgoingDrag>();
         let dir = folder.filter(|_| own).unwrap_or_else(|| self.op_dir());
         let paths = dropped_files(ext, cx);
-        if !paths.is_empty() {
-            cx.emit(PaneEvent::Drop { paths, dir });
-        }
+        cx.emit(PaneEvent::Drop { paths, dir });
     }
 
     fn drop_into(&mut self, dir: PathBuf, item: &DragItem, cx: &mut Context<Self>) {
