@@ -19,11 +19,11 @@ impl SizeStore {
         cx.global::<Self>().clone()
     }
 
-    pub fn get(&self, folder: &Path, stamp: i64) -> Option<u64> {
+    pub fn get(&self, folder: &Path, stamp: i128) -> Option<u64> {
         self.0.lock().get(folder, stamp)
     }
 
-    pub fn put(&self, folder: &Path, bytes: u64, stamp: i64) {
+    pub fn put(&self, folder: &Path, bytes: u64, stamp: i128) {
         self.0.lock().put(folder, bytes, stamp);
     }
 

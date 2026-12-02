@@ -3,6 +3,7 @@ use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 use crate::cloud::{self, CloudState};
+use crate::folder_sizes::NO_STAMP;
 use crate::services::ServiceResult;
 
 #[derive(Debug, Clone)]
@@ -11,7 +12,7 @@ pub struct ListItem {
     pub is_dir: bool,
     pub size: Option<u64>,
     pub mtime: String,
-    pub stamp: i64,
+    pub stamp: i128,
     pub cloud: CloudState,
 }
 
@@ -63,8 +64,7 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
         let stamp = own_meta
             .as_ref()
             .or(effective_meta)
-            .map(modified_nanos)
-            .unwrap_or_default();
+            .map_or(NO_STAMP, modified_nanos);
         let size = if is_dir {
             None
         } else {
@@ -120,7 +120,7 @@ pub fn list_flat_branch(root: &Path, max_items: usize) -> ServiceResult<Vec<List
             let meta = entry.metadata().ok();
             let mtime = meta.as_ref().map(filetime_to_iso).unwrap_or_default();
             let size = meta.as_ref().map(|m| m.len());
-            let stamp = meta.as_ref().map(modified_nanos).unwrap_or_default();
+            let stamp = meta.as_ref().map_or(NO_STAMP, modified_nanos);
             let cloud = meta
                 .as_ref()
                 .map(|m| cloud::state_of(path, m))
@@ -145,12 +145,12 @@ pub fn list_flat_branch(root: &Path, max_items: usize) -> ServiceResult<Vec<List
     Ok(files)
 }
 
-fn modified_nanos(st: &fs::Metadata) -> i64 {
+pub fn modified_nanos(st: &fs::Metadata) -> i128 {
     st.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_nanos() as i64)
-        .unwrap_or_default()
+        .map_or(NO_STAMP, |t| match t.duration_since(UNIX_EPOCH) {
+            Ok(after) => after.as_nanos() as i128,
+            Err(before) => -(before.duration().as_nanos() as i128),
+        })
 }
 
 fn filetime_to_iso(st: &fs::Metadata) -> String {
@@ -166,17 +166,51 @@ mod tests {
     use super::list_dir;
     use std::fs;
 
+    fn set_mtime(dir: &std::path::Path, when: std::time::SystemTime) {
+        #[cfg(windows)]
+        let handle = {
+            use std::os::windows::fs::OpenOptionsExt;
+            fs::OpenOptions::new()
+                .write(true)
+                .custom_flags(0x0200_0000)
+                .open(dir)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let handle = fs::File::open(dir).unwrap();
+        handle.set_modified(when).unwrap();
+    }
+
     #[test]
-    fn the_stamp_is_the_modified_time_to_the_nanosecond() {
+    fn the_stamp_is_the_modified_time_read_back_from_the_file_system() {
         use std::time::{Duration, SystemTime};
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("d");
         fs::create_dir(&dir).unwrap();
-        let when = SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789);
-        fs::File::open(&dir).unwrap().set_modified(when).unwrap();
+        set_mtime(
+            &dir,
+            SystemTime::UNIX_EPOCH + Duration::new(1_700_000_000, 123_456_789),
+        );
 
         let items = list_dir(tmp.path()).unwrap();
-        assert_eq!(items[0].stamp, 1_700_000_000_123_456_789);
+        let read_back = super::modified_nanos(&fs::metadata(&dir).unwrap());
+        assert_eq!(items[0].stamp, read_back);
+        assert_eq!(items[0].stamp / 1_000_000_000, 1_700_000_000);
+    }
+
+    #[test]
+    fn times_before_1970_keep_their_own_stamps() {
+        use std::time::{Duration, SystemTime};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        let stamp_at = |secs: u64| {
+            set_mtime(&dir, SystemTime::UNIX_EPOCH - Duration::from_secs(secs));
+            list_dir(tmp.path()).unwrap()[0].stamp
+        };
+        let (first, second) = (stamp_at(5), stamp_at(9));
+        assert_eq!((first, second), (-5_000_000_000, -9_000_000_000));
+        assert_ne!(first, crate::folder_sizes::NO_STAMP);
     }
 
     #[test]

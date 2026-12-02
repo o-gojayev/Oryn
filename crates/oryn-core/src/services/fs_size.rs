@@ -8,6 +8,7 @@ pub struct DirSizeSummary {
     pub bytes: u64,
     pub files: u64,
     pub dirs: u64,
+    pub incomplete: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -136,28 +137,31 @@ pub fn path_size(root: &Path) -> DirSizeSummary {
             bytes: meta.len(),
             files: 1,
             dirs: 0,
+            incomplete: false,
         };
     }
     dir_size(root)
 }
 
 pub fn folder_size(root: &Path, cancelled: &AtomicBool) -> Option<DirSizeSummary> {
-    let Ok(meta) = std::fs::metadata(root) else {
-        return Some(DirSizeSummary::default());
-    };
+    let meta = std::fs::symlink_metadata(root).ok()?;
+    if meta.is_symlink() {
+        return None;
+    }
     if !meta.is_dir() {
         return Some(DirSizeSummary {
             bytes: meta.len(),
             files: 1,
             dirs: 0,
+            incomplete: false,
         });
     }
     let scan = Scan {
         cancelled,
         device: Some(device_of(&meta)),
     };
-    let summary = walk(root, &scan);
-    (!cancelled.load(Ordering::Relaxed)).then_some(summary)
+    let (summary, root_unreadable) = walk(root, &scan);
+    (!cancelled.load(Ordering::Relaxed) && !root_unreadable).then_some(summary)
 }
 
 #[cfg(unix)]
@@ -182,11 +186,18 @@ impl Scan<'_> {
         self.cancelled.load(Ordering::Relaxed)
     }
 
-    fn on_device(&self, entry: &std::fs::DirEntry, kind: std::fs::FileType) -> bool {
-        !kind.is_dir()
-            || self
-                .device
-                .is_none_or(|dev| entry.metadata().is_ok_and(|m| device_of(&m) == dev))
+    fn on_device(
+        &self,
+        entry: &std::fs::DirEntry,
+        kind: std::fs::FileType,
+    ) -> std::io::Result<bool> {
+        if !kind.is_dir() {
+            return Ok(true);
+        }
+        match self.device {
+            Some(dev) => entry.metadata().map(|m| device_of(&m) == dev),
+            None => Ok(true),
+        }
     }
 }
 
@@ -195,18 +206,38 @@ struct Work {
     pending: usize,
 }
 
+struct Tally {
+    bytes: AtomicU64,
+    files: AtomicU64,
+    dirs: AtomicU64,
+    incomplete: AtomicBool,
+    root_unreadable: AtomicBool,
+}
+
+impl Tally {
+    fn note<T>(&self, result: std::io::Result<T>) -> Option<T> {
+        result
+            .map_err(|_| self.incomplete.store(true, Ordering::Relaxed))
+            .ok()
+    }
+}
+
 fn dir_size(root: &Path) -> DirSizeSummary {
     let scan = Scan {
         cancelled: &NEVER,
         device: None,
     };
-    walk(root, &scan)
+    walk(root, &scan).0
 }
 
-fn walk(root: &Path, scan: &Scan) -> DirSizeSummary {
-    let bytes = AtomicU64::new(0);
-    let files = AtomicU64::new(0);
-    let dirs = AtomicU64::new(0);
+fn walk(root: &Path, scan: &Scan) -> (DirSizeSummary, bool) {
+    let tally = Tally {
+        bytes: AtomicU64::new(0),
+        files: AtomicU64::new(0),
+        dirs: AtomicU64::new(0),
+        incomplete: AtomicBool::new(false),
+        root_unreadable: AtomicBool::new(false),
+    };
     let work = Mutex::new(Work {
         queue: vec![root.to_path_buf()],
         pending: 1,
@@ -235,7 +266,9 @@ fn walk(root: &Path, scan: &Scan) -> DirSizeSummary {
                     }
                 };
 
-                scan_one(&dir, scan, &bytes, &files, &dirs, &work, &available);
+                if scan_one(&dir, scan, &tally, &work, &available) && dir == root {
+                    tally.root_unreadable.store(true, Ordering::Relaxed);
+                }
 
                 let mut guard = work.lock();
                 guard.pending -= 1;
@@ -246,47 +279,49 @@ fn walk(root: &Path, scan: &Scan) -> DirSizeSummary {
         }
     });
 
-    DirSizeSummary {
-        bytes: bytes.load(Ordering::SeqCst),
-        files: files.load(Ordering::SeqCst),
-        dirs: dirs.load(Ordering::SeqCst),
-    }
+    let summary = DirSizeSummary {
+        bytes: tally.bytes.load(Ordering::SeqCst),
+        files: tally.files.load(Ordering::SeqCst),
+        dirs: tally.dirs.load(Ordering::SeqCst),
+        incomplete: tally.incomplete.load(Ordering::SeqCst),
+    };
+    (summary, tally.root_unreadable.load(Ordering::SeqCst))
 }
 
 fn scan_one(
     dir: &Path,
     scan: &Scan,
-    bytes: &AtomicU64,
-    files: &AtomicU64,
-    dirs: &AtomicU64,
+    tally: &Tally,
     work: &Mutex<Work>,
     available: &Condvar,
-) {
+) -> bool {
     if scan.stopped() {
-        return;
+        return false;
     }
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
+    let Some(entries) = tally.note(std::fs::read_dir(dir)) else {
+        return true;
     };
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if ft.is_symlink() || !scan.on_device(&entry, ft) {
-            continue;
-        }
+    for entry in entries.take_while(|_| !scan.stopped()) {
+        let kept = tally
+            .note(entry)
+            .and_then(|e| tally.note(e.file_type()).map(|ft| (e, ft)))
+            .filter(|(e, ft)| {
+                !ft.is_symlink() && tally.note(scan.on_device(e, *ft)).unwrap_or(false)
+            });
+        let Some((entry, ft)) = kept else { continue };
         if ft.is_dir() {
-            dirs.fetch_add(1, Ordering::Relaxed);
+            tally.dirs.fetch_add(1, Ordering::Relaxed);
             let mut guard = work.lock();
             guard.queue.push(entry.path());
             guard.pending += 1;
             available.notify_one();
         } else {
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            files.fetch_add(1, Ordering::Relaxed);
-            bytes.fetch_add(size, Ordering::Relaxed);
+            let size = tally.note(entry.metadata()).map_or(0, |m| m.len());
+            tally.files.fetch_add(1, Ordering::Relaxed);
+            tally.bytes.fetch_add(size, Ordering::Relaxed);
         }
     }
+    false
 }
 
 #[cfg(test)]
@@ -321,9 +356,74 @@ mod tests {
     }
 
     #[test]
-    fn folder_size_of_a_missing_path_is_zero() {
-        let s = folder_size(std::path::Path::new("/no/such/path"), &live()).unwrap();
-        assert_eq!(s.bytes, 0);
+    fn folder_size_of_a_missing_path_is_nothing() {
+        assert_eq!(
+            folder_size(std::path::Path::new("/no/such/path"), &live()),
+            None
+        );
+    }
+
+    #[test]
+    fn a_complete_walk_is_not_marked_incomplete() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a"), vec![0u8; 4]).unwrap();
+        assert!(!folder_size(tmp.path(), &live()).unwrap().incomplete);
+    }
+
+    #[test]
+    fn a_walk_stopped_inside_a_big_folder_returns_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..20_000 {
+            fs::write(tmp.path().join(format!("f{i}")), b"x").unwrap();
+        }
+        let stop = AtomicBool::new(false);
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                stop.store(true, Ordering::SeqCst);
+            });
+            folder_size(tmp.path(), &stop)
+        });
+        assert_eq!(result, None);
+    }
+
+    #[cfg(unix)]
+    fn locked(path: &std::path::Path) -> Option<impl Drop> {
+        use std::os::unix::fs::PermissionsExt;
+        struct Unlock(std::path::PathBuf);
+        impl Drop for Unlock {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        let guard = Unlock(path.to_path_buf());
+        fs::read_dir(path).is_err().then_some(guard)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_folder_inside_marks_the_total_incomplete() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a"), vec![0u8; 10]).unwrap();
+        let hidden = tmp.path().join("hidden");
+        fs::create_dir(&hidden).unwrap();
+        fs::write(hidden.join("big"), vec![0u8; 900]).unwrap();
+        for _guard in locked(&hidden).into_iter() {
+            let s = folder_size(tmp.path(), &live()).unwrap();
+            assert_eq!((s.bytes, s.files, s.incomplete), (10, 1, true));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_root_has_no_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hidden = tmp.path().join("hidden");
+        fs::create_dir(&hidden).unwrap();
+        for _guard in locked(&hidden).into_iter() {
+            assert_eq!(folder_size(&hidden, &live()), None);
+        }
     }
 
     #[test]
@@ -360,14 +460,14 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_to_a_folder_is_measured_by_its_target() {
+    fn a_link_to_a_folder_is_not_measured() {
         let tmp = tempfile::tempdir().unwrap();
         let real = tmp.path().join("real");
         fs::create_dir(&real).unwrap();
         fs::write(real.join("f"), vec![0u8; 25]).unwrap();
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
-        assert_eq!(folder_size(&link, &live()).unwrap().bytes, 25);
+        assert_eq!(folder_size(&link, &live()), None);
     }
 
     #[cfg(unix)]
@@ -391,8 +491,8 @@ mod tests {
         };
         let (same, other) = (on_root(true), on_root(false));
         let dir = |e: &fs::DirEntry| e.file_type().unwrap();
-        assert!(scan.on_device(&same, dir(&same)));
-        assert!(!scan.on_device(&other, dir(&other)));
+        assert!(scan.on_device(&same, dir(&same)).unwrap());
+        assert!(!scan.on_device(&other, dir(&other)).unwrap());
     }
 
     #[cfg(unix)]

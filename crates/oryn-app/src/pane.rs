@@ -48,7 +48,8 @@ pub struct Row {
     pub size: Option<u64>,
     pub mtime: String,
     pub mtime_ms: i64,
-    pub stamp: i64,
+    pub stamp: i128,
+    pub incomplete: bool,
     pub cloud: CloudState,
 }
 
@@ -235,6 +236,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
                 size: it.size,
                 mtime_ms: rfc3339_millis(&it.mtime),
                 stamp: 0,
+                incomplete: false,
                 mtime: it.mtime,
                 cloud: CloudState::Local,
             })
@@ -249,6 +251,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
             size: it.size,
             mtime_ms: rfc3339_millis(&it.mtime),
             stamp: it.stamp,
+            incomplete: false,
             mtime: it.mtime,
             cloud: it.cloud,
         })
@@ -407,7 +410,9 @@ pub struct FilePane {
     column_restore: Option<usize>,
     pub auto_sizes: bool,
     sizes_wanted: bool,
-    measuring: HashSet<SharedString>,
+    measuring: HashMap<SharedString, i128>,
+    revalidating: HashSet<SharedString>,
+    unmeasurable: HashSet<SharedString>,
     size_cancel: Arc<AtomicBool>,
     size_task: Option<Task<()>>,
 }
@@ -469,7 +474,9 @@ impl FilePane {
             column_restore: None,
             auto_sizes: false,
             sizes_wanted: false,
-            measuring: HashSet::new(),
+            measuring: HashMap::new(),
+            revalidating: HashSet::new(),
+            unmeasurable: HashSet::new(),
             size_cancel: Arc::new(AtomicBool::new(false)),
             size_task: None,
         };
@@ -557,12 +564,11 @@ impl FilePane {
             .filter(|r| r.is_dir && !r.is_parent)
         {
             row.size = store.get(&self.path.join(row.name.as_ref()), row.stamp);
-        }
-    }
-
-    fn measure_when_asked(&mut self, cx: &mut Context<Self>) {
-        if self.auto_sizes || self.sizes_wanted {
-            self.measure_missing(cx);
+            if row.size.is_some() {
+                self.revalidating.insert(row.name.clone());
+            } else {
+                self.revalidating.remove(&row.name);
+            }
         }
     }
 
@@ -573,26 +579,43 @@ impl FilePane {
 
     pub fn set_auto_sizes(&mut self, on: bool, cx: &mut Context<Self>) {
         self.auto_sizes = on;
-        self.measure_when_asked(cx);
+        self.measure_missing(cx);
     }
 
     fn measure_missing(&mut self, cx: &mut Context<Self>) {
         if !self.sizing_applies() || self.pending.is_some() {
             return;
         }
-        let todo: Vec<(SharedString, i64)> = self
+        let wanted = self.auto_sizes || self.sizes_wanted;
+        let still_current = |name: &SharedString, stamp: i128| {
+            self.all_rows
+                .iter()
+                .any(|r| r.is_dir && r.name == *name && r.stamp == stamp)
+        };
+        if self
+            .measuring
+            .iter()
+            .any(|(name, stamp)| !still_current(name, *stamp))
+        {
+            self.stop_sizing();
+        }
+        let todo: Vec<(SharedString, i128)> = self
             .all_rows
             .iter()
-            .filter(|r| r.is_dir && !r.is_parent && r.size.is_none())
+            .filter(|r| r.is_dir && !r.is_parent && !self.unmeasurable.contains(&r.name))
+            .filter(|r| (wanted && r.size.is_none()) || self.revalidating.contains(&r.name))
             .map(|r| (r.name.clone(), r.stamp))
             .collect();
-        if todo.iter().all(|(name, _)| self.measuring.contains(name)) {
+        if todo
+            .iter()
+            .all(|(name, stamp)| self.measuring.get(name) == Some(stamp))
+        {
             return;
         }
         self.stop_sizing();
         let cancel = Arc::new(AtomicBool::new(false));
         self.size_cancel = cancel.clone();
-        self.measuring = todo.iter().map(|(name, _)| name.clone()).collect();
+        self.measuring = todo.iter().cloned().collect();
         let store = SizeStore::shared(cx);
         let dir = self.path.clone();
         let executor = cx.background_executor().clone();
@@ -603,37 +626,55 @@ impl FilePane {
                 executor.spawn(async move {
                     #[cfg(test)]
                     crate::size_store::hold_back(&folder).await;
-                    oryn_core::services::fs_size::folder_size(&folder, &cancel).map(|summary| {
-                        store.put(&folder, summary.bytes, stamp);
-                        (name, summary.bytes)
-                    })
+                    let outcome = oryn_core::services::fs_size::folder_size(&folder, &cancel).map(
+                        |summary| {
+                            if !summary.incomplete {
+                                store.put(&folder, summary.bytes, stamp);
+                            }
+                            (summary.bytes, summary.incomplete)
+                        },
+                    );
+                    (name, stamp, outcome)
                 })
             }))
-            .buffer_unordered(SIZING_PARALLEL)
-            .filter_map(|done| async move { done });
+            .buffer_unordered(SIZING_PARALLEL);
             let mut finished = std::pin::pin!(finished);
-            while let Some((name, bytes)) = finished.next().await {
-                let _ = this.update(cx, |p, cx| p.finish_size(&name, bytes, cx));
+            while let Some((name, stamp, outcome)) = finished.next().await {
+                let _ = this.update(cx, |p, cx| p.finish_size(&name, stamp, outcome, cx));
             }
         }));
         cx.notify();
     }
 
-    fn finish_size(&mut self, name: &SharedString, bytes: u64, cx: &mut Context<Self>) {
-        self.measuring.remove(name);
-        for row in self
-            .all_rows
-            .iter_mut()
-            .chain(self.rows.iter_mut())
-            .filter(|r| r.is_dir && r.name == *name)
-        {
-            row.size = Some(bytes);
+    pub(crate) fn finish_size(
+        &mut self,
+        name: &SharedString,
+        stamp: i128,
+        outcome: Option<(u64, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.measuring.get(name) == Some(&stamp) {
+            self.measuring.remove(name);
+            self.revalidating.remove(name);
+            if let Some((bytes, incomplete)) = outcome {
+                for row in self
+                    .all_rows
+                    .iter_mut()
+                    .chain(self.rows.iter_mut())
+                    .filter(|r| r.is_dir && r.name == *name && r.stamp == stamp)
+                {
+                    row.size = Some(bytes);
+                    row.incomplete = incomplete;
+                }
+            } else {
+                self.unmeasurable.insert(name.clone());
+            }
+            if self.order.field == SortField::Size {
+                let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+                self.apply_filter(current.as_deref(), cx);
+            }
+            cx.notify();
         }
-        if self.order.field == SortField::Size {
-            let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-            self.apply_filter(current.as_deref(), cx);
-        }
-        cx.notify();
     }
 
     #[cfg(test)]
@@ -650,8 +691,10 @@ impl FilePane {
     fn size_cell(&self, row: &Row) -> String {
         if row.is_parent {
             String::new()
-        } else if row.is_dir && row.size.is_none() && self.measuring.contains(&row.name) {
+        } else if row.is_dir && row.size.is_none() && self.measuring.contains_key(&row.name) {
             "\u{2026}".to_string()
+        } else if row.incomplete {
+            format!("\u{2265} {}", fmt_size(row.size))
         } else {
             fmt_size(row.size)
         }
@@ -673,6 +716,7 @@ impl FilePane {
         self.column_task = None;
         self.stop_restore();
         self.stop_sizing();
+        self.unmeasurable.clear();
         let read = read_listing(path.clone(), cx);
         let loading_delay = cx.background_executor().timer(LOADING_DELAY);
         self.loading_task = Some(cx.spawn(async move |this, cx| {
@@ -719,6 +763,7 @@ impl FilePane {
                         mtime: String::new(),
                         mtime_ms: 0,
                         stamp: 0,
+                        incomplete: false,
                         cloud: CloudState::Local,
                     });
                 }
@@ -741,7 +786,7 @@ impl FilePane {
                 self.apply_cached_sizes(cx);
                 self.apply_filter(focus_name, cx);
                 self.decorate(cx);
-                self.measure_when_asked(cx);
+                self.measure_missing(cx);
             }
             Err(err) => {
                 self.error = Some(format!("Can't open this folder: {err}").into());
@@ -1287,7 +1332,7 @@ impl FilePane {
             Err(err) => self.error = Some(format!("Can't open this folder: {err}").into()),
         }
         self.decorate(cx);
-        self.measure_when_asked(cx);
+        self.measure_missing(cx);
         cx.notify();
     }
 
@@ -2430,7 +2475,7 @@ impl FilePane {
                     .text_right()
                     .text_size(px(12.0))
                     .text_color(meta_color)
-                    .when(row.is_dir && self.measuring.contains(&row.name), |d| {
+                    .when(row.is_dir && self.measuring.contains_key(&row.name), |d| {
                         d.debug_selector(|| format!("size-pending-{}", row.name))
                     })
                     .child(size),
