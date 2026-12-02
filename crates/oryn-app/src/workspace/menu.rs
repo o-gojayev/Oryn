@@ -3,6 +3,7 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::batch::BatchKind;
+use oryn_core::recent::{Reason, RecentKind};
 
 use super::Workspace;
 use super::dialog::{Choice, Dialog};
@@ -279,10 +280,14 @@ impl Workspace {
         }
         match event {
             PaneEvent::Opened(path) => {
+                self.remember_path(path, RecentKind::Folder, Reason::Opened);
                 self.count_open(path.clone());
                 if let Some(side) = side {
                     self.mirror(side, path, cx);
                 }
+            }
+            PaneEvent::OpenedFile(path) => {
+                self.remember_path(path, RecentKind::File, Reason::Opened)
             }
             PaneEvent::ContextMenu(position, on_item) => {
                 let ctx = self.menu_ctx(pane, *on_item, cx);

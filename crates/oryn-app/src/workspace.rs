@@ -27,6 +27,7 @@ use crate::tooltip::tip;
 mod batch_rename;
 mod dialog;
 mod extras;
+mod home;
 mod instant;
 mod jobs;
 mod menu;
@@ -95,6 +96,7 @@ pub struct Workspace {
     watch: Option<watch::Watch>,
     instant: Option<instant::Instant>,
     opens: std::collections::HashMap<PathBuf, u32>,
+    recent: oryn_core::recent::Recent,
     volumes: Vec<Volume>,
     _volumes_task: Option<Task<()>>,
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
@@ -297,6 +299,7 @@ impl Workspace {
             watch: None,
             instant: None,
             opens: std::collections::HashMap::new(),
+            recent: oryn_core::recent::Recent::load(),
             volumes: Vec::new(),
             _volumes_task: None,
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
@@ -305,6 +308,9 @@ impl Workspace {
         if std::env::var_os("ORYN_NO_WATCH").is_none() {
             this.watch = Some(Self::start_watch(cx));
             this._volumes_task = Some(Self::start_volumes(cx));
+        }
+        if this.settings.start_on_home {
+            this.open_tool(ToolKind::Home, window, cx);
         }
         if check {
             this.check_updates(cx);
@@ -945,6 +951,19 @@ impl Workspace {
                     .flex_1()
                     .overflow_y_scroll()
                     .px(px(8.0))
+                    .child(
+                        Self::sidebar_item(
+                            "sidebar-home",
+                            "Home".into(),
+                            icon("house", 16.0, p.accent).into_any_element(),
+                            false,
+                            p,
+                        )
+                        .debug_selector(|| "sidebar-home".into())
+                        .on_click(
+                            cx.listener(|this, _, w, cx| this.open_tool(ToolKind::Home, w, cx)),
+                        ),
+                    )
                     .child(self.section_header(
                         "favorites",
                         "Favorites",
@@ -1815,6 +1834,9 @@ impl Workspace {
             )
             .on_action(
                 cx.listener(|this, _: &ShowStats, w, cx| this.open_tool(ToolKind::Stats, w, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowHome, w, cx| this.open_tool(ToolKind::Home, w, cx)),
             )
             .on_action(
                 cx.listener(|this, _: &ShowTags, w, cx| this.open_tool(ToolKind::Tags, w, cx)),
