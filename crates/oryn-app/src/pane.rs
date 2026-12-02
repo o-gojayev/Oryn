@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oryn_core::format::{fmt_size, list_date_text, rfc3339_millis, row_date_text};
+use oryn_core::services::remote::mount;
 use oryn_core::ui::arrange::{
     ArrangeEntry, FoldersOnTop, SortField, SortOrder, arrange, short_extension,
 };
@@ -166,6 +167,10 @@ impl Column {
 
 fn archive_view(path: &Path) -> bool {
     oryn_core::vfs::is_virtual(path) || oryn_core::vfs::is_archive_file(path)
+}
+
+fn at_server_root(path: &Path) -> bool {
+    mount::parse(path).is_some_and(|(_, dir)| dir == "/")
 }
 
 fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
@@ -363,6 +368,29 @@ impl FilePane {
         archive_view(&self.path)
     }
 
+    pub fn in_remote(&self) -> bool {
+        mount::parse(&self.path).is_some()
+    }
+
+    pub fn is_file_path(&self, path: &Path) -> bool {
+        if self.in_remote() {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let parent = path.parent();
+            let rows = self
+                .columns
+                .iter()
+                .find(|c| Some(c.path.as_path()) == parent)
+                .map_or(self.rows.as_slice(), |c| c.rows.as_slice());
+            return rows
+                .iter()
+                .any(|r| !r.is_dir && !r.is_parent && r.name.as_ref() == name);
+        }
+        !path.is_dir()
+    }
+
     pub fn decorate(&mut self, cx: &mut Context<Self>) {
         let tags = oryn_core::tools::tags::Tags::load();
         self.tags = self
@@ -411,7 +439,7 @@ impl FilePane {
                     items.retain(|r| !r.name.starts_with('.'));
                 }
                 let mut rows = Vec::with_capacity(items.len() + 1);
-                if path.parent().is_some() {
+                if path.parent().is_some() && !at_server_root(&path) {
                     rows.push(Row {
                         name: "..".into(),
                         is_dir: true,
@@ -1013,6 +1041,11 @@ impl FilePane {
     }
 
     pub fn title(&self) -> SharedString {
+        if let Some((id, dir)) = mount::parse(&self.path)
+            && dir == "/"
+        {
+            return mount::name(&id).unwrap_or(id).into();
+        }
         self.path
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -1289,6 +1322,9 @@ impl FilePane {
     }
 
     pub fn go_parent(&mut self, cx: &mut Context<Self>) {
+        if at_server_root(&self.path) {
+            return;
+        }
         let Some(parent) = self.path.parent().map(Path::to_path_buf) else {
             return;
         };

@@ -26,6 +26,15 @@ pub trait VirtualFileSystem: Send + Sync {
         ))
     }
 
+    fn extract_to_with(
+        &self,
+        src_path: &str,
+        dst: &std::path::Path,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        self.extract_to(src_path, dst)
+    }
+
     fn walk_under(
         &self,
         _src_path: &str,

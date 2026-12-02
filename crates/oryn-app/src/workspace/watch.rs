@@ -6,6 +6,7 @@ use std::time::Duration;
 use gpui_kit::*;
 use oryn_core::events::EventSink;
 use oryn_core::services::fs_watcher::FsWatcherService;
+use oryn_core::services::remote::mount;
 use parking_lot::Mutex;
 
 use super::Workspace;
@@ -56,6 +57,7 @@ impl Workspace {
             .iter()
             .flatten()
             .map(|p| p.read(cx).path.clone())
+            .filter(|p| mount::parse(p).is_none())
             .collect();
         dirs.sort();
         dirs.dedup();

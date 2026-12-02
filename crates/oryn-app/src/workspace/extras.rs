@@ -11,6 +11,11 @@ use super::dialog::{Choice, Dialog};
 use crate::actions::*;
 use crate::tools::ToolKind;
 
+pub(super) const SERVER_FOLDER_COPY_ONLY: &str =
+    "This is a server folder. For now you can only copy from it.";
+
+const SAVE_FIRST: &str = "Copy the file to your computer first to open it in another app.";
+
 impl Workspace {
     pub(super) fn is_collapsed(&self, key: &str) -> bool {
         self.settings.collapsed.iter().any(|k| k == key)
@@ -33,14 +38,19 @@ impl Workspace {
     }
 
     pub(super) fn read_only(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.active_pane().read(cx).in_archive() {
-            self.report(
-                "This is inside an archive, so it can't be changed. Extract it first.".into(),
-                cx,
-            );
-            return true;
-        }
-        false
+        let (remote, archive) = {
+            let pane = self.active_pane().read(cx);
+            (pane.in_remote(), pane.in_archive())
+        };
+        let message = if remote {
+            SERVER_FOLDER_COPY_ONLY
+        } else if archive {
+            "This is inside an archive, so it can't be changed. Extract it first."
+        } else {
+            return false;
+        };
+        self.report(message.into(), cx);
+        true
     }
 
     fn set_favorite(&mut self, path: PathBuf, on: bool, cx: &mut Context<Self>) {
@@ -340,24 +350,52 @@ impl Workspace {
     }
 
     pub(super) fn open_with(&mut self, _: &OpenWith, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_pane().read(cx).in_archive() {
+        let (remote, archive, files) = {
+            let pane = self.active_pane().read(cx);
+            let files: Vec<PathBuf> = pane
+                .targets()
+                .into_iter()
+                .filter(|p| pane.is_file_path(p))
+                .collect();
+            (pane.in_remote(), pane.in_archive(), files)
+        };
+        if archive && !remote {
             return self.report(
                 "Extract the file first to open it in another app.".into(),
                 cx,
             );
         }
-        let Some(path) = self
-            .active_pane()
-            .read(cx)
-            .targets()
-            .into_iter()
-            .find(|p| !p.is_dir())
-        else {
+        let Some(path) = files.into_iter().next() else {
             return;
         };
         let recent = self.settings.open_with.clone();
         let prefill = recent.first().cloned().unwrap_or_default();
-        self.open_dialog(Dialog::OpenWith { path, recent }, &prefill, window, cx);
+        if !remote {
+            self.open_dialog(Dialog::OpenWith { path, recent }, &prefill, window, cx);
+            return;
+        }
+        let task = cx.background_spawn(async move { crate::pane::materialize(&path) });
+        cx.spawn_in(window, async move |this, cx| {
+            let local = task.await;
+            let _ = this.update_in(cx, |ws, window, cx| match local {
+                Some(local) => ws.open_dialog(
+                    Dialog::OpenWith {
+                        path: local,
+                        recent,
+                    },
+                    &prefill,
+                    window,
+                    cx,
+                ),
+                None => ws.report(SAVE_FIRST.into(), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn launch_editor(&self, file: &Path) -> Result<(), String> {
+        editor_command(&self.settings.editor, file, Os::current())
+            .and_then(|(program, args)| crate::opener::launch(&program, &args))
     }
 
     pub(super) fn open_in_editor(
@@ -366,27 +404,53 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.active_pane().read(cx).in_archive() {
+        let (remote, archive, files) = {
+            let pane = self.active_pane().read(cx);
+            let files: Vec<PathBuf> = pane
+                .targets()
+                .into_iter()
+                .filter(|p| pane.is_file_path(p))
+                .take(20)
+                .collect();
+            (pane.in_remote(), pane.in_archive(), files)
+        };
+        if archive && !remote {
             return self.report(
                 "Extract the file first to open it in another app.".into(),
                 cx,
             );
         }
-        let files: Vec<PathBuf> = self
-            .active_pane()
-            .read(cx)
-            .targets()
-            .into_iter()
-            .filter(|p| !p.is_dir())
-            .take(20)
-            .collect();
-        for file in files {
-            let started = editor_command(&self.settings.editor, &file, Os::current())
-                .and_then(|(program, args)| crate::opener::launch(&program, &args));
-            if let Err(e) = started {
-                return self.report(e, cx);
+        if !remote {
+            for file in files {
+                if let Err(e) = self.launch_editor(&file) {
+                    return self.report(e, cx);
+                }
             }
+            return;
         }
+        cx.spawn(async move |this, cx| {
+            for file in files {
+                let source = file.clone();
+                let local = cx
+                    .background_spawn(async move { crate::pane::materialize(&source) })
+                    .await;
+                let Some(local) = local else {
+                    let _ = this.update(cx, |ws, cx| ws.report(SAVE_FIRST.into(), cx));
+                    break;
+                };
+                let launched = this.update(cx, |ws, cx| match ws.launch_editor(&local) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        ws.report(e, cx);
+                        false
+                    }
+                });
+                if !matches!(launched, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
     }
 
     pub(super) fn set_editor(

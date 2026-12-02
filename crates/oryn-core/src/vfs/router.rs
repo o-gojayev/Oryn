@@ -7,13 +7,17 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::Read;
 
-use crate::vfs::providers::{local::LocalProvider, tar::TarProvider, zip::ZipProvider};
+use crate::services::remote::mount;
+use crate::vfs::providers::{
+    local::LocalProvider, remote::RemoteProvider, tar::TarProvider, zip::ZipProvider,
+};
 use crate::vfs::types::{FileItem, VirtualFileSystem};
 
 pub struct VfsRouter {
     local: LocalProvider,
     zip: ZipProvider,
     tar: TarProvider,
+    remote: RemoteProvider,
 }
 
 impl VfsRouter {
@@ -22,6 +26,7 @@ impl VfsRouter {
             local: LocalProvider,
             zip: ZipProvider,
             tar: TarProvider,
+            remote: RemoteProvider,
         }
     }
 
@@ -29,6 +34,7 @@ impl VfsRouter {
         match route_kind(path) {
             RouteKind::Zip => &self.zip,
             RouteKind::Tar => &self.tar,
+            RouteKind::Remote => &self.remote,
             RouteKind::Local => &self.local,
         }
     }
@@ -135,10 +141,14 @@ impl Default for VfsRouter {
 pub(crate) enum RouteKind {
     Zip,
     Tar,
+    Remote,
     Local,
 }
 
 pub(crate) fn route_kind(path: &str) -> RouteKind {
+    if mount::parse(Path::new(path)).is_some() {
+        return RouteKind::Remote;
+    }
     let lower = path.to_lowercase().replace('\\', "/");
     if lower.contains(".zip/") || lower.ends_with(".zip") {
         RouteKind::Zip
@@ -164,6 +174,9 @@ fn is_tar_path(lower: &str) -> bool {
 }
 
 pub fn is_virtual(path: &std::path::Path) -> bool {
+    if mount::parse(path).is_some() {
+        return true;
+    }
     route_kind(&path.to_string_lossy()) != RouteKind::Local
         && path.symlink_metadata().is_err()
         && path.ancestors().skip(1).any(is_archive_file)
@@ -183,11 +196,24 @@ impl VirtualFileSystem for VfsRouter {
     fn extract_to(&self, src_path: &str, dst: &std::path::Path) -> Result<()> {
         self.provider(src_path).extract_to(src_path, dst)
     }
+
+    fn extract_to_with(
+        &self,
+        src_path: &str,
+        dst: &std::path::Path,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<()> {
+        self.provider(src_path)
+            .extract_to_with(src_path, dst, cancelled)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{is_archive_file, is_virtual, route_kind, RouteKind, VfsRouter};
+    use crate::vfs::providers::remote::CLOSED;
+    use crate::vfs::types::VirtualFileSystem;
+    use std::path::Path;
 
     fn read(path: &std::path::Path) -> String {
         std::fs::read_to_string(path).unwrap()
@@ -473,5 +499,24 @@ mod tests {
     fn lookalike_extensions_stay_local() {
         assert_eq!(route_kind("/tmp/file.zipx"), RouteKind::Local);
         assert_eq!(route_kind("/tmp/tarball.txt"), RouteKind::Local);
+    }
+
+    #[test]
+    fn server_folders_route_to_remote_even_with_archive_names() {
+        assert_eq!(route_kind("sftp:/abc/x.zip/"), RouteKind::Remote);
+        assert_eq!(route_kind("sftp:/abc/a.tar.gz/inner"), RouteKind::Remote);
+        assert_eq!(route_kind("sftp:/abc/docs"), RouteKind::Remote);
+        assert_eq!(route_kind("sftp:/"), RouteKind::Local);
+        assert!(is_virtual(Path::new("sftp:/abc/docs")));
+        assert!(is_virtual(Path::new("sftp:/abc/")));
+        assert!(!is_archive_file(Path::new("sftp:/abc/x.zip")));
+    }
+
+    #[test]
+    fn an_unmounted_server_reports_that_the_connection_closed() {
+        let err = VfsRouter::new()
+            .read_dir("sftp:/never-mounted/")
+            .unwrap_err();
+        assert_eq!(err.to_string(), CLOSED);
     }
 }

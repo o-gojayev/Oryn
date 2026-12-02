@@ -8,10 +8,12 @@ use gpui_kit::*;
 use oryn_core::batch::{self, BatchKind, BatchReport, Progress};
 use oryn_core::format::fmt_size;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
+use oryn_core::services::remote::mount;
 use oryn_core::ui::rename::duplicate_name;
 
 use super::Workspace;
 use super::dialog::Dialog;
+use super::extras::SERVER_FOLDER_COPY_ONLY;
 use crate::actions::*;
 use crate::theme::{Palette, black_alpha, hex, white_alpha};
 
@@ -50,7 +52,7 @@ fn copy_out_of_archive(
         } else if !overwrite && target.symlink_metadata().is_ok() {
             Ok(())
         } else {
-            router.extract_to(&src.to_string_lossy(), &target)
+            router.extract_to_with(&src.to_string_lossy(), &target, &|| p.is_cancelled())
         };
         if p.is_cancelled() {
             report.cancelled = true;
@@ -166,6 +168,11 @@ impl Workspace {
     ) {
         if self.busy(cx) {
             return;
+        }
+        let from_server = sources.iter().any(|s| mount::parse(s).is_some());
+        let to_server = dest.as_deref().is_some_and(|d| mount::parse(d).is_some());
+        if to_server || (from_server && kind != BatchKind::Copy) {
+            return self.notify_active(SERVER_FOLDER_COPY_ONLY.into(), cx);
         }
         if kind == BatchKind::Move
             && let Some((BatchKind::Move, cut)) = &self.clipboard

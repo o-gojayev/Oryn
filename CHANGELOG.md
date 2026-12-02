@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- An SFTP server can open in a normal pane: "Open in Pane" in the SFTP tool browses its folders, and F5 copies files and folders from it to the other pane. Copying into a server folder, and moving, renaming, deleting or creating items in it, are refused for now.
 - Bookmarks in the sidebar. Press Ctrl+Shift+B (Cmd+Shift+B on macOS), or choose Add Bookmark…, to save the folder and the file or folder under the cursor under a name. Click a bookmark to open it, and rename or remove it from its row.
 - Custom tags: the Tags tool lets you add a tag with one of twelve colours, rename a tag, change its colour and delete it (after a confirm that says how many items lose it). Tags show in the sidebar in the order you set.
 - The sidebar lists mounted drives and volumes with their free space, and each one opens its folder.

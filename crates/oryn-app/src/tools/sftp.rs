@@ -4,6 +4,7 @@ use std::sync::Arc;
 use gpui_kit::component::input::InputState;
 use oryn_core::format::fmt_size;
 use oryn_core::services::remote::RemoteSession;
+use oryn_core::services::remote::mount;
 use oryn_core::services::remote::ops;
 use oryn_core::services::remote::profile::{self, AuthMethod, RemoteProfile};
 use oryn_core::vfs::types::FileItem;
@@ -154,20 +155,13 @@ impl SftpTool {
 
     fn save_profile(&mut self, mut prof: RemoteProfile) -> RemoteProfile {
         let password = prof.password.take();
+        profile::assign_id(&mut prof);
         if let Some(existing) = self.profiles.iter().find(|p| p.id == prof.id) {
             prof.expected_fingerprint = prof
                 .expected_fingerprint
                 .or(existing.expected_fingerprint.clone());
         }
         if let Ok(list) = profile::save_profile(prof.clone()) {
-            if prof.id.is_empty()
-                && let Some(saved) = list
-                    .iter()
-                    .rev()
-                    .find(|p| p.host == prof.host && p.username == prof.username)
-            {
-                prof.id = saved.id.clone();
-            }
             self.profiles = list;
         }
         prof.password = password;
@@ -222,7 +216,21 @@ impl SftpTool {
         self.connect(prof, cx);
     }
 
+    fn open_in_pane(&mut self, cx: &mut Context<Self>) {
+        let (Some(session), Some(prof)) = (self.session.clone(), self.connected.clone()) else {
+            return;
+        };
+        mount::mount(&prof.id, &prof.name, session);
+        cx.emit(ToolEvent::Open(mount::remote_path(
+            &prof.id,
+            &self.remote_dir,
+        )));
+    }
+
     fn disconnect(&mut self, cx: &mut Context<Self>) {
+        if let Some(prof) = &self.connected {
+            mount::unmount(&prof.id);
+        }
         self.session = None;
         self.connected = None;
         self.items.clear();
@@ -679,7 +687,8 @@ impl Render for SftpTool {
                     .gap(px(8.0))
                     .child(div().flex_1().min_w_0().child(header("SFTP", subtitle, &p)))
                     .when(self.session.is_some(), |d| {
-                        d.child(button("sftp-disconnect", "Disconnect", Tone::Plain, &p).on_click(cx.listener(|this, _, _, cx| this.disconnect(cx))))
+                        d.child(button("sftp-open-pane", "Open in Pane", Tone::Plain, &p).on_click(cx.listener(|this, _, _, cx| this.open_in_pane(cx))))
+                            .child(button("sftp-disconnect", "Disconnect", Tone::Plain, &p).on_click(cx.listener(|this, _, _, cx| this.disconnect(cx))))
                     }),
             )
             .when_some(self.fingerprint.clone(), |d, fp| {
