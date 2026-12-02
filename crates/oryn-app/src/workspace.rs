@@ -67,7 +67,7 @@ pub struct Workspace {
     active: usize,
     dual: bool,
     sync: Option<[PathBuf; 2]>,
-    mirrored: Option<(usize, PathBuf)>,
+    pub(crate) mirrored: Option<(usize, PathBuf)>,
     sidebar: bool,
     terminal: Option<Entity<TerminalView>>,
     show_terminal: bool,
@@ -1646,17 +1646,22 @@ impl Workspace {
             )
     }
 
-    fn render_status(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn status_text(&self, cx: &App) -> String {
         let pane = self.active_pane().read(cx);
         let (n, bytes) = pane.marked_summary();
         let (total, total_bytes) = pane.totals();
-        let left = if let Some(notice) = &pane.notice {
+        if let Some(notice) = &pane.notice {
             notice.to_string()
         } else if n > 0 {
             format!("{n} of {total} selected ({})", fmt_size(Some(bytes)))
         } else {
             format!("{total} items \u{2014} {}", fmt_size(Some(total_bytes)))
-        };
+        }
+    }
+
+    fn render_status(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let left = self.status_text(cx);
+        let pane = self.active_pane().read(cx);
         let path = pane.path.display().to_string();
         div()
             .flex()

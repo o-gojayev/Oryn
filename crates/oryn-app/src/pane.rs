@@ -212,10 +212,6 @@ fn read_listing(path: PathBuf, cx: &App) -> impl Future<Output = Result<Vec<Row>
     }
 }
 
-pub(crate) fn is_folder(path: &Path) -> bool {
-    read_rows(path).is_ok()
-}
-
 fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
     if archive_view(path) {
         use oryn_core::vfs::{VfsRouter, VirtualFileSystem};
@@ -591,7 +587,7 @@ impl FilePane {
         self.pending.is_none().then(|| self.path.clone())
     }
 
-    fn destination(&self) -> &Path {
+    pub(crate) fn destination(&self) -> &Path {
         self.pending.as_deref().unwrap_or(&self.path)
     }
 

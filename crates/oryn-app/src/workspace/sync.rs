@@ -3,7 +3,6 @@ use std::path::Path;
 
 use super::Workspace;
 use crate::actions::ToggleSyncBrowsing;
-use crate::pane::is_folder;
 
 const NEEDS_TWO: &str = "Sync browsing needs two panes, both on local folders or both on servers.";
 const LEFT_ROOT: &str = "Sync browsing is off: this folder is outside the linked folders.";
@@ -51,7 +50,11 @@ impl Workspace {
         let Some(roots) = self.sync.clone() else {
             return;
         };
-        let Ok(rel) = opened.strip_prefix(&roots[side]) else {
+        let rel = opened.strip_prefix(&roots[side]).ok().filter(|rel| {
+            rel.components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        });
+        let Some(rel) = rel else {
             self.stop_sync(cx);
             for s in 0..2 {
                 self.pane(s)
@@ -65,11 +68,15 @@ impl Workspace {
         } else {
             roots[1 - side].join(rel)
         };
-        if other.read(cx).path == target {
+        if other.read(cx).destination() == target {
             return;
         }
-        if !is_folder(&target) {
-            other.update(cx, |p, cx| p.report(NO_MATCH.into(), cx));
+        let exists = oryn_core::vfs::is_virtual(&target)
+            || std::fs::metadata(&target).is_ok_and(|m| m.is_dir());
+        if !exists {
+            for pane in [other, self.pane(side).clone()] {
+                pane.update(cx, |p, cx| p.report(NO_MATCH.into(), cx));
+            }
             return;
         }
         self.mirrored = Some((1 - side, target.clone()));

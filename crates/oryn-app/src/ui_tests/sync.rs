@@ -171,3 +171,60 @@ fn a_new_tab_while_synced_shows_the_badge(cx: &mut TestAppContext) {
     }
     assert_eq!(pane_path(cx, &ws, 1), b);
 }
+
+fn status(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
+    cx.update(|cx| ws.read(cx).status_text(cx))
+}
+
+#[gpui_kit::test]
+fn the_missing_folder_notice_shows_in_the_status_bar_of_the_active_pane(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = trees();
+    let (window, ws) = open(cx, &a, &b);
+    run_command(cx, window, "Sync Browsing");
+
+    drive(cx, &ws, 0, |p, cx| p.navigate(a.join("only"), cx));
+    assert_eq!(status(cx, &ws), "No matching folder here");
+
+    drive(cx, &ws, 1, |p, cx| p.navigate(b.join("x"), cx));
+    drive(cx, &ws, 1, |p, cx| p.navigate(b.join("x/y"), cx));
+    std::fs::create_dir_all(a.join("x/y/z")).unwrap();
+    drive(cx, &ws, 0, |p, cx| p.navigate(a.join("x/y/z"), cx));
+    assert_eq!(status(cx, &ws), "No matching folder here");
+}
+
+#[gpui_kit::test]
+fn a_parent_component_in_the_path_counts_as_leaving_the_root(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = trees();
+    let (window, ws) = open(cx, &a, &b);
+    run_command(cx, window, "Sync Browsing");
+    assert!(badge(cx, window, 0));
+
+    drive(cx, &ws, 0, |p, cx| p.navigate(a.join("x/../only"), cx));
+    let message = "Sync browsing is off: this folder is outside the linked folders.";
+    assert_eq!(notice(cx, &ws, 1).as_deref(), Some(message));
+    assert_eq!(pane_path(cx, &ws, 1), b);
+    assert!(!badge(cx, window, 0));
+}
+
+#[gpui_kit::test]
+fn a_new_target_supersedes_a_follower_load_still_in_flight(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = trees();
+    let (window, ws) = open(cx, &a, &b);
+    run_command(cx, window, "Sync Browsing");
+    let release = crate::pane::hold_listing(&b.join("x"));
+
+    navigate_pane(cx, &ws, 0, a.join("x"));
+    cx.run_until_parked();
+    assert!(cx.update(|cx| ws.read(cx).pane_at(1).read(cx).is_loading()));
+
+    navigate_pane(cx, &ws, 0, a.join("x/y"));
+    settle(cx, &ws, 1);
+    assert_eq!(pane_path(cx, &ws, 1), b.join("x/y"));
+    drop(release);
+    cx.run_until_parked();
+    assert_eq!(pane_path(cx, &ws, 1), b.join("x/y"));
+    assert!(cx.update(|cx| ws.read(cx).mirrored.is_none()));
+}
