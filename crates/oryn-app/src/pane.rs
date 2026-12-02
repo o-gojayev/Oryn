@@ -77,6 +77,7 @@ impl Entry for Row {
 pub enum PaneEvent {
     ContextMenu(Point<Pixels>, bool),
     Drop { paths: Vec<PathBuf>, dir: PathBuf },
+    Opened(PathBuf),
 }
 
 #[derive(Clone)]
@@ -1168,6 +1169,7 @@ impl FilePane {
         let here = self.settled_path();
         self.back.extend(here);
         self.forward.clear();
+        cx.emit(PaneEvent::Opened(path.clone()));
         self.load(path, None, cx);
     }
 

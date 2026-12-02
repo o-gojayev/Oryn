@@ -3086,3 +3086,388 @@ mod sftp;
 mod stats;
 
 mod quick_view;
+fn instant_tree(a: &Path) {
+    for d in 0..30 {
+        let dir = a.join(format!("dir{d:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in 0..100 {
+            std::fs::write(dir.join(format!("file{f:03}.txt")), "x").unwrap();
+        }
+    }
+    std::fs::create_dir_all(a.join("dir05/deep")).unwrap();
+    std::fs::write(a.join("dir05/deep/needle.rs"), "fn main() {}").unwrap();
+}
+
+fn wait_until(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("never saw: {what}");
+}
+
+fn instant_ready(cx: &mut TestAppContext, ws: &Entity<Workspace>) {
+    wait_until(cx, "the index to be built", |cx| {
+        cx.update(|cx| matches!(ws.read(cx).instant_state(), Some((true, _, _))))
+    });
+}
+
+fn instant_rows(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    cx.update(|cx| ws.read(cx).instant_rows())
+}
+
+fn type_search(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
+    VisualTestContext::from_window(window, cx).simulate_input(text);
+}
+
+fn keys(cx: &mut TestAppContext, window: AnyWindowHandle, strokes: &str) {
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_keystrokes(strokes);
+    v.run_until_parked();
+}
+
+fn retype(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Workspace>, text: &str) {
+    let len = cx.update(|cx| ws.read(cx).search_value(cx).chars().count());
+    if len > 0 {
+        keys(cx, window, &["backspace"; 64][..len].join(" "));
+    }
+    type_search(cx, window, text);
+    cx.run_until_parked();
+}
+
+fn builds() -> usize {
+    crate::workspace::instant_builds()
+}
+
+#[gpui_kit::test]
+fn typing_narrows_instant_results_without_walking_again(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    let before = builds();
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "fi");
+    instant_ready(cx, &ws);
+    assert_eq!(instant_rows(cx, &ws).len(), 50);
+    assert_eq!(builds(), before + 1);
+    bounds_of(cx, window, "instant-results");
+    bounds_of(cx, window, "instant-row-0");
+    bounds_of(cx, window, "instant-row-49");
+
+    type_search(cx, window, "le0");
+    assert_eq!(instant_rows(cx, &ws).len(), 50);
+    type_search(cx, window, "99.t");
+    let narrowed = instant_rows(cx, &ws);
+    assert_eq!(narrowed.len(), 30);
+    assert!(narrowed.iter().all(|r| r.ends_with("file099.txt")));
+
+    retype(cx, window, &ws, "needl");
+    assert_eq!(instant_rows(cx, &ws), ["dir05/deep/needle.rs"]);
+    type_search(cx, window, "zz");
+    assert!(instant_rows(cx, &ws).is_empty());
+    bounds_of(cx, window, "instant-empty");
+    assert_eq!(builds(), before + 1);
+}
+
+#[gpui_kit::test]
+fn the_dropdown_says_indexing_until_the_build_ends(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.type_for_test("file", w, cx))
+    })
+    .unwrap();
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).instant_state()),
+        Some((false, None, 0))
+    );
+    cx.update_window(window, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    let mut v = VisualTestContext::from_window(window, cx);
+    assert!(v.debug_bounds("instant-indexing").is_some());
+    cx.update(|cx| ws.update(cx, |ws, cx| ws.poll_instant_for_test(cx)));
+    instant_ready(cx, &ws);
+    frame(cx, window);
+    assert_eq!(instant_rows(cx, &ws).len(), 50);
+}
+
+#[gpui_kit::test]
+fn a_new_file_appears_once_the_watcher_sees_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "fresh");
+    instant_ready(cx, &ws);
+    assert!(instant_rows(cx, &ws).is_empty());
+    let before = builds();
+
+    std::fs::write(a.join("dir07/fresh-start.txt"), "new").unwrap();
+    wait_until(cx, "the new file in the dropdown", |cx| {
+        cx.executor().advance_clock(Duration::from_millis(250));
+        instant_rows(cx, &ws) == ["dir07/fresh-start.txt"]
+    });
+
+    std::fs::remove_file(a.join("dir07/fresh-start.txt")).unwrap();
+    wait_until(cx, "the removed file to leave the dropdown", |cx| {
+        cx.update(|cx| ws.update(cx, |ws, cx| ws.poll_instant_for_test(cx)));
+        instant_rows(cx, &ws).is_empty()
+    });
+    assert_eq!(builds(), before);
+}
+
+#[gpui_kit::test]
+fn every_filter_narrows_the_dropdown(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("pics")).unwrap();
+    std::fs::write(a.join("pics/cat.png"), "p").unwrap();
+    std::fs::write(a.join("Dog.PNG"), "p").unwrap();
+    std::fs::write(a.join("cat.png.txt"), "p").unwrap();
+    std::fs::write(a.join("big.bin"), vec![0u8; 4096]).unwrap();
+    std::fs::write(a.join("old.log"), "o").unwrap();
+    let old = std::time::UNIX_EPOCH + Duration::from_secs(1_262_304_000);
+    std::fs::File::options()
+        .write(true)
+        .open(a.join("old.log"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "c");
+    instant_ready(cx, &ws);
+
+    let ask = |cx: &mut TestAppContext, text: &str| {
+        retype(cx, window, &ws, text);
+        instant_rows(cx, &ws)
+    };
+    assert_eq!(ask(cx, "ext:png"), ["Dog.PNG", "pics/cat.png"]);
+    assert_eq!(ask(cx, "type:folder"), ["pics"]);
+    assert_eq!(ask(cx, "'cat.png"), ["pics/cat.png"]);
+    assert_eq!(ask(cx, "cat.png"), ["pics/cat.png", "cat.png.txt"]);
+    assert_eq!(ask(cx, "size:>1kB"), ["big.bin"]);
+    assert_eq!(ask(cx, "modified:<2015-01-01"), ["old.log"]);
+
+    assert_eq!(ask(cx, "size:>10XB"), Vec::<String>::new());
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).instant_state()),
+        Some((
+            true,
+            Some("Size: Unknown size unit. Use B, kB, MB or GB.".to_string()),
+            0
+        ))
+    );
+    bounds_of(cx, window, "instant-error");
+}
+
+#[gpui_kit::test]
+fn hidden_folders_stay_out_until_show_hidden_is_on(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join(".git")).unwrap();
+    std::fs::write(a.join(".git/secret-ref"), "r").unwrap();
+    std::fs::create_dir_all(a.join("node_modules/pkg")).unwrap();
+    std::fs::write(a.join("node_modules/pkg/secret-lib.js"), "r").unwrap();
+    std::fs::write(a.join("secret-plain.txt"), "r").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ToggleHidden);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "secret");
+    instant_ready(cx, &ws);
+    assert_eq!(instant_rows(cx, &ws), ["secret-plain.txt"]);
+
+    send(cx, window, crate::actions::ToggleHidden);
+    cx.update(|cx| ws.update(cx, |ws, cx| ws.poll_instant_for_test(cx)));
+    instant_ready(cx, &ws);
+    assert_eq!(
+        instant_rows(cx, &ws),
+        [
+            ".git/secret-ref",
+            "secret-plain.txt",
+            "node_modules/pkg/secret-lib.js"
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn folders_opened_often_rank_higher(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("x")).unwrap();
+    std::fs::create_dir_all(a.join("y")).unwrap();
+    std::fs::write(a.join("x/log.txt"), "1").unwrap();
+    std::fs::write(a.join("y/log.txt"), "1").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 0, a.join("y"));
+    navigate_pane(cx, &ws, 0, a.clone());
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "log");
+    instant_ready(cx, &ws);
+    assert_eq!(instant_rows(cx, &ws), ["y/log.txt", "x/log.txt"]);
+    navigate_pane(cx, &ws, 0, a.join("x"));
+    navigate_pane(cx, &ws, 0, a.clone());
+    navigate_pane(cx, &ws, 0, a.join("x"));
+    navigate_pane(cx, &ws, 0, a.clone());
+    cx.update(|cx| ws.update(cx, |ws, cx| ws.poll_instant_for_test(cx)));
+    instant_ready(cx, &ws);
+    retype(cx, window, &ws, "log");
+    assert_eq!(instant_rows(cx, &ws), ["x/log.txt", "y/log.txt"]);
+}
+
+#[gpui_kit::test]
+fn the_index_follows_the_folder_while_the_box_is_open(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("sub")).unwrap();
+    std::fs::write(a.join("sub/inner.txt"), "i").unwrap();
+    std::fs::write(a.join("outer.txt"), "i").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let before = builds();
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "er.");
+    instant_ready(cx, &ws);
+    assert_eq!(instant_rows(cx, &ws), ["outer.txt", "sub/inner.txt"]);
+    cx.update(|cx| ws.update(cx, |ws, cx| ws.poll_instant_for_test(cx)));
+    assert_eq!(builds(), before + 1);
+
+    navigate_pane(cx, &ws, 0, a.join("sub"));
+    cx.update(|cx| ws.update(cx, |ws, cx| ws.poll_instant_for_test(cx)));
+    instant_ready(cx, &ws);
+    assert_eq!(builds(), before + 2);
+    assert_eq!(instant_rows(cx, &ws), ["inner.txt"]);
+}
+
+#[gpui_kit::test]
+fn arrows_move_the_highlight_and_enter_opens_the_item_in_its_folder(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "file00");
+    instant_ready(cx, &ws);
+    let highlight = |cx: &mut TestAppContext| {
+        cx.update(|cx| ws.read(cx).instant_state().map(|s| s.2))
+            .unwrap()
+    };
+    assert_eq!(highlight(cx), 0);
+    keys(cx, window, "up");
+    assert_eq!(highlight(cx), 0);
+    keys(cx, window, "down down");
+    assert_eq!(highlight(cx), 2);
+    let target = instant_rows(cx, &ws)[2].clone();
+    keys(cx, window, "enter");
+    settle(cx, &ws, 0);
+    let (dir, name) = target.rsplit_once('/').unwrap();
+    assert_eq!(pane_path(cx, &ws, 0), a.join(dir));
+    let cursor = cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(0).read(cx);
+        pane.rows[pane.cursor].name.to_string()
+    });
+    assert_eq!(cursor, name);
+    assert_eq!(cx.update(|cx| ws.read(cx).search_value(cx)), "");
+    assert_eq!(cx.update(|cx| ws.read(cx).instant_state()), None);
+
+    keys(cx, window, "down");
+    keys(cx, window, "enter");
+    assert_eq!(pane_path(cx, &ws, 0), a.join(dir));
+}
+
+#[gpui_kit::test]
+fn enter_on_a_folder_hit_focuses_the_folder_in_its_parent(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "'deep");
+    instant_ready(cx, &ws);
+    assert_eq!(instant_rows(cx, &ws), ["dir05/deep"]);
+    keys(cx, window, "enter");
+    settle(cx, &ws, 0);
+    assert_eq!(pane_path(cx, &ws, 0), a.join("dir05"));
+    let cursor = cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(0).read(cx);
+        pane.rows[pane.cursor].name.to_string()
+    });
+    assert_eq!(cursor, "deep");
+}
+
+#[gpui_kit::test]
+fn clicking_a_row_opens_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "needle");
+    instant_ready(cx, &ws);
+    click(cx, window, "instant-row-0");
+    settle(cx, &ws, 0);
+    assert_eq!(pane_path(cx, &ws, 0), a.join("dir05/deep"));
+}
+
+#[gpui_kit::test]
+fn escape_closes_the_box_and_returns_to_the_pane(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "needle");
+    instant_ready(cx, &ws);
+    bounds_of(cx, window, "instant-results");
+    keys(cx, window, "escape");
+    assert_eq!(cx.update(|cx| ws.read(cx).search_value(cx)), "");
+    assert_eq!(cx.update(|cx| ws.read(cx).instant_state()), None);
+    let focused = cx
+        .update_window(window, |_, w, cx| {
+            ws.read(cx)
+                .pane_at(0)
+                .read(cx)
+                .focus
+                .contains_focused(w, cx)
+        })
+        .unwrap();
+    assert!(focused);
+    frame(cx, window);
+    let mut v = VisualTestContext::from_window(window, cx);
+    assert!(v.debug_bounds("instant-results").is_none());
+}
+
+#[gpui_kit::test]
+fn clearing_the_text_closes_the_dropdown(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    instant_tree(&a);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::FocusSearch);
+    type_search(cx, window, "f");
+    instant_ready(cx, &ws);
+    assert_eq!(instant_rows(cx, &ws).len(), 50);
+    keys(cx, window, "backspace");
+    assert!(instant_rows(cx, &ws).is_empty());
+    frame(cx, window);
+    let mut v = VisualTestContext::from_window(window, cx);
+    assert!(v.debug_bounds("instant-results").is_none());
+    keys(cx, window, "enter");
+    assert_eq!(pane_path(cx, &ws, 0), a);
+    cx.update(|cx| ws.update(cx, |ws, cx| ws.poll_instant_for_test(cx)));
+    assert_eq!(cx.update(|cx| ws.read(cx).instant_state()), None);
+    keys(cx, window, "down");
+    keys(cx, window, "enter");
+    assert_eq!(pane_path(cx, &ws, 0), a);
+}
