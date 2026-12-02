@@ -35,6 +35,7 @@ pub mod pdf;
 pub mod preview;
 pub mod recent;
 pub mod replace;
+pub mod saved_searches;
 pub mod search;
 pub mod services;
 pub mod settings;

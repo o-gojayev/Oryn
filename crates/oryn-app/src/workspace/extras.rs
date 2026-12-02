@@ -160,6 +160,47 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn rename_saved_search(
+        &mut self,
+        _: &RenameSavedSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = self.picked_search.take().and_then(|index| {
+            let saved = self.saved_searches.list.get(index)?;
+            Some((index, saved.name.clone()))
+        });
+        picked.into_iter().for_each(|(index, name)| {
+            self.open_dialog(Dialog::RenameSearch { index }, &name, window, cx)
+        });
+    }
+
+    pub(super) fn edit_saved_search(
+        &mut self,
+        _: &EditSavedSearch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = self.picked_search.take();
+        picked
+            .into_iter()
+            .for_each(|index| self.open_saved_search(index, false, window, cx));
+    }
+
+    pub(super) fn remove_saved_search(
+        &mut self,
+        _: &RemoveSavedSearch,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = self.picked_search.take();
+        picked
+            .into_iter()
+            .for_each(|index| self.saved_searches.remove(index));
+        self.saved_searches.save();
+        cx.notify();
+    }
+
     pub(super) fn open_bookmark(
         &mut self,
         index: usize,
@@ -680,6 +721,11 @@ impl Workspace {
     pub fn set_dialog_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog_input
             .update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn saved_search_list(&self) -> Vec<oryn_core::saved_searches::SavedSearch> {
+        self.saved_searches.list.clone()
     }
 
     #[cfg(test)]

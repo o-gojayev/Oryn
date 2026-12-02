@@ -109,6 +109,7 @@ pub enum ToolEvent {
     Open(PathBuf),
     OpenFile(PathBuf),
     ClearRecent,
+    SaveSearch(oryn_core::saved_searches::SavedSearch),
     Changed,
     TrashRestore(Vec<oryn_core::trash_view::TrashEntry>),
     TrashPurge(Vec<oryn_core::trash_view::TrashEntry>, bool),

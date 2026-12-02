@@ -24,6 +24,7 @@ pub struct Menu {
     selected: Option<usize>,
     focus: FocusHandle,
     pub(super) drive: Option<PathBuf>,
+    pub(super) search: Option<usize>,
     history: Option<bool>,
 }
 
@@ -457,6 +458,7 @@ impl Workspace {
             selected: None,
             focus,
             drive: None,
+            search: None,
             history: None,
         });
         cx.notify();
@@ -478,6 +480,24 @@ impl Workspace {
         self.menu
             .iter_mut()
             .for_each(|menu| menu.drive = Some(mount.clone()));
+    }
+
+    pub(crate) fn open_search_menu(
+        &mut self,
+        index: usize,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entries = vec![
+            item("pencil", "Rename\u{2026}", "", RenameSavedSearch),
+            item("search", "Edit\u{2026}", "", EditSavedSearch),
+            danger("trash", "Remove", "", RemoveSavedSearch),
+        ];
+        self.show_menu(position, entries, window, cx);
+        self.menu
+            .iter_mut()
+            .for_each(|menu| menu.search = Some(index));
     }
 
     pub(super) fn open_history_menu(
@@ -564,8 +584,10 @@ impl Workspace {
             _ => return,
         };
         let drive = self.menu.as_ref().and_then(|m| m.drive.clone());
+        let search = self.menu.as_ref().and_then(|m| m.search);
         self.close_menu(window, cx);
         self.picked_drive = drive;
+        self.picked_search = search;
         window.dispatch_action(action, cx);
     }
 
