@@ -263,12 +263,12 @@ impl Workspace {
     }
 
     pub(super) fn retry_failed(&mut self, cx: &mut Context<Self>) {
-        if let Some(Failed {
+        for Failed {
             kind,
             policy,
             retry,
             ..
-        }) = self.failed.take()
+        } in self.failed.take()
         {
             self.run_job(
                 kind.verb().into(),
@@ -843,9 +843,7 @@ impl Workspace {
                                 if cancelling { "Cancelling" } else { "Cancel" },
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(job) = &this.job {
-                                    job.progress.cancel();
-                                }
+                                this.job.iter().for_each(|job| job.progress.cancel());
                                 cx.notify();
                             })),
                         ),

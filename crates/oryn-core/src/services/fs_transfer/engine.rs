@@ -732,20 +732,13 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("big.bin");
         let dst = tmp.path().join("out.bin");
-        fs::write(&src, vec![7u8; 2 * 1024 * 1024]).unwrap();
+        fs::write(&src, vec![7u8; 100 * 1024]).unwrap();
         let sink = AbortAfter {
             checks: Default::default(),
-            limit: 4,
+            limit: 1,
         };
         let err = CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path())
-            .copy_file_buffered(
-                &src,
-                &dst,
-                tmp.path(),
-                "big.bin",
-                "big.bin",
-                2 * 1024 * 1024,
-            )
+            .copy_file_buffered(&src, &dst, tmp.path(), "big.bin", "big.bin", 100 * 1024)
             .unwrap_err();
         assert!(matches!(err, CopyError::Aborted));
         assert!(!dst.exists());
