@@ -457,6 +457,17 @@ impl Workspace {
         self.focus_pane(self.active, window, cx);
     }
 
+    fn toggle_flat_view(
+        &mut self,
+        _: &ToggleFlatView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.active_pane().clone();
+        pane.update(cx, |p, cx| p.toggle_flat(cx));
+        self.focus_pane(self.active, window, cx);
+    }
+
     fn close_tab_at(
         &mut self,
         side: usize,
@@ -1324,6 +1335,18 @@ impl Workspace {
                         ),
                     )
                     .child(
+                        Self::icon_button(
+                            "flat",
+                            "flat",
+                            "Flat view",
+                            self.active_pane().read(cx).is_flat(),
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.toggle_flat_view(&ToggleFlatView, w, cx)
+                        })),
+                    )
+                    .child(
                         Self::icon_button("remote", "remote", "Remote servers", false, p).on_click(
                             cx.listener(|this, _, w, cx| this.open_tool(ToolKind::Sftp, w, cx)),
                         ),
@@ -1749,12 +1772,16 @@ impl Workspace {
         let pane = self.active_pane().read(cx);
         let (n, bytes) = pane.marked_summary();
         let (total, total_bytes) = pane.totals();
+        let note = pane.flat_note();
         if let Some(notice) = &pane.notice {
             notice.to_string()
         } else if n > 0 {
-            format!("{n} of {total} selected ({})", fmt_size(Some(bytes)))
+            format!("{n} of {total} selected ({}){note}", fmt_size(Some(bytes)))
         } else {
-            format!("{total} items \u{2014} {}", fmt_size(Some(total_bytes)))
+            format!(
+                "{total} items \u{2014} {}{note}",
+                fmt_size(Some(total_bytes))
+            )
         }
     }
 
@@ -1849,6 +1876,7 @@ impl Workspace {
             )
             .on_action(cx.listener(Self::reset_folder_view))
             .on_action(cx.listener(Self::calculate_folder_sizes))
+            .on_action(cx.listener(Self::toggle_flat_view))
             .on_action(
                 cx.listener(|this, _: &ViewGrid, w, cx| this.set_view(ViewMode::Grid, w, cx)),
             )

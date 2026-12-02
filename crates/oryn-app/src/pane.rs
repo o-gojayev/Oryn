@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -11,8 +11,9 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::cloud::CloudState;
+use oryn_core::flat::{self, FlatFile};
 use oryn_core::folder_views::{DEFAULT_ICON, FolderView, step_icon};
-use oryn_core::format::{fmt_size, list_date_text, rfc3339_millis, row_date_text};
+use oryn_core::format::{fmt_count, fmt_size, list_date_text, rfc3339_millis, row_date_text};
 use oryn_core::services::remote::mount;
 pub use oryn_core::ui::arrange::ViewMode;
 use oryn_core::ui::arrange::{
@@ -39,6 +40,45 @@ const INSPECTOR_WIDTH: f32 = 280.0;
 
 const DATE_COL: f32 = 180.0;
 const SIZE_COL: f32 = 85.0;
+const FOLDER_COL: f32 = 240.0;
+
+fn leaf(name: &str) -> &str {
+    name.rfind(MAIN_SEPARATOR).map_or(name, |i| &name[i + 1..])
+}
+
+fn folder_of(name: &str) -> &str {
+    name.rfind(MAIN_SEPARATOR).map_or("", |i| &name[..i])
+}
+
+fn flat_row(file: FlatFile) -> Row {
+    Row {
+        name: file.rel.to_string_lossy().into_owned().into(),
+        is_dir: false,
+        is_parent: false,
+        size: Some(file.size),
+        mtime: file.mtime,
+        mtime_ms: file.mtime_ms,
+        stamp: 0,
+        incomplete: false,
+        cloud: CloudState::Local,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Walk {
+    Running,
+    Done,
+    Capped,
+    Stopped,
+}
+
+struct Flat {
+    cancel: Arc<AtomicBool>,
+    task: Option<Task<()>>,
+    state: Walk,
+    fresh: bool,
+    prior_view: ViewMode,
+}
 
 #[derive(Clone)]
 pub struct Row {
@@ -55,7 +95,11 @@ pub struct Row {
 
 impl ArrangeEntry for Row {
     fn base(&self) -> &str {
-        if self.is_parent { ".." } else { &self.name }
+        if self.is_parent {
+            ".."
+        } else {
+            leaf(&self.name)
+        }
     }
     fn is_dir(&self) -> bool {
         self.is_dir
@@ -70,7 +114,7 @@ impl ArrangeEntry for Row {
 
 impl Entry for Row {
     fn base(&self) -> &str {
-        ArrangeEntry::base(self)
+        if self.is_parent { ".." } else { &self.name }
     }
     fn is_dir(&self) -> bool {
         self.is_dir
@@ -215,6 +259,25 @@ async fn hold_back(path: &Path) {
             .position(|(p, _)| p == path)
             .map(|i| held.swap_remove(i).1)
     };
+    if let Some(gate) = gate {
+        let _ = gate.await;
+    }
+}
+
+#[cfg(test)]
+static HELD_WALKS: parking_lot::Mutex<VecDeque<futures::channel::oneshot::Receiver<()>>> =
+    parking_lot::Mutex::new(VecDeque::new());
+
+#[cfg(test)]
+pub fn hold_next_walk() -> futures::channel::oneshot::Sender<()> {
+    let (release, gate) = futures::channel::oneshot::channel();
+    HELD_WALKS.lock().push_back(gate);
+    release
+}
+
+#[cfg(test)]
+async fn hold_walk() {
+    let gate = HELD_WALKS.lock().pop_front();
     if let Some(gate) = gate {
         let _ = gate.await;
     }
@@ -429,6 +492,8 @@ pub struct FilePane {
     unmeasurable: HashSet<SharedString>,
     size_cancel: Arc<AtomicBool>,
     size_task: Option<Task<()>>,
+    flat: Option<Flat>,
+    flat_cap: usize,
 }
 
 const SIZING_PARALLEL: usize = 3;
@@ -493,6 +558,8 @@ impl FilePane {
             unmeasurable: HashSet::new(),
             size_cancel: Arc::new(AtomicBool::new(false)),
             size_task: None,
+            flat: None,
+            flat_cap: flat::CAP,
         };
         pane.load(path, None, cx);
         pane
@@ -584,6 +651,145 @@ impl FilePane {
                 self.revalidating.remove(&row.name);
             }
         }
+    }
+
+    pub fn is_flat(&self) -> bool {
+        self.flat.is_some()
+    }
+
+    pub fn flat_note(&self) -> String {
+        match self.flat.as_ref().map(|f| f.state) {
+            Some(Walk::Running) => " \u{2014} Listing files\u{2026}".into(),
+            Some(Walk::Capped) => format!(
+                " \u{2014} Showing the first {} files.",
+                fmt_count(self.flat_cap)
+            ),
+            Some(Walk::Stopped) => " \u{2014} Listing stopped.".into(),
+            Some(Walk::Done) | None => String::new(),
+        }
+    }
+
+    pub fn toggle_flat(&mut self, cx: &mut Context<Self>) {
+        if self.flat.is_some() {
+            return self.load(self.path.clone(), None, cx);
+        }
+        if self.in_archive() || self.in_remote() {
+            return self.report("Flat View works on folders on this computer.".into(), cx);
+        }
+        self.flat = Some(Flat {
+            cancel: Arc::new(AtomicBool::new(false)),
+            task: None,
+            state: Walk::Running,
+            fresh: false,
+            prior_view: self.view,
+        });
+        if self.view == ViewMode::Columns {
+            self.set_view(ViewMode::List, cx);
+        }
+        self.all_rows.clear();
+        self.selection = Selection::default();
+        self.notice = None;
+        self.filter.clear();
+        self.apply_filter(None, cx);
+        self.start_walk(None, false, cx);
+    }
+
+    fn stop_walk_flag(&self) {
+        for flat in self.flat.iter() {
+            flat.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn stop_flat(&mut self) {
+        self.stop_walk_flag();
+        self.view = self.flat.take().map_or(self.view, |f| f.prior_view);
+    }
+
+    pub fn stop_listing(&mut self, cx: &mut Context<Self>) {
+        let Some(flat) = self.flat.as_mut().filter(|f| f.state == Walk::Running) else {
+            return;
+        };
+        flat.cancel.store(true, Ordering::Relaxed);
+        flat.task = None;
+        flat.state = Walk::Stopped;
+        cx.notify();
+    }
+
+    fn start_walk(&mut self, keep: Option<String>, fresh: bool, cx: &mut Context<Self>) {
+        let (root, hidden, cap) = (self.path.clone(), self.show_hidden, self.flat_cap);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<FlatFile>>();
+        let worker = cx.background_spawn({
+            let cancel = cancel.clone();
+            async move {
+                #[cfg(test)]
+                hold_walk().await;
+                flat::walk(&root, hidden, cap, &cancel, |batch| {
+                    let _ = tx.unbounded_send(batch);
+                })
+            }
+        });
+        let task = cx.spawn(async move |this, cx| {
+            while let Some(batch) = rx.next().await {
+                let _ = this.update(cx, |p, cx| p.add_flat(batch, cx));
+            }
+            let capped = worker.await;
+            let _ = this.update(cx, |p, cx| p.finish_flat(capped, keep.as_deref(), cx));
+        });
+        let prior_view = self.flat.as_ref().map_or(self.view, |f| f.prior_view);
+        self.stop_walk_flag();
+        self.flat = Some(Flat {
+            cancel,
+            task: Some(task),
+            state: Walk::Running,
+            fresh,
+            prior_view,
+        });
+        cx.notify();
+    }
+
+    fn add_flat(&mut self, batch: Vec<FlatFile>, cx: &mut Context<Self>) {
+        if self
+            .flat
+            .as_mut()
+            .is_some_and(|f| std::mem::take(&mut f.fresh))
+        {
+            self.all_rows.clear();
+        }
+        self.all_rows.extend(batch.into_iter().map(flat_row));
+        let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+        self.apply_filter(current.as_deref(), cx);
+        cx.notify();
+    }
+
+    fn finish_flat(&mut self, capped: bool, keep: Option<&str>, cx: &mut Context<Self>) {
+        for flat in self.flat.iter_mut() {
+            flat.state = if capped { Walk::Capped } else { Walk::Done };
+            if std::mem::take(&mut flat.fresh) {
+                self.all_rows.clear();
+            }
+        }
+        self.selection.retain(&self.all_rows);
+        let current = keep
+            .map(str::to_string)
+            .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
+        self.apply_filter(current.as_deref(), cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn folder_text(&self, ix: usize) -> String {
+        folder_of(&self.rows[ix].name).to_string()
+    }
+
+    #[cfg(test)]
+    pub fn flat_cancel_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.flat.as_ref().map(|f| f.cancel.clone())
+    }
+
+    #[cfg(test)]
+    pub fn set_flat_cap_for_test(&mut self, cap: usize) {
+        self.flat_cap = cap;
     }
 
     pub fn calculate_sizes(&mut self, cx: &mut Context<Self>) {
@@ -723,6 +929,7 @@ impl FilePane {
     }
 
     pub fn load(&mut self, path: PathBuf, focus_name: Option<&str>, cx: &mut Context<Self>) {
+        self.stop_flat();
         self.pending = Some(path.clone());
         let started = Instant::now();
         let focus = focus_name.map(str::to_string);
@@ -1301,6 +1508,12 @@ impl FilePane {
         if self.pending.is_some() {
             return;
         }
+        if self.flat.is_some() {
+            let keep = focus
+                .map(str::to_string)
+                .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
+            return self.start_walk(keep, true, cx);
+        }
         let focus = focus.map(str::to_string);
         SizeStore::invalidate(cx, &self.path);
         let read = read_listing(self.path.clone(), cx);
@@ -1861,6 +2074,15 @@ impl FilePane {
                 p,
                 cx,
             )))
+            .when(self.is_flat(), |d| {
+                d.child(
+                    div()
+                        .id("flat-folder-head")
+                        .debug_selector(|| "flat-folder-head".into())
+                        .w(px(FOLDER_COL))
+                        .child("Folder"),
+                )
+            })
             .child(
                 div()
                     .w(px(DATE_COL))
@@ -2468,11 +2690,27 @@ impl FilePane {
                     .text_size(px(13.0))
                     .text_color(name_color)
                     .child(file_icon(&row.name, row.is_dir, false, p))
-                    .child(div().truncate().child(row.name.clone()))
+                    .child(
+                        div()
+                            .truncate()
+                            .child(SharedString::from(leaf(&row.name).to_string())),
+                    )
                     .children(cloud_badge(row, p))
                     .children(self.tags.get(row.name.as_ref()).map(|t| tag_dots(t, cx)))
                     .children(self.git.get(row.name.as_ref()).map(|m| git_badge(*m))),
             )
+            .when(self.is_flat(), |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| format!("flat-folder-{ix}"))
+                        .w(px(FOLDER_COL))
+                        .flex_none()
+                        .truncate()
+                        .text_size(px(12.0))
+                        .text_color(meta_color)
+                        .child(SharedString::from(folder_of(&row.name).to_string())),
+                )
+            })
             .child(
                 div()
                     .w(px(DATE_COL))
@@ -2635,6 +2873,7 @@ impl Render for FilePane {
             .on_action(cx.listener(Self::clear_selection))
             .on_action(cx.listener(Self::select_by_extension))
             .on_action(cx.listener(Self::open_entry))
+            .on_action(cx.listener(|this, _: &StopListing, _, cx| this.stop_listing(cx)))
             .on_action(cx.listener(|this, _: &GoParent, _, cx| this.go_parent(cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
