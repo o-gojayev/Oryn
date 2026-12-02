@@ -5433,6 +5433,7 @@ mod queue;
 mod saved_searches;
 mod scale_zoom;
 mod shelf;
+mod sidebar_rows;
 mod spring_folders;
 mod terminal;
 mod type_chips;

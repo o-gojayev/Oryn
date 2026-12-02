@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The rows of the sidebar were squeezed when they did not all fit in the window. They now keep their height and the sidebar scrolls.
 - The terminal panel stayed empty and ignored typing on Windows, because PowerShell waits for the terminal to answer a cursor position request before it shows a prompt. The terminal now answers those requests, so the prompt appears on Windows, and programs on macOS and Linux that ask for the cursor position get an answer too.
 - The Sync browsing button in the title bar showed an empty square, and some commands had no icon: File History, Empty Folders and System Stats in the tools list, and Open With, Open in Editor, Set Editor, Add Bookmark, Paste as File, Eject and Flat View in menus and the command palette. They now show their icons on every system.
 - Long descriptions in Settings were cut off at the right edge. They now wrap to the next line.

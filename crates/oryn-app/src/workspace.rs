@@ -1113,8 +1113,6 @@ impl Workspace {
             .child(
                 div()
                     .id("sidebar-scroll")
-                    .flex()
-                    .flex_col()
                     .flex_1()
                     .overflow_y_scroll()
                     .px(px(8.0))
