@@ -1,6 +1,7 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use oryn_core::batch::BatchKind;
+use oryn_core::recent::{Reason, RecentKind};
 
 use super::Workspace;
 use super::dialog::{Choice, Dialog};
@@ -269,7 +270,13 @@ impl Workspace {
             self.active = side;
         }
         match event {
-            PaneEvent::Opened(path) => self.count_open(path.clone()),
+            PaneEvent::Opened(path) => {
+                self.remember_path(path, RecentKind::Folder, Reason::Opened);
+                self.count_open(path.clone())
+            }
+            PaneEvent::OpenedFile(path) => {
+                self.remember_path(path, RecentKind::File, Reason::Opened)
+            }
             PaneEvent::ContextMenu(position, on_item) => {
                 let ctx = self.menu_ctx(pane, *on_item, cx);
                 self.show_menu(*position, entries(&ctx), window, cx);

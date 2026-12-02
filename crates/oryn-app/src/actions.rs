@@ -65,6 +65,7 @@ actions!(
         ShowChecksums,
         ShowDiskSpace,
         ShowStats,
+        ShowHome,
         ShowTags,
         ShowSftp,
         QuickLook,

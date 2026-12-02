@@ -128,6 +128,11 @@ impl Workspace {
                 let e = cx.new(|cx| stats::StatsTool::new(&ctx, window, cx));
                 self.host(kind, e, window, cx)
             }
+            ToolKind::Home => {
+                let data = self.home_data();
+                let e = cx.new(|cx| home::HomeTool::new(data, cx));
+                self.host(kind, e, window, cx)
+            }
         }
     }
 
@@ -155,6 +160,14 @@ impl Workspace {
                 self.close_tool(window, cx);
                 self.go_to(dir.clone(), window, cx);
             }
+            ToolEvent::OpenFile(path) => {
+                self.close_tool(window, cx);
+                let path = path.clone();
+                self.active_pane()
+                    .clone()
+                    .update(cx, |p, cx| p.open_file(path, cx));
+            }
+            ToolEvent::ClearRecent => self.clear_recent(),
             ToolEvent::Changed => {
                 self.reload_profiles();
                 self.refresh_all(None, cx);

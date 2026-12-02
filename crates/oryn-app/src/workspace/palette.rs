@@ -114,6 +114,7 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("activity", "System Stats", "Ctrl+Shift+Y", || {
         Box::new(ShowStats)
     }),
+    ("house", "Home", "", || Box::new(ShowHome)),
     ("tag", "Tags", "", || Box::new(ShowTags)),
     ("server", "SFTP", "Ctrl+Shift+R", || Box::new(ShowSftp)),
     ("settings", "Settings", "Ctrl+,", || Box::new(OpenSettings)),

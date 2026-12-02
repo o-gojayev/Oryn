@@ -12,6 +12,7 @@ pub struct Settings {
     pub confirm_delete: bool,
     pub use_trash: bool,
     pub verify_copies: bool,
+    pub start_on_home: bool,
     pub dual: bool,
     pub sidebar: bool,
     pub folders_on_top: FoldersOnTop,
@@ -32,6 +33,7 @@ impl Default for Settings {
             confirm_delete: true,
             use_trash: true,
             verify_copies: false,
+            start_on_home: false,
             dual: true,
             sidebar: true,
             folders_on_top: FoldersOnTop::Always,
@@ -85,6 +87,20 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_old_file_starts_on_the_folders_and_the_flag_survives_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert!(!Settings::load_from(&path).start_on_home);
+        let on = Settings {
+            start_on_home: true,
+            ..Default::default()
+        };
+        on.save_to(&path).unwrap();
+        assert!(Settings::load_from(&path).start_on_home);
+    }
 
     #[test]
     fn round_trips_and_fills_defaults() {

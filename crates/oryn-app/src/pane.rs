@@ -74,6 +74,7 @@ pub enum PaneEvent {
     ContextMenu(Point<Pixels>, bool),
     Drop { paths: Vec<PathBuf>, dir: PathBuf },
     Opened(PathBuf),
+    OpenedFile(PathBuf),
 }
 
 #[derive(Clone)]
@@ -856,6 +857,7 @@ impl FilePane {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         if !oryn_core::vfs::is_virtual(&target) {
+            cx.emit(PaneEvent::OpenedFile(target.clone()));
             return self.finish_open(Some(target), &name, cx);
         }
         self.report(format!("Extracting \u{201c}{name}\u{201d}\u{2026}"), cx);

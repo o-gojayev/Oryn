@@ -1,0 +1,55 @@
+use std::path::Path;
+
+use oryn_core::recent::{Reason, RecentKind, now_ms};
+use oryn_core::stats::{list_volumes, volume_label};
+use oryn_core::tools::launch::Os;
+use oryn_core::undo::Change;
+
+use super::Workspace;
+use crate::tools::home::{Drive, HomeData};
+
+impl Workspace {
+    pub(super) fn home_data(&self) -> HomeData {
+        let listed;
+        let volumes = if self.volumes.is_empty() {
+            listed = list_volumes();
+            &listed
+        } else {
+            &self.volumes
+        };
+        let os = Os::current();
+        HomeData {
+            files: self.recent.files(),
+            folders: self.recent.folders(),
+            favorites: self.favorites.paths.clone(),
+            drives: volumes
+                .iter()
+                .map(|v| Drive {
+                    label: volume_label(v, os),
+                    mount: v.mount.clone(),
+                    total: v.total,
+                    free: v.free,
+                })
+                .collect(),
+        }
+    }
+
+    pub(super) fn remember_path(&mut self, path: &Path, kind: RecentKind, reason: Reason) {
+        self.recent.push(path, kind, reason, now_ms());
+        self.recent.save();
+    }
+
+    pub(super) fn record_changes(&mut self, label: String, changes: Vec<Change>) {
+        let at = now_ms();
+        for change in &changes {
+            self.recent.note_change(change, at);
+        }
+        self.recent.save();
+        self.journal.record(label, changes);
+    }
+
+    pub(super) fn clear_recent(&mut self) {
+        self.recent.clear();
+        self.recent.save();
+    }
+}
