@@ -29,6 +29,9 @@ pub fn stamp(path: &Path) -> Option<u64> {
             .unwrap_or(entry.path())
             .hash(&mut hasher);
         meta.is_dir().hash(&mut hasher);
+        if meta.is_dir() {
+            continue;
+        }
         meta.len().hash(&mut hasher);
         meta.modified()
             .ok()
@@ -313,6 +316,15 @@ impl Change {
         Ok(())
     }
 
+    fn restamp(&mut self) {
+        if let Change::Created {
+            path, stamp: old, ..
+        } = self
+        {
+            *old = stamp(path).unwrap_or(*old);
+        }
+    }
+
     fn redo_check(&self) -> Result<(), String> {
         match self {
             Change::Moved { from, stamp, .. } => expect_stamp(from, *stamp),
@@ -468,6 +480,7 @@ impl Journal {
         let mut entry = self.undone.pop().ok_or("Nothing to redo.")?;
         match apply(&mut entry.changes, false) {
             Ok(()) => {
+                entry.changes.iter_mut().for_each(Change::restamp);
                 let text = format!("Redid {}.", entry.label);
                 self.done.push(entry);
                 Ok(text)

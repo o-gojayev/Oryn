@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::input::InputState;
 use oryn_core::format::fmt_size;
-use oryn_core::tools::filter::{parse_modified, parse_size};
-use oryn_core::tools::find::{FindQuery, Hit, find};
+use oryn_core::saved_searches::SavedSearch;
+use oryn_core::tools::find::{Hit, find};
 use parking_lot::Mutex;
 
 use super::*;
@@ -72,32 +72,58 @@ impl SearchTool {
         }
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) {
-        let (size, modified) = match (
-            parse_size(&value(&self.size, cx)),
-            parse_modified(&value(&self.modified, cx)),
-        ) {
-            (Ok(size), Ok(modified)) => (size, modified),
-            (Err(e), _) => return self.fail(format!("Size: {e}"), cx),
-            (_, Err(e)) => return self.fail(format!("Modified: {e}"), cx),
-        };
-        let q = FindQuery {
+    fn snapshot(&self, cx: &App) -> SavedSearch {
+        SavedSearch {
+            name: String::new(),
             root: self.root.clone(),
-            name: value(&self.name, cx).trim().to_string(),
+            name_query: value(&self.name, cx),
             content: value(&self.content, cx),
-            case_sensitive: self.case,
+            size: value(&self.size, cx),
+            modified: value(&self.modified, cx),
+            case: self.case,
             regex: self.regex,
             hidden: self.hidden,
-            limit: 5000,
-            size,
-            modified,
-        };
-        if q.name.is_empty() && q.content.is_empty() && size.is_none() && modified.is_none() {
-            return self.fail(
-                "Type a name, some text, a size or a date to search for.".into(),
-                cx,
-            );
         }
+    }
+
+    pub fn load(
+        &mut self,
+        search: &SavedSearch,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.root = search.root.clone();
+        for (field, text) in [
+            (&self.name, &search.name_query),
+            (&self.content, &search.content),
+            (&self.size, &search.size),
+            (&self.modified, &search.modified),
+        ] {
+            field.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+        }
+        self.case = search.case;
+        self.regex = search.regex;
+        self.hidden = search.hidden;
+        if run {
+            self.start(cx);
+        }
+        cx.notify();
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        let search = self.snapshot(cx);
+        match search.query() {
+            Ok(_) => cx.emit(ToolEvent::SaveSearch(search)),
+            Err(e) => self.fail(e, cx),
+        }
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        let q = match self.snapshot(cx).query() {
+            Ok(q) => q,
+            Err(e) => return self.fail(e, cx),
+        };
         self.cancel.store(true, Ordering::Relaxed);
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = cancel.clone();
@@ -236,6 +262,26 @@ impl SearchTool {
         self.modified.clone()
     }
 
+    pub fn name_field(&self) -> Entity<InputState> {
+        self.name.clone()
+    }
+
+    pub fn content_field(&self) -> Entity<InputState> {
+        self.content.clone()
+    }
+
+    pub fn flags(&self) -> (bool, bool, bool) {
+        (self.case, self.regex, self.hidden)
+    }
+
+    pub fn root(&self) -> &std::path::Path {
+        &self.root
+    }
+
+    pub fn hit_paths(&self) -> Vec<PathBuf> {
+        self.hits.lock().iter().map(|h| h.path.clone()).collect()
+    }
+
     pub fn status_text(&self) -> Option<&str> {
         self.status.as_ref().map(|(text, _)| text.as_str())
     }
@@ -284,6 +330,11 @@ impl Render for SearchTool {
                     .gap(px(8.0))
                     .child(field(&self.name, &p))
                     .child(field(&self.content, &p))
+                    .child(
+                        button("search-save", "Save Search", Tone::Plain, &p)
+                            .debug_selector(|| "save-search".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    )
                     .child(if self.running {
                         button("search-stop", "Stop", Tone::Plain, &p)
                             .on_click(cx.listener(|this, _, _, cx| this.stop(cx)))
@@ -299,28 +350,28 @@ impl Render for SearchTool {
                     .gap(px(6.0))
                     .items_center()
                     .child(
-                        chip("s-case", "Match case", self.case, &p).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        chip("s-case", "Match case", self.case, &p)
+                            .debug_selector(|| "s-case".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.case = !this.case;
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     )
                     .child(
-                        chip("s-regex", "Regex", self.regex, &p).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        chip("s-regex", "Regex", self.regex, &p)
+                            .debug_selector(|| "s-regex".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.regex = !this.regex;
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     )
                     .child(
-                        chip("s-hidden", "Hidden files", self.hidden, &p).on_click(cx.listener(
-                            |this, _, _, cx| {
+                        chip("s-hidden", "Hidden files", self.hidden, &p)
+                            .debug_selector(|| "s-hidden".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.hidden = !this.hidden;
                                 cx.notify();
-                            },
-                        )),
+                            })),
                     )
                     .child(div().flex_1())
                     .children(status.map(|(s, e)| status_line(s, e, &p))),

@@ -9,6 +9,7 @@ use oryn_core::batch::{self, BatchKind};
 use oryn_core::clash::{self, Clash, Facts, Preview, Side};
 use oryn_core::compare::{CompareFilesIn, compare_files};
 use oryn_core::format::{fmt_size, time_text};
+use oryn_core::saved_searches::SavedSearch;
 use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::{mount, transfer};
 use oryn_core::tools::launch::{Os, open_with_command, remember, split_command};
@@ -78,6 +79,12 @@ pub enum Dialog {
         item: Option<String>,
     },
     RenameBookmark {
+        index: usize,
+    },
+    SaveSearch {
+        search: SavedSearch,
+    },
+    RenameSearch {
         index: usize,
     },
     TrashClash {
@@ -281,6 +288,8 @@ impl Dialog {
             Dialog::SetEditor => "Editor".into(),
             Dialog::AddBookmark { .. } => "Add Bookmark".into(),
             Dialog::RenameBookmark { .. } => "Rename Bookmark".into(),
+            Dialog::SaveSearch { .. } => "Save Search".into(),
+            Dialog::RenameSearch { .. } => "Rename Saved Search".into(),
             Dialog::TrashClash { .. } => "Restore".into(),
             Dialog::TrashPurge { all: true, .. } => "Empty Trash".into(),
             Dialog::TrashPurge { all: false, .. } => "Delete Permanently".into(),
@@ -305,6 +314,8 @@ impl Dialog {
             Dialog::SetEditor => "set-editor",
             Dialog::AddBookmark { .. } => "add-bookmark",
             Dialog::RenameBookmark { .. } => "rename-bookmark",
+            Dialog::SaveSearch { .. } => "save-search",
+            Dialog::RenameSearch { .. } => "rename-search",
             Dialog::TrashClash { .. } => "trash-clash",
             Dialog::TrashPurge { .. } => "trash-purge",
         }
@@ -317,7 +328,9 @@ impl Dialog {
             | Dialog::NewFile { .. }
             | Dialog::Rename { .. }
             | Dialog::AddBookmark { .. }
-            | Dialog::RenameBookmark { .. } => String::new(),
+            | Dialog::RenameBookmark { .. }
+            | Dialog::SaveSearch { .. }
+            | Dialog::RenameSearch { .. } => String::new(),
             Dialog::Transfer {
                 conflicts: Some(Conflicts { dir, clashes, .. }),
                 ..
@@ -428,9 +441,10 @@ impl Dialog {
             }
             Dialog::Rename { .. } => vec![("Rename".into(), Choice::Confirm, Tone::Primary)],
             Dialog::AddBookmark { .. } => vec![("Add".into(), Choice::Confirm, Tone::Primary)],
-            Dialog::RenameBookmark { .. } => {
+            Dialog::RenameBookmark { .. } | Dialog::RenameSearch { .. } => {
                 vec![("Rename".into(), Choice::Confirm, Tone::Primary)]
             }
+            Dialog::SaveSearch { .. } => vec![("Save".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Transfer {
                 conflicts: Some(found),
                 ..
@@ -630,7 +644,9 @@ impl Workspace {
         self.goto.clear();
         self.goto_sel = None;
         self.dialog_error = None;
-        self.focus_pane(self.active, window, cx);
+        if !self.refocus_tool(window, cx) {
+            self.focus_pane(self.active, window, cx);
+        }
         cx.notify();
     }
 
@@ -693,6 +709,26 @@ impl Workspace {
                 }
                 Err(e) => {
                     self.dialog = Some(Dialog::RenameBookmark { index });
+                    self.fail(e, cx);
+                }
+            },
+            Dialog::SaveSearch { search } => match self.saved_searches.add(&value, &search) {
+                Ok(_) => {
+                    self.saved_searches.save();
+                    self.close_prompt(window, cx);
+                }
+                Err(e) => {
+                    self.dialog = Some(Dialog::SaveSearch { search });
+                    self.fail(e, cx);
+                }
+            },
+            Dialog::RenameSearch { index } => match self.saved_searches.rename(index, &value) {
+                Ok(()) => {
+                    self.saved_searches.save();
+                    self.close_prompt(window, cx);
+                }
+                Err(e) => {
+                    self.dialog = Some(Dialog::RenameSearch { index });
                     self.fail(e, cx);
                 }
             },
