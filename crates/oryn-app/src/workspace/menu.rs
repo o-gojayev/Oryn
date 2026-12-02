@@ -5,8 +5,8 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::batch::BatchKind;
-use oryn_core::links::LinkState;
 use oryn_core::copy_contents::{Format, Plan, plan as copy_plan};
+use oryn_core::links::LinkState;
 use oryn_core::path_format::{PathFormat, format_many};
 use oryn_core::recent::{Reason, RecentKind};
 use oryn_core::tools::launch::Os;
