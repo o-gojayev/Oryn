@@ -157,8 +157,17 @@ fn the_badges_follow_the_toolbar_toggle_and_the_pane_mode(cx: &mut TestAppContex
 fn a_new_tab_while_synced_shows_the_badge(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = trees();
-    let (window, _ws) = open(cx, &a, &b);
+    let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::ToggleSyncBrowsing);
+    let first = cx.update(|cx| ws.read(cx).pane_at(0));
     send(cx, window, crate::actions::NewTab);
     assert!(badge(cx, window, 0));
+
+    cx.update(|cx| first.update(cx, |p, cx| p.navigate(a.join("x"), cx)));
+    cx.run_until_parked();
+    for _ in 0..200 {
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(pane_path(cx, &ws, 1), b);
 }
