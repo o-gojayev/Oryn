@@ -114,9 +114,8 @@ impl Tags {
                 .cloned()
                 .collect();
             for k in found {
-                if let Some(v) = self.map.remove(&k) {
-                    carried.push((format!("{}{}", key(to), &k[prefix.len()..]), v));
-                }
+                let moved = format!("{}{}", key(to), &k[prefix.len()..]);
+                carried.extend(self.map.remove(&k).map(|v| (moved, v)));
             }
         }
         for (_, to) in pairs {

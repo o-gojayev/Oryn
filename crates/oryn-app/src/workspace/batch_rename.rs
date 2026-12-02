@@ -120,9 +120,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(b) = &mut self.batch else {
-            return;
-        };
+        let b = self.batch.as_mut().expect("batch rename is open");
         b.regex = regex;
         let (f, r) = (b.find.clone(), b.replace.clone());
         f.update(cx, |s, cx| s.set_value(find.to_string(), window, cx));
