@@ -5439,6 +5439,7 @@ mod pinned_tabs;
 mod plurals;
 mod queue;
 mod rename_stem;
+#[cfg(unix)]
 mod safe_replace;
 mod saved_searches;
 mod scale_zoom;

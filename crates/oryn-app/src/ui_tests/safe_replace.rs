@@ -18,7 +18,6 @@ fn contents_of(dir: &Path) -> Vec<String> {
     texts
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
 fn a_file_copied_onto_itself_through_a_link_is_refused_and_kept(cx: &mut TestAppContext) {
     let _serial = serial();
