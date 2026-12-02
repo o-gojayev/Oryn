@@ -4,6 +4,7 @@ use gpui_kit::*;
 use crate::scale::px;
 
 use super::Workspace;
+use super::dialog::Dialog;
 use crate::actions::*;
 use crate::icons::icon;
 use crate::theme::{Palette, black_alpha, hex, white_alpha, with_alpha};
@@ -141,6 +142,36 @@ impl Workspace {
         }
     }
 
+    pub(super) fn refocus_tool(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match &self.tool {
+            Some(host) => {
+                window.focus(&host.focus, cx);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub(super) fn open_saved_search(
+        &mut self,
+        index: usize,
+        run: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(search) = self.saved_searches.list.get(index).cloned() else {
+            return;
+        };
+        self.open_tool(ToolKind::Search, window, cx);
+        if let Some(tool) = self
+            .tool
+            .as_ref()
+            .and_then(|t| t.view::<search::SearchTool>())
+        {
+            tool.update(cx, |t, cx| t.load(&search, run, window, cx));
+        }
+    }
+
     fn close_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = self.tool.take().map(|t| t.kind);
         if was == Some(ToolKind::Sftp) {
@@ -173,6 +204,13 @@ impl Workspace {
                     .update(cx, |p, cx| p.open_file(path, cx));
             }
             ToolEvent::ClearRecent => self.clear_recent(),
+            ToolEvent::SaveSearch(search) => {
+                let name = search.suggest_name();
+                let dialog = Dialog::SaveSearch {
+                    search: search.clone(),
+                };
+                self.open_dialog(dialog, &name, window, cx);
+            }
             ToolEvent::TrashRestore(entries) => self.ask_restore(entries.clone(), window, cx),
             ToolEvent::TrashPurge(entries, all) => {
                 self.ask_purge(entries.clone(), *all, window, cx)

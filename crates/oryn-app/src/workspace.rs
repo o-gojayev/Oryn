@@ -69,6 +69,8 @@ const TRAFFIC_LIGHTS: f32 = 78.0;
 pub struct Workspace {
     favorites: oryn_core::favorites::Favorites,
     bookmarks: oryn_core::bookmarks::Bookmarks,
+    saved_searches: oryn_core::saved_searches::SavedSearches,
+    picked_search: Option<usize>,
     profiles: Vec<oryn_core::services::remote::profile::RemoteProfile>,
     clipboard: Option<(oryn_core::batch::BatchKind, Vec<PathBuf>)>,
     journal: oryn_core::undo::Journal,
@@ -281,6 +283,8 @@ impl Workspace {
         let mut this = Self {
             favorites: oryn_core::favorites::Favorites::load(&home_dir()),
             bookmarks: oryn_core::bookmarks::Bookmarks::load(),
+            saved_searches: oryn_core::saved_searches::SavedSearches::load(),
+            picked_search: None,
             profiles: oryn_core::services::remote::profile::load_profiles().unwrap_or_default(),
             clipboard: None,
             journal: Default::default(),
@@ -966,6 +970,32 @@ impl Workspace {
                 .into_any_element()
             })
             .collect();
+        let searches: Vec<AnyElement> = self
+            .saved_searches
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, saved)| {
+                Self::sidebar_item(
+                    ("saved-search", i),
+                    saved.name.clone().into(),
+                    icon("search", 16.0, p.text_sidebar).into_any_element(),
+                    false,
+                    p,
+                )
+                .debug_selector(|| format!("saved-search-{i}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_saved_search(i, true, window, cx)
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                        this.open_search_menu(i, e.position, window, cx)
+                    }),
+                )
+                .into_any_element()
+            })
+            .collect();
         let servers: Vec<AnyElement> = self
             .profiles
             .iter()
@@ -1117,6 +1147,24 @@ impl Workspace {
                         d.children(bookmarks)
                             .when(self.bookmarks.list.is_empty(), |d| {
                                 d.child(Self::sidebar_hint(bookmark_hint, p))
+                            })
+                    })
+                    .child(self.section_header(
+                        "searches",
+                        "Searches",
+                        Some(("Open the search panel", |this, w, cx| {
+                            this.open_tool(ToolKind::Search, w, cx)
+                        })),
+                        p,
+                        cx,
+                    ))
+                    .when(!self.is_collapsed("searches"), |d| {
+                        d.children(searches)
+                            .when(self.saved_searches.list.is_empty(), |d| {
+                                d.child(Self::sidebar_hint(
+                                    "Save a search from the search panel",
+                                    p,
+                                ))
                             })
                     })
                     .child(self.section_header("locations", "Locations", None, p, cx))
@@ -2027,6 +2075,9 @@ impl Workspace {
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(Self::add_favorite))
             .on_action(cx.listener(Self::add_bookmark))
+            .on_action(cx.listener(Self::rename_saved_search))
+            .on_action(cx.listener(Self::edit_saved_search))
+            .on_action(cx.listener(Self::remove_saved_search))
             .on_action(cx.listener(Self::toggle_current_favorite))
             .on_action(cx.listener(Self::toggle_hidden))
             .on_action(cx.listener(|this, _: &SortByName, w, cx| {
