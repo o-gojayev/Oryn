@@ -176,6 +176,7 @@ pub struct Queued {
     kind: BatchKind,
     policy: OverwritePolicy,
     target: Target,
+    retrying: bool,
     work: Work,
 }
 
@@ -209,6 +210,7 @@ async fn hold_job() {
 const SHOWN_FAILURES: usize = 50;
 
 pub struct Failed {
+    id: JobId,
     kind: BatchKind,
     policy: OverwritePolicy,
     target: Target,
@@ -273,6 +275,14 @@ fn queue_text(queued: &Queued) -> String {
         format!("{} {subject}", queued.label)
     } else {
         format!("{} {subject} to {destination}", queued.label)
+    }
+}
+
+fn failed_selector(index: usize, base: &str) -> String {
+    if index == 0 {
+        base.to_string()
+    } else {
+        format!("{base}-{index}")
     }
 }
 
@@ -345,29 +355,37 @@ impl Workspace {
         false
     }
 
-    pub(super) fn retry_failed(&mut self, cx: &mut Context<Self>) {
-        self.failed.take().into_iter().for_each(
-            |Failed {
-                 kind,
-                 policy,
-                 target,
-                 retry,
-                 ..
-             }| {
-                self.run_job(
-                    kind.verb().into(),
-                    kind,
-                    policy,
-                    target,
-                    move |p| batch::retry(kind, &retry, policy, p),
-                    cx,
-                )
-            },
-        );
+    fn take_failed(&mut self, id: JobId) -> Vec<Failed> {
+        let (mine, rest) = std::mem::take(&mut self.failed)
+            .into_iter()
+            .partition(|f| f.id == id);
+        self.failed = rest;
+        mine
     }
 
-    pub(super) fn skip_failed(&mut self, cx: &mut Context<Self>) {
-        self.failed = None;
+    pub(super) fn retry_failed(&mut self, id: JobId, cx: &mut Context<Self>) {
+        for Failed {
+            kind,
+            policy,
+            target,
+            retry,
+            ..
+        } in self.take_failed(id)
+        {
+            self.enqueue(
+                kind.verb().into(),
+                kind,
+                policy,
+                target,
+                true,
+                move |p| batch::retry(kind, &retry, policy, p),
+                cx,
+            );
+        }
+    }
+
+    pub(super) fn skip_failed(&mut self, id: JobId, cx: &mut Context<Self>) {
+        self.take_failed(id);
         cx.notify();
     }
 
@@ -408,7 +426,15 @@ impl Workspace {
 
     #[cfg(test)]
     pub fn failed_lines_for_test(&self) -> Option<Vec<String>> {
-        self.failed.as_ref().map(|f| failure_lines(&f.items))
+        self.failed.first().map(|f| failure_lines(&f.items))
+    }
+
+    #[cfg(test)]
+    pub fn failed_groups_for_test(&self) -> Vec<Vec<String>> {
+        self.failed
+            .iter()
+            .map(|f| failure_lines(&f.items))
+            .collect()
     }
 
     pub(super) fn record(&mut self, label: String, change: Option<Change>) {
@@ -459,7 +485,20 @@ impl Workspace {
         work: impl FnOnce(&Progress) -> BatchReport + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        self.failed = None;
+        self.enqueue(label, kind, policy, target, false, work, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn enqueue(
+        &mut self,
+        label: String,
+        kind: BatchKind,
+        policy: OverwritePolicy,
+        target: Target,
+        retrying: bool,
+        work: impl FnOnce(&Progress) -> BatchReport + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         self.queue.push(
             target.key.clone(),
             Queued {
@@ -467,6 +506,7 @@ impl Workspace {
                 kind,
                 policy,
                 target,
+                retrying,
                 work: Box::new(work),
             },
         );
@@ -490,8 +530,12 @@ impl Workspace {
             kind,
             policy,
             target,
+            retrying,
             work,
         } = queued;
+        if !retrying {
+            self.failed.clear();
+        }
         let progress = Arc::new(Progress::default());
         progress.set_verify(self.settings.verify_copies);
         self.jobs.push(Job {
@@ -532,8 +576,10 @@ impl Workspace {
             let retry = std::mem::take(&mut report.retry);
             let _ = this.update(cx, |ws, cx| {
                 ws.jobs.retain(|j| j.id != id);
+                ws.pump(cx);
                 if !report.failed.is_empty() {
-                    ws.failed = Some(Failed {
+                    ws.failed.push(Failed {
+                        id,
                         kind,
                         policy,
                         target,
@@ -549,7 +595,6 @@ impl Workspace {
                 });
                 ws.refresh_all(None, cx);
                 ws.notify_active(report.summary(kind), cx);
-                ws.pump(cx);
             });
         })
         .detach();
@@ -1094,91 +1139,100 @@ impl Workspace {
     }
 
     pub(super) fn render_failed(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let failed = self.failed.as_ref()?;
-        let lines = failure_lines(&failed.items);
-        let button = |id: &'static str, label: &'static str| {
-            div()
-                .id(id)
-                .debug_selector(move || id.into())
-                .role(Role::Button)
-                .aria_label(label)
-                .px(px(10.0))
-                .py(px(3.0))
-                .rounded(px(6.0))
-                .text_size(px(12.0))
-                .bg(white_alpha(0.08))
-                .border_1()
-                .border_color(white_alpha(0.1))
-                .text_color(hex(0xd1d1d6))
-                .cursor_pointer()
-                .hover(|s| s.bg(white_alpha(0.14)))
-                .child(label)
-        };
+        if self.failed.is_empty() {
+            return None;
+        }
         Some(
             div()
-                .id("job-failed")
-                .debug_selector(|| "job-failed".into())
-                .role(Role::Status)
-                .aria_label(SharedString::from(format!("{} failed", failed.items.len())))
                 .absolute()
                 .right(px(20.0))
                 .bottom(px(40.0))
                 .w(px(340.0))
-                .p(px(14.0))
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .rounded(px(12.0))
-                .bg(hex(0x242428).opacity(0.97))
-                .border_1()
-                .border_color(white_alpha(0.12))
-                .shadow(vec![BoxShadow {
-                    color: black_alpha(0.6),
-                    offset: point(px(0.0), px(12.0)),
-                    blur_radius: px(36.0),
-                    spread_radius: px(0.0),
-                    inset: false,
-                }])
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text_strong)
-                        .child(format!("{} failed", failed.items.len())),
-                )
-                .child(
-                    div()
-                        .id("job-failed-list")
-                        .max_h(px(220.0))
-                        .overflow_y_scroll()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .children(lines.into_iter().map(|line| {
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(p.text_secondary)
-                                .child(line)
-                        })),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap(px(8.0))
-                        .when(!failed.retry.is_empty(), |d| {
-                            d.child(
-                                button("job-retry", "Retry")
-                                    .on_click(cx.listener(|this, _, _, cx| this.retry_failed(cx))),
-                            )
-                        })
-                        .child(
-                            button("job-skip-failed", "Skip")
-                                .on_click(cx.listener(|this, _, _, cx| this.skip_failed(cx))),
-                        ),
+                .children(
+                    self.failed
+                        .iter()
+                        .enumerate()
+                        .map(|(i, failed)| self.render_failed_group(i, failed, p, cx)),
                 )
                 .into_any_element(),
         )
+    }
+
+    fn render_failed_group(
+        &self,
+        i: usize,
+        failed: &Failed,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = failed.id;
+        let name = |base: &str| failed_selector(i, base);
+        let lines = failure_lines(&failed.items);
+        let root = name("job-failed");
+        div()
+            .id(SharedString::from(root.clone()))
+            .debug_selector(move || root.clone())
+            .role(Role::Status)
+            .aria_label(SharedString::from(format!("{} failed", failed.items.len())))
+            .w_full()
+            .p(px(14.0))
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .rounded(px(12.0))
+            .bg(hex(0x242428).opacity(0.97))
+            .border_1()
+            .border_color(white_alpha(0.12))
+            .shadow(vec![BoxShadow {
+                color: black_alpha(0.6),
+                offset: point(px(0.0), px(12.0)),
+                blur_radius: px(36.0),
+                spread_radius: px(0.0),
+                inset: false,
+            }])
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text_strong)
+                    .child(format!("{} failed", failed.items.len())),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(name("job-failed-list")))
+                    .max_h(px(220.0))
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .children(lines.into_iter().map(|line| {
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(p.text_secondary)
+                            .child(line)
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .when(!failed.retry.is_empty(), |d| {
+                        d.child(
+                            pill(name("job-retry"), "Retry", false).on_click(
+                                cx.listener(move |this, _, _, cx| this.retry_failed(id, cx)),
+                            ),
+                        )
+                    })
+                    .child(
+                        pill(name("job-skip-failed"), "Skip", false)
+                            .on_click(cx.listener(move |this, _, _, cx| this.skip_failed(id, cx))),
+                    ),
+            )
+            .into_any_element()
     }
 }
 
@@ -1348,6 +1402,8 @@ mod tests {
     fn the_second_running_job_has_its_own_selectors() {
         assert_eq!(super::job_selector(0, "pause"), "job-pause");
         assert_eq!(super::job_selector(1, "pause"), "job-1-pause");
+        assert_eq!(super::failed_selector(0, "job-retry"), "job-retry");
+        assert_eq!(super::failed_selector(2, "job-retry"), "job-retry-2");
     }
 
     #[cfg(unix)]
@@ -1395,5 +1451,160 @@ mod tests {
             assert!(!served.join("notes.txt").exists());
             assert!(b.join("again/notes.txt").exists());
         });
+    }
+
+    fn failing_tree(
+        root: &std::path::Path,
+        name: &str,
+    ) -> (std::path::PathBuf, std::path::PathBuf) {
+        let src = root.join(name);
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("ok.txt"), "ok").unwrap();
+        std::fs::write(src.join("bad.txt"), format!("bytes of {name}")).unwrap();
+        let out = root.join(format!("out-{name}"));
+        std::fs::create_dir_all(out.join(name).join("bad.txt")).unwrap();
+        (src, out)
+    }
+
+    fn run_copy(
+        cx: &mut TestAppContext,
+        ws: &gpui_kit::Entity<crate::workspace::Workspace>,
+        key: u64,
+        src: std::path::PathBuf,
+        out: std::path::PathBuf,
+    ) {
+        cx.update(|cx| {
+            ws.update(cx, |ws, cx| {
+                let target = super::Target {
+                    key: oryn_core::job_queue::DriveKey::Device(key),
+                    subject: String::new(),
+                    destination: out.to_string_lossy().into_owned(),
+                };
+                ws.run_job(
+                    "Copying".into(),
+                    BatchKind::Copy,
+                    OverwritePolicy::Overwrite,
+                    target,
+                    move |p| {
+                        oryn_core::batch::run(
+                            BatchKind::Copy,
+                            &[src],
+                            Some(&out),
+                            OverwritePolicy::Overwrite,
+                            p,
+                        )
+                    },
+                    cx,
+                )
+            })
+        });
+        cx.run_until_parked();
+    }
+
+    fn groups(
+        cx: &mut TestAppContext,
+        ws: &gpui_kit::Entity<crate::workspace::Workspace>,
+    ) -> usize {
+        cx.update(|cx| ws.read(cx).failed_groups_for_test()).len()
+    }
+
+    #[gpui_kit::test]
+    fn failures_of_jobs_on_two_drives_stay_apart_and_retry_only_their_own(cx: &mut TestAppContext) {
+        use crate::ui_tests::{bounds_of, click, frame};
+        let _serial = serial();
+        let (tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        let (one, out_one) = failing_tree(tmp.path(), "one");
+        let (two, out_two) = failing_tree(tmp.path(), "two");
+        let gate_one = crate::workspace::hold_next_job();
+        let gate_two = crate::workspace::hold_next_job();
+        run_copy(cx, &ws, 1, one, out_one.clone());
+        run_copy(cx, &ws, 2, two, out_two.clone());
+        assert_eq!(cx.update(|cx| ws.read(cx).running_for_test()), 2);
+        gate_one.send(()).unwrap();
+        cx.run_until_parked();
+        gate_two.send(()).unwrap();
+        cx.run_until_parked();
+
+        let found = cx.update(|cx| ws.read(cx).failed_groups_for_test());
+        assert_eq!(found.len(), 2);
+        assert!(found[0][0].contains("bad.txt"));
+        assert!(found[1][0].contains("bad.txt"));
+        frame(cx, window);
+        for selector in [
+            "job-failed",
+            "job-retry",
+            "job-skip-failed",
+            "job-failed-1",
+            "job-retry-1",
+            "job-skip-failed-1",
+        ] {
+            bounds_of(cx, window, selector);
+        }
+
+        std::fs::remove_dir(out_one.join("one/bad.txt")).unwrap();
+        std::fs::remove_dir(out_two.join("two/bad.txt")).unwrap();
+        click(cx, window, "job-retry-1");
+        cx.run_until_parked();
+        assert_eq!(groups(cx, &ws), 1);
+        assert_eq!(
+            std::fs::read_to_string(out_two.join("two/bad.txt")).unwrap(),
+            "bytes of two"
+        );
+        assert!(!out_one.join("one/bad.txt").exists());
+
+        click(cx, window, "job-retry");
+        cx.run_until_parked();
+        assert_eq!(groups(cx, &ws), 0);
+        assert_eq!(
+            std::fs::read_to_string(out_one.join("one/bad.txt")).unwrap(),
+            "bytes of one"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn skip_drops_only_its_own_group(cx: &mut TestAppContext) {
+        use crate::ui_tests::{click, frame};
+        let _serial = serial();
+        let (tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        let (one, out_one) = failing_tree(tmp.path(), "one");
+        let (two, out_two) = failing_tree(tmp.path(), "two");
+        let gate_one = crate::workspace::hold_next_job();
+        let gate_two = crate::workspace::hold_next_job();
+        run_copy(cx, &ws, 1, one, out_one);
+        run_copy(cx, &ws, 2, two, out_two);
+        gate_one.send(()).unwrap();
+        cx.run_until_parked();
+        gate_two.send(()).unwrap();
+        cx.run_until_parked();
+        frame(cx, window);
+        click(cx, window, "job-skip-failed");
+        assert_eq!(groups(cx, &ws), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_failure_stays_until_the_next_job_starts_not_until_one_is_queued(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (tmp, a, b) = dirs();
+        let (_window, ws) = open(cx, &a, &b);
+        let (one, out_one) = failing_tree(tmp.path(), "one");
+        let (two, out_two) = failing_tree(tmp.path(), "two");
+        let gate_one = crate::workspace::hold_next_job();
+        let gate_two = crate::workspace::hold_next_job();
+        run_copy(cx, &ws, 1, one, out_one);
+        run_copy(cx, &ws, 2, two, out_two);
+        gate_one.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(groups(cx, &ws), 1);
+
+        let (three, out_three) = failing_tree(tmp.path(), "three");
+        run_copy(cx, &ws, 2, three, out_three);
+        assert_eq!(groups(cx, &ws), 1);
+        assert_eq!(cx.update(|cx| ws.read(cx).waiting_for_test()).len(), 1);
+
+        gate_two.send(()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(groups(cx, &ws), 2);
     }
 }
