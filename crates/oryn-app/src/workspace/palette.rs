@@ -59,6 +59,7 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     }),
     ("package-open", "Extract Here", "", || Box::new(ExtractHere)),
     ("clipboard", "Copy Path", "", || Box::new(CopyPath)),
+    ("clipboard", "Copy Contents", "", || Box::new(CopyContents)),
     ("clipboard", "Copy Path: Name", "", || {
         Box::new(CopyPathName)
     }),

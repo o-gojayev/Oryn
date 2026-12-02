@@ -6,6 +6,7 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::batch::BatchKind;
 use oryn_core::links::LinkState;
+use oryn_core::copy_contents::{Format, Plan, plan as copy_plan};
 use oryn_core::path_format::{PathFormat, format_many};
 use oryn_core::recent::{Reason, RecentKind};
 use oryn_core::tools::launch::Os;
@@ -74,6 +75,43 @@ fn danger(
         danger: true,
         action: Box::new(action),
     }
+}
+
+enum Copied {
+    Text { text: String, lines: usize },
+    Image { image: Image, size: (u32, u32) },
+    Notice(String),
+}
+
+fn prepare_copy(paths: &[PathBuf]) -> Copied {
+    match copy_plan(paths) {
+        Plan::Text { text, lines } => Copied::Text { text, lines },
+        Plan::Image { path, format } => match read_image(&path, format) {
+            Ok((image, size)) => Copied::Image { image, size },
+            Err(e) => Copied::Notice(format!("Could not read the image: {e}")),
+        },
+        Plan::Refuse(message) => Copied::Notice(message),
+    }
+}
+
+fn image_size(bytes: &[u8]) -> std::io::Result<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_dimensions()
+        .map_err(std::io::Error::other)
+}
+
+fn read_image(path: &std::path::Path, format: Format) -> std::io::Result<(Image, (u32, u32))> {
+    let bytes = std::fs::read(path)?;
+    let size = image_size(&bytes)?;
+    let format = match format {
+        Format::Png => ImageFormat::Png,
+        Format::Jpeg => ImageFormat::Jpeg,
+        Format::Gif => ImageFormat::Gif,
+        Format::Webp => ImageFormat::Webp,
+        Format::Bmp => ImageFormat::Bmp,
+    };
+    Ok((Image::from_bytes(format, bytes), size))
 }
 
 pub(super) struct MenuCtx {
@@ -150,6 +188,11 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
             v.extend([
                 item("clipboard", "Copy Path", "", CopyPath),
                 item("clipboard", "Copy Path As\u{2026}", "", CopyPathAs),
+            ]);
+            if !m.on_dir {
+                v.push(item("clipboard", "Copy Contents", "", CopyContents));
+            }
+            v.extend([
                 item("tag", "Tags\u{2026}", "", ShowTags),
                 item("hash", "Checksums", "", ShowChecksums),
             ]);
@@ -657,6 +700,47 @@ impl Workspace {
             .update(cx, |p, cx| p.report(notice, cx));
     }
 
+    pub(super) fn copy_contents(
+        &mut self,
+        _: &CopyContents,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.active_pane().read(cx);
+        if pane.in_archive() || pane.in_remote() {
+            return self.report("Copy Contents works on files in local folders.".into(), cx);
+        }
+        let paths = pane.targets();
+        let target = self.active_pane().clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { prepare_copy(&paths) })
+                .await;
+            let _ = this.update(cx, |_, cx| {
+                let notice = match outcome {
+                    Copied::Text { text, lines } => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        match lines {
+                            1 => "Copied 1 line".to_string(),
+                            n => format!("Copied {n} lines"),
+                        }
+                    }
+                    Copied::Image {
+                        image,
+                        size: (w, h),
+                    } => {
+                        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                        format!("Copied image {w}\u{d7}{h}")
+                    }
+                    Copied::Notice(message) => message,
+                };
+                target.update(cx, |p, cx| p.report(notice, cx));
+            });
+        })
+        .detach();
+    }
+
     #[cfg(test)]
     pub fn menu_folders(&self) -> Vec<(String, String, bool)> {
         self.menu
@@ -860,5 +944,38 @@ impl Workspace {
                 ))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod copy_image_tests {
+    use super::{image_size, read_image};
+    use oryn_core::copy_contents::Format;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::RgbaImage::new(width, height)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn size_comes_from_the_bytes_in_memory() {
+        assert_eq!(image_size(&png(3, 2)).unwrap(), (3, 2));
+    }
+
+    #[test]
+    fn size_of_garbage_is_an_error() {
+        assert!(image_size(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn read_image_reports_the_size_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        std::fs::write(&path, png(4, 5)).unwrap();
+        let (_, size) = read_image(&path, Format::Png).unwrap();
+        assert_eq!(size, (4, 5));
     }
 }
