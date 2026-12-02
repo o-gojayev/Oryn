@@ -332,3 +332,40 @@ fn unknown_commands_and_unreadable_keys_in_the_file_are_ignored(cx: &mut TestApp
     set_search(cx, window, &ws, "rename");
     assert!(on_screen(cx, window, "keys-bind-Rename"));
 }
+
+#[gpui_kit::test]
+fn the_keyboard_page_lists_every_palette_command(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, _ws) = open(cx, &a, &b);
+    keyboard_page(cx, window);
+    for command in crate::workspace::palette::COMMANDS {
+        let row = leak(format!("keys-row-{}", command.1));
+        assert!(on_screen(cx, window, row), "no row for {}", command.1);
+    }
+}
+
+#[gpui_kit::test]
+fn a_clash_with_a_custom_binding_names_that_command_and_replace_moves_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    keyboard_page(cx, window);
+    click(cx, window, "keys-bind-Copy to Other Pane");
+    press(cx, window, "alt-k");
+    click(cx, window, "keys-bind-Rename");
+    press(cx, window, "alt-k");
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).keys_clash()),
+        Some(("Rename", COPY))
+    );
+    click(cx, window, "keys-clash-replace");
+    assert_eq!(
+        saved_keymap(),
+        serde_json::json!({ COPY: [], "Rename": ["alt-k"] })
+    );
+    done(cx, window);
+    assert!(runs(cx, window, &ws, "alt-k"));
+    assert!(!runs(cx, window, &ws, "f5"));
+    assert!(!runs(cx, window, &ws, "f2"));
+}
