@@ -263,21 +263,22 @@ impl Workspace {
     }
 
     pub(super) fn retry_failed(&mut self, cx: &mut Context<Self>) {
-        for Failed {
-            kind,
-            policy,
-            retry,
-            ..
-        } in self.failed.take()
-        {
-            self.run_job(
-                kind.verb().into(),
-                kind,
-                policy,
-                move |p| batch::retry(kind, &retry, policy, p),
-                cx,
-            );
-        }
+        self.failed.take().into_iter().for_each(
+            |Failed {
+                 kind,
+                 policy,
+                 retry,
+                 ..
+             }| {
+                self.run_job(
+                    kind.verb().into(),
+                    kind,
+                    policy,
+                    move |p| batch::retry(kind, &retry, policy, p),
+                    cx,
+                )
+            },
+        );
     }
 
     pub(super) fn skip_failed(&mut self, cx: &mut Context<Self>) {
