@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::tools::ToolKind;
+use crate::view_store::ViewStore;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -26,7 +27,7 @@ mod dialog;
 mod extras;
 mod jobs;
 mod menu;
-mod palette;
+pub(crate) mod palette;
 mod quick;
 mod settings_view;
 mod title_bar;
@@ -191,11 +192,12 @@ impl Workspace {
             "columns" => ViewMode::Columns,
             _ => ViewMode::List,
         };
+        ViewStore::install(cx);
         let l = Self::spawn_pane(left, settings.dual, window, cx);
         let r = Self::spawn_pane(right, settings.dual, window, cx);
         for pane in [&l, &r] {
             pane.update(cx, |p, cx| {
-                p.set_view(view, cx);
+                p.default_view = view;
                 p.set_folders_on_top(settings.folders_on_top, cx);
                 if !settings.show_hidden {
                     p.show_hidden = false;
@@ -342,7 +344,7 @@ impl Workspace {
         let hidden = self.settings.show_hidden;
         let folders = self.settings.folders_on_top;
         pane.update(cx, |p, cx| {
-            p.set_view(view, cx);
+            p.default_view = view;
             p.set_folders_on_top(folders, cx);
             if !hidden {
                 p.show_hidden = false;
@@ -355,14 +357,19 @@ impl Workspace {
     }
 
     pub(super) fn set_view(&mut self, view: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
-        self.view = view;
-        for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
-            pane.update(cx, |p, cx| {
-                p.set_view(view, cx);
-                cx.notify();
-            });
-        }
-        self.persist(cx);
+        let pane = self.active_pane().clone();
+        pane.update(cx, |p, cx| p.change_view(view, cx));
+        self.focus_pane(self.active, window, cx);
+    }
+
+    fn reset_folder_view(
+        &mut self,
+        _: &ResetFolderView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.active_pane().clone();
+        pane.update(cx, |p, cx| p.reset_folder_view(cx));
         self.focus_pane(self.active, window, cx);
     }
 
@@ -1339,6 +1346,7 @@ impl Workspace {
     }
 
     fn render_toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = self.active_pane().read(cx).view;
         let (back, fwd) = {
             let a = self.active_pane().read(cx);
             (a.can_go_back(), a.can_go_forward())
@@ -1414,7 +1422,7 @@ impl Workspace {
                             "view-list",
                             "view-list",
                             "List view",
-                            self.view == ViewMode::List,
+                            view == ViewMode::List,
                             p,
                         )
                         .on_click(
@@ -1426,7 +1434,7 @@ impl Workspace {
                             "view-grid",
                             "view-grid",
                             "Grid view",
-                            self.view == ViewMode::Grid,
+                            view == ViewMode::Grid,
                             p,
                         )
                         .on_click(
@@ -1438,7 +1446,7 @@ impl Workspace {
                             "view-columns",
                             "view-columns",
                             "Columns view",
-                            self.view == ViewMode::Columns,
+                            view == ViewMode::Columns,
                             p,
                         )
                         .on_click(
@@ -1686,6 +1694,7 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &ViewList, w, cx| this.set_view(ViewMode::List, w, cx)),
             )
+            .on_action(cx.listener(Self::reset_folder_view))
             .on_action(
                 cx.listener(|this, _: &ViewGrid, w, cx| this.set_view(ViewMode::Grid, w, cx)),
             )

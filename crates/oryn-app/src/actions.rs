@@ -18,6 +18,7 @@ actions!(
         ViewList,
         ViewGrid,
         ViewColumns,
+        ResetFolderView,
         PageUp,
         PageDown,
         MoveHome,

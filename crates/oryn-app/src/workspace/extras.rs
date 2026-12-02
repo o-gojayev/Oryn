@@ -605,8 +605,8 @@ impl Workspace {
     }
 
     #[cfg(test)]
-    pub fn view_mode(&self) -> crate::pane::ViewMode {
-        self.view
+    pub fn view_mode(&self, cx: &gpui_kit::App) -> crate::pane::ViewMode {
+        self.active_pane().read(cx).view
     }
 
     #[cfg(test)]

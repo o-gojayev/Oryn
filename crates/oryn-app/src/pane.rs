@@ -5,8 +5,10 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use oryn_core::folder_views::FolderView;
 use oryn_core::format::{fmt_size, list_date_text, rfc3339_millis, row_date_text};
 use oryn_core::services::remote::mount;
+pub use oryn_core::ui::arrange::ViewMode;
 use oryn_core::ui::arrange::{
     ArrangeEntry, FoldersOnTop, SortField, SortOrder, arrange, short_extension,
 };
@@ -17,6 +19,7 @@ use crate::actions::*;
 use crate::click_keys::ClickKeys;
 use crate::icons::{file_icon, thumbnail};
 use crate::theme::{Palette, black_alpha, hex, palette, tag_color, white_alpha, with_alpha};
+use crate::view_store::ViewStore;
 
 pub const ROW_HEIGHT: f32 = 30.0;
 const TILE_MIN: f32 = 96.0;
@@ -27,13 +30,6 @@ const COLUMN_WIDTH: f32 = 240.0;
 const COLUMN_ROW: f32 = 26.0;
 const INSPECTOR_WIDTH: f32 = 280.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ViewMode {
-    #[default]
-    List,
-    Grid,
-    Columns,
-}
 const DATE_COL: f32 = 180.0;
 const SIZE_COL: f32 = 85.0;
 
@@ -350,6 +346,7 @@ pub struct FilePane {
     pub load_time: Duration,
     pub dual: bool,
     pub view: ViewMode,
+    pub default_view: ViewMode,
     pub notice: Option<SharedString>,
     pub show_hidden: bool,
     grid_width: f32,
@@ -403,6 +400,7 @@ impl FilePane {
             load_time: Duration::ZERO,
             dual: true,
             view: ViewMode::List,
+            default_view: ViewMode::List,
             notice: None,
             show_hidden: true,
             grid_width: 0.0,
@@ -553,10 +551,14 @@ impl FilePane {
                 }
                 rows.extend(items);
                 self.all_rows = rows;
-                if self.path != path {
+                let entering = self.path != path;
+                if entering {
                     self.git.clear();
                 }
                 self.path = path;
+                if entering {
+                    self.apply_folder_view(cx);
+                }
                 self.error = None;
                 self.filter.clear();
                 self.selection = Selection::default();
@@ -611,6 +613,37 @@ impl FilePane {
             self.marker.reset();
             self.reset_columns(cx);
         }
+    }
+
+    pub fn change_view(&mut self, view: ViewMode, cx: &mut Context<Self>) {
+        self.set_view(view, cx);
+        self.remember_folder_view(cx);
+    }
+
+    fn remember_folder_view(&self, cx: &mut Context<Self>) {
+        let state = FolderView {
+            view: self.view,
+            order: self.order,
+        };
+        ViewStore::remember(cx, &self.path, state);
+    }
+
+    fn apply_folder_view(&mut self, cx: &mut Context<Self>) {
+        let state = ViewStore::saved(cx, &self.path).unwrap_or(FolderView {
+            view: self.default_view,
+            order: SortOrder::default(),
+        });
+        self.view = state.view;
+        self.order = state.order;
+        self.marker.reset();
+    }
+
+    pub fn reset_folder_view(&mut self, cx: &mut Context<Self>) {
+        ViewStore::forget(cx, &self.path);
+        self.apply_folder_view(cx);
+        let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+        self.apply_filter(current.as_deref(), cx);
+        cx.notify();
     }
 
     fn arranged(&self, rows: Vec<Row>) -> Vec<Row> {
@@ -854,6 +887,7 @@ impl FilePane {
 
     pub fn sort_by(&mut self, field: SortField, cx: &mut Context<Self>) {
         self.order = self.order.toggled(field);
+        self.remember_folder_view(cx);
         let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
         self.apply_filter(current.as_deref(), cx);
         cx.notify();
