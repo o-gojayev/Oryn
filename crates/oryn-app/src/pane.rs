@@ -19,8 +19,8 @@ use oryn_core::format::{fmt_count, fmt_size, list_date_text, rfc3339_millis, row
 use oryn_core::history;
 use oryn_core::links::LinkState;
 use oryn_core::services::remote::mount;
-use oryn_core::type_jump::{self, TypeBuffer};
 use oryn_core::spring::{Delay, SpringTimer};
+use oryn_core::type_jump::{self, TypeBuffer};
 pub use oryn_core::ui::arrange::ViewMode;
 use oryn_core::ui::arrange::{
     ArrangeEntry, FoldersOnTop, SortField, SortOrder, arrange, short_extension,
