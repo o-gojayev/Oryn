@@ -2994,7 +2994,6 @@ impl FilePane {
                                     .gap(px(TILE_GAP))
                                     .px(px(GRID_PAD))
                                     .pb(px(TILE_GAP))
-                                    .when(line == 0, |d| d.pt(px(GRID_PAD)))
                                     .children(
                                         (start..end)
                                             .map(|ix| this.render_tile(ix, tile_w, active, &p, cx)),
@@ -3004,6 +3003,7 @@ impl FilePane {
                     }),
                 )
                 .track_scroll(&self.scroll)
+                .pt(px(GRID_PAD))
                 .size_full(),
             )
             .into_any_element()
