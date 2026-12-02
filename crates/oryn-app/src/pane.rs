@@ -2087,15 +2087,13 @@ impl FilePane {
         if m.control || m.platform || m.alt {
             return;
         }
-        let Some(c) = ev
+        let typed = ev
             .keystroke
             .key_char
             .as_deref()
             .and_then(|s| s.chars().next())
-        else {
-            return;
-        };
-        if !c.is_control() && c != ' ' {
+            .filter(|c| !c.is_control() && *c != ' ');
+        if let Some(c) = typed {
             self.type_char(c, cx);
         }
     }

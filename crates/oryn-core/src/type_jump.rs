@@ -135,6 +135,32 @@ mod tests {
     }
 
     #[test]
+    fn every_accent_group_folds_to_its_base_letter() {
+        let pairs = [
+            ("àáâãäåāăą", "aaaaaaaaa"),
+            ("æœ", "aeoe"),
+            ("çćĉċč", "ccccc"),
+            ("ďđ", "dd"),
+            ("èéêëēĕėęě", "eeeeeeeee"),
+            ("ĝğ", "gg"),
+            ("ìíîïĩīĭįı", "iiiiiiiii"),
+            ("ł", "l"),
+            ("ñńň", "nnn"),
+            ("òóôõöøōŏő", "ooooooooo"),
+            ("ř", "r"),
+            ("śşš", "sss"),
+            ("ţť", "tt"),
+            ("ùúûüũūŭůűų", "uuuuuuuuuu"),
+            ("ýÿ", "yy"),
+            ("źżž", "zzz"),
+        ];
+        for (accented, plain) in pairs {
+            assert_eq!(fold(accented), plain);
+            assert_eq!(fold(&accented.to_uppercase()), plain);
+        }
+    }
+
+    #[test]
     fn prefix_match_comes_before_contains() {
         assert_eq!(find(&NAMES, "re", 0), Some(1));
         assert_eq!(find(&NAMES, "rep", 0), Some(2));
