@@ -182,9 +182,11 @@ impl Scan<'_> {
         self.cancelled.load(Ordering::Relaxed)
     }
 
-    fn on_device(&self, entry: &std::fs::DirEntry) -> bool {
-        self.device
-            .is_none_or(|dev| entry.metadata().is_ok_and(|m| device_of(&m) == dev))
+    fn on_device(&self, entry: &std::fs::DirEntry, kind: std::fs::FileType) -> bool {
+        !kind.is_dir()
+            || self
+                .device
+                .is_none_or(|dev| entry.metadata().is_ok_and(|m| device_of(&m) == dev))
     }
 }
 
@@ -270,17 +272,15 @@ fn scan_one(
         let Ok(ft) = entry.file_type() else {
             continue;
         };
-        if ft.is_symlink() {
+        if ft.is_symlink() || !scan.on_device(&entry, ft) {
             continue;
         }
         if ft.is_dir() {
-            if scan.on_device(&entry) {
-                dirs.fetch_add(1, Ordering::Relaxed);
-                let mut guard = work.lock();
-                guard.queue.push(entry.path());
-                guard.pending += 1;
-                available.notify_one();
-            }
+            dirs.fetch_add(1, Ordering::Relaxed);
+            let mut guard = work.lock();
+            guard.queue.push(entry.path());
+            guard.pending += 1;
+            available.notify_one();
         } else {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
             files.fetch_add(1, Ordering::Relaxed);
@@ -374,29 +374,28 @@ mod tests {
     #[test]
     fn folder_size_stays_on_the_device_of_its_root() {
         use std::os::unix::fs::MetadataExt;
-        let root_dev = fs::metadata("/").unwrap().dev();
-        let other = fs::read_dir("/").unwrap().flatten().find(|e| {
-            e.metadata()
-                .is_ok_and(|m| m.is_dir() && m.dev() != root_dev)
-        });
-        let same = fs::read_dir("/")
-            .unwrap()
-            .flatten()
-            .find(|e| {
-                e.metadata()
-                    .is_ok_and(|m| m.is_dir() && m.dev() == root_dev)
-            })
-            .unwrap();
+        let on_root = |want_same: bool| {
+            let root_dev = fs::metadata("/").unwrap().dev();
+            fs::read_dir("/")
+                .unwrap()
+                .flatten()
+                .find(|e| {
+                    e.metadata()
+                        .is_ok_and(|m| m.is_dir() && (m.dev() == root_dev) == want_same)
+                })
+                .expect("a folder to compare")
+        };
         let scan = super::Scan {
             cancelled: &super::NEVER,
-            device: Some(root_dev),
+            device: Some(fs::metadata("/").unwrap().dev()),
         };
-        assert!(scan.on_device(&same));
-        if let Some(other) = other {
-            assert!(!scan.on_device(&other));
-        }
+        let (same, other) = (on_root(true), on_root(false));
+        let dir = |e: &fs::DirEntry| e.file_type().unwrap();
+        assert!(scan.on_device(&same, dir(&same)));
+        assert!(!scan.on_device(&other, dir(&other)));
     }
 
+    #[cfg(unix)]
     #[test]
     fn file_size_is_its_length() {
         let tmp = tempfile::tempdir().unwrap();

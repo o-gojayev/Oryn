@@ -597,21 +597,21 @@ impl FilePane {
         let dir = self.path.clone();
         let executor = cx.background_executor().clone();
         self.size_task = Some(cx.spawn(async move |this, cx| {
-            let mut finished = futures::stream::iter(todo.into_iter().map(|(name, stamp)| {
+            let finished = futures::stream::iter(todo.into_iter().map(|(name, stamp)| {
                 let folder = dir.join(name.as_ref());
                 let (cancel, store) = (cancel.clone(), store.clone());
                 executor.spawn(async move {
                     #[cfg(test)]
                     crate::size_store::hold_back(&folder).await;
-                    let bytes = oryn_core::services::fs_size::folder_size(&folder, &cancel)
-                        .map(|summary| summary.bytes);
-                    if let Some(bytes) = bytes {
-                        store.put(&folder, bytes, stamp);
-                    }
-                    (name, bytes)
+                    oryn_core::services::fs_size::folder_size(&folder, &cancel).map(|summary| {
+                        store.put(&folder, summary.bytes, stamp);
+                        (name, summary.bytes)
+                    })
                 })
             }))
-            .buffer_unordered(SIZING_PARALLEL);
+            .buffer_unordered(SIZING_PARALLEL)
+            .filter_map(|done| async move { done });
+            let mut finished = std::pin::pin!(finished);
             while let Some((name, bytes)) = finished.next().await {
                 let _ = this.update(cx, |p, cx| p.finish_size(&name, bytes, cx));
             }
@@ -619,21 +619,19 @@ impl FilePane {
         cx.notify();
     }
 
-    fn finish_size(&mut self, name: &SharedString, bytes: Option<u64>, cx: &mut Context<Self>) {
+    fn finish_size(&mut self, name: &SharedString, bytes: u64, cx: &mut Context<Self>) {
         self.measuring.remove(name);
-        if let Some(bytes) = bytes {
-            for row in self
-                .all_rows
-                .iter_mut()
-                .chain(self.rows.iter_mut())
-                .filter(|r| r.is_dir && r.name == *name)
-            {
-                row.size = Some(bytes);
-            }
-            if self.order.field == SortField::Size {
-                let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-                self.apply_filter(current.as_deref(), cx);
-            }
+        for row in self
+            .all_rows
+            .iter_mut()
+            .chain(self.rows.iter_mut())
+            .filter(|r| r.is_dir && r.name == *name)
+        {
+            row.size = Some(bytes);
+        }
+        if self.order.field == SortField::Size {
+            let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+            self.apply_filter(current.as_deref(), cx);
         }
         cx.notify();
     }
