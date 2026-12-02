@@ -445,3 +445,27 @@ fn every_marked_item_is_dropped_into_the_folder_that_opened(cx: &mut TestAppCont
     assert_eq!(std::fs::read(b.join("x/notes.txt")).unwrap(), b"hello");
     assert_eq!(std::fs::read(b.join("x/second.txt")).unwrap(), b"two");
 }
+
+#[gpui_kit::test]
+fn marked_files_dragged_inside_one_pane_all_land_in_the_folder_that_opened(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = nested();
+    std::fs::write(a.join("second.txt"), "two").unwrap();
+    std::fs::create_dir_all(a.join("sub")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    click_with(cx, window, "row-notes.txt", Modifiers::none());
+    click_with(cx, window, "row-second.txt", toggle_key());
+
+    grab(cx, window, "row-second.txt");
+    hover(cx, window, "row-sub");
+    wait(cx, NORMAL);
+    settle(cx, &ws, 0);
+    assert_eq!(pane_path(cx, &ws, 0), a.join("sub"));
+    release(cx, window, Point::new(px(450.0), px(600.0)));
+    finish(cx, &ws);
+
+    assert_eq!(std::fs::read(a.join("sub/notes.txt")).unwrap(), b"hello");
+    assert_eq!(std::fs::read(a.join("sub/second.txt")).unwrap(), b"two");
+}

@@ -149,8 +149,7 @@ pub enum PaneEvent {
 
 #[derive(Clone)]
 pub struct DragItem {
-    source: WeakEntity<FilePane>,
-    dir: PathBuf,
+    paths: Vec<PathBuf>,
     name: SharedString,
     is_dir: bool,
 }
@@ -158,8 +157,7 @@ pub struct DragItem {
 impl DragItem {
     pub(crate) fn of(path: &Path, is_dir: bool) -> Self {
         Self {
-            source: WeakEntity::new_invalid(),
-            dir: path.parent().unwrap_or(Path::new("")).to_path_buf(),
+            paths: vec![path.to_path_buf()],
             name: path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -170,18 +168,8 @@ impl DragItem {
         }
     }
 
-    fn paths_in(&self, pane: Option<&FilePane>) -> Vec<PathBuf> {
-        if let Some(pane) = pane
-            && pane.marked_in(&self.dir, &self.name)
-        {
-            return pane.targets();
-        }
-        vec![self.dir.join(self.name.as_ref())]
-    }
-
-    pub(crate) fn paths(&self, cx: &App) -> Vec<PathBuf> {
-        let pane = self.source.upgrade();
-        self.paths_in(pane.as_ref().map(|p| p.read(cx)))
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.paths.clone()
     }
 }
 
@@ -1644,10 +1632,14 @@ impl FilePane {
         }
     }
 
-    fn drag_item(&self, dir: PathBuf, row: &Row, cx: &Context<Self>) -> DragItem {
+    fn drag_item(&self, dir: PathBuf, row: &Row) -> DragItem {
+        let paths = if self.marked_in(&dir, &row.name) {
+            self.targets()
+        } else {
+            vec![dir.join(row.name.as_ref())]
+        };
         DragItem {
-            source: cx.entity().downgrade(),
-            dir,
+            paths,
             name: row.name.clone(),
             is_dir: row.is_dir,
         }
@@ -1659,7 +1651,7 @@ impl FilePane {
         _: &mut Window,
         cx: &mut App,
     ) -> Entity<DragPreview> {
-        let n = item.paths(cx).len();
+        let n = item.paths.len();
         let label: SharedString = if n > 1 {
             format!("{n} items").into()
         } else {
@@ -1733,12 +1725,7 @@ impl FilePane {
     }
 
     fn drop_into(&mut self, dir: PathBuf, item: &DragItem, cx: &mut Context<Self>) {
-        let all = if item.source == cx.weak_entity() {
-            item.paths_in(Some(self))
-        } else {
-            item.paths(cx)
-        };
-        let paths: Vec<PathBuf> = all.into_iter().filter(|p| p != &dir).collect();
+        let paths: Vec<PathBuf> = item.paths().into_iter().filter(|p| p != &dir).collect();
         if !paths.is_empty() {
             cx.emit(PaneEvent::Drop { paths, dir });
         }
@@ -2403,10 +2390,7 @@ impl FilePane {
                 }),
             )
             .when(!row.is_parent, |d| {
-                d.on_drag(
-                    self.drag_item(self.path.clone(), row, cx),
-                    Self::drag_preview,
-                )
+                d.on_drag(self.drag_item(self.path.clone(), row), Self::drag_preview)
             })
             .when(row.is_dir && !row.is_parent, |d| {
                 let dir = self.path.join(row.name.as_ref());
@@ -2591,10 +2575,7 @@ impl FilePane {
                     cx.emit(PaneEvent::ContextMenu(ev.position, true));
                 }),
             )
-            .on_drag(
-                self.drag_item(col.path.clone(), row, cx),
-                Self::drag_preview,
-            )
+            .on_drag(self.drag_item(col.path.clone(), row), Self::drag_preview)
             .child(file_icon(&row.name, row.is_dir, false, p))
             .child(
                 div()
@@ -2843,10 +2824,7 @@ impl FilePane {
                 }),
             )
             .when(!row.is_parent, |d| {
-                d.on_drag(
-                    self.drag_item(self.path.clone(), row, cx),
-                    Self::drag_preview,
-                )
+                d.on_drag(self.drag_item(self.path.clone(), row), Self::drag_preview)
             })
             .when(row.is_dir && !row.is_parent, |d| {
                 let dir = self.path.join(row.name.as_ref());
