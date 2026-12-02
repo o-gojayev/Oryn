@@ -7,6 +7,8 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use gpui_kit::*;
+
+use crate::scale::px;
 use oryn_core::pdf::{PageImage, PageSize, PdfDocument};
 use parking_lot::Mutex;
 

@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::scale::px;
 use oryn_core::format::{fmt_size, time_text};
 use oryn_core::office::OfficeDoc;
 use oryn_core::preview::{self, Block, Kind, Lang, Span, Tok};

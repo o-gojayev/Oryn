@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::scale::px;
 use oryn_core::batch::{self, BatchKind};
 use oryn_core::clash::{self, Clash, Facts, Preview, Side};
 use oryn_core::compare::{CompareFilesIn, compare_files};

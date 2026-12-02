@@ -6,6 +6,8 @@ use crate::view_store::ViewStore;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::scale::px;
 use oryn_core::disk_space::DiskSpace;
 use oryn_core::format::fmt_size;
 use oryn_core::settings::Settings;
@@ -203,6 +205,7 @@ fn disk_usage(space: DiskSpace, p: &Palette) -> Div {
 impl Workspace {
     pub fn new(left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
+        crate::scale::apply(settings.ui_scale, window);
         let view = match settings.view.as_str() {
             "grid" => ViewMode::Grid,
             "columns" => ViewMode::Columns,

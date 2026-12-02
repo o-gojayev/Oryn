@@ -3,6 +3,8 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
+use crate::scale::px;
+
 use crate::theme::{Palette, white_alpha};
 
 type OnSeek = Rc<dyn Fn(f32, &mut Window, &mut App)>;

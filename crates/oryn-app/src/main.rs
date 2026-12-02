@@ -9,6 +9,7 @@ mod media;
 mod opener;
 mod pane;
 mod quick_view;
+mod scale;
 mod terminal;
 mod theme;
 mod thumbs;
