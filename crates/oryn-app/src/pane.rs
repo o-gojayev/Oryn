@@ -897,7 +897,8 @@ impl FilePane {
         }
         if matches!(self.order.field, SortField::Dimensions | SortField::Length) {
             let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-            self.apply_filter(current.as_deref(), cx);
+            self.arrange_in_place(current.as_deref());
+            self.reset_columns(cx);
         }
         cx.notify();
     }
@@ -1187,7 +1188,8 @@ impl FilePane {
             }
             if self.order.field == SortField::Size {
                 let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-                self.apply_filter(current.as_deref(), cx);
+                self.arrange_in_place(current.as_deref());
+                self.reset_columns(cx);
             }
             cx.notify();
         }
@@ -1335,6 +1337,17 @@ impl FilePane {
 
     pub(crate) fn destination(&self) -> &Path {
         self.pending.as_deref().unwrap_or(&self.path)
+    }
+
+    fn arrange_in_place(&mut self, keep: Option<&str>) {
+        let anchor = self
+            .marker
+            .anchor()
+            .and_then(|i| self.rows.get(i))
+            .map(|r| r.name.clone());
+        self.arrange_rows(keep);
+        let anchor = anchor.and_then(|n| self.rows.iter().position(|r| r.name == n));
+        self.marker.move_anchor(anchor);
     }
 
     fn apply_filter(&mut self, focus_name: Option<&str>, cx: &mut Context<Self>) {
@@ -1971,13 +1984,9 @@ impl FilePane {
                 self.apply_cached_sizes(cx);
                 self.apply_cached_media(cx);
                 self.selection.retain(&self.all_rows);
+                self.marker.retain(&self.all_rows);
                 let old = self.cursor;
-                let anchor = self
-                    .marker
-                    .anchor()
-                    .and_then(|i| self.rows.get(i))
-                    .map(|r| r.name.clone());
-                self.arrange_rows(keep.as_deref());
+                self.arrange_in_place(keep.as_deref());
                 let found = keep
                     .as_deref()
                     .is_some_and(|k| self.rows.iter().any(|r| r.name.as_ref() == k));
@@ -1989,8 +1998,6 @@ impl FilePane {
                     self.scroll
                         .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
                 }
-                let anchor = anchor.and_then(|n| self.rows.iter().position(|r| r.name == n));
-                self.marker.move_anchor(anchor);
                 self.reset_columns(cx);
             }
             Err(err) => self.error = Some(format!("Can't open this folder: {err}").into()),

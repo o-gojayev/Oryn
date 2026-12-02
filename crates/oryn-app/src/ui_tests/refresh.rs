@@ -1,6 +1,7 @@
 use super::*;
 use crate::pane::ViewMode;
 use gpui_kit::{ScrollDelta, ScrollEvent, point};
+use oryn_core::ui::arrange::SortField;
 
 fn files(dir: &Path, names: impl IntoIterator<Item = String>) {
     for name in names {
@@ -208,4 +209,66 @@ pub(crate) fn a_rename_still_scrolls_to_the_new_name(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cursor_name(cx, &ws), "zzz.txt");
     assert!(on_screen(cx, window, "zzz.txt"));
+}
+
+#[gpui_kit::test]
+pub(crate) fn a_deleted_file_does_not_come_back_with_a_shift_selection(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    files(&a, (1..=9).map(|i| format!("f{i}.txt")));
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "f1.txt");
+    send(cx, window, crate::actions::ToggleMark);
+    cursor_to(cx, &ws, "f4.txt");
+    send(cx, window, crate::actions::SelectDown);
+    assert_eq!(selected(cx, &ws), ["f1.txt", "f4.txt", "f5.txt"]);
+    std::fs::remove_file(a.join("f1.txt")).unwrap();
+    refresh(cx, &ws);
+    send(cx, window, crate::actions::SelectDown);
+    assert_eq!(selected(cx, &ws), ["f4.txt", "f5.txt", "f6.txt"]);
+}
+
+#[gpui_kit::test]
+pub(crate) fn measured_folder_sizes_do_not_scroll_a_list_sorted_by_size(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    many(&a);
+    std::fs::create_dir(a.join("album")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .update(cx, |p, cx| p.sort_by(SortField::Size, cx))
+    });
+    cursor_to(cx, &ws, "file000.txt");
+    scroll_away(cx, window, "row-file000.txt");
+    let before = visible_files(cx, window);
+    assert!(!before.is_empty() && !before.contains(&0), "{before:?}");
+    run_command(cx, window, "Calculate Folder Sizes");
+    cx.run_until_parked();
+    assert_eq!(visible_files(cx, window), before);
+    assert_eq!(cursor_name(cx, &ws), "file000.txt");
+}
+
+#[gpui_kit::test]
+pub(crate) fn media_values_keep_the_start_of_a_shift_selection(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    for (name, side) in [("a.png", 10), ("b.png", 20), ("c.png", 30), ("d.png", 40)] {
+        image::RgbImage::new(side, side).save(a.join(name)).unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .update(cx, |p, cx| p.sort_by(SortField::Dimensions, cx))
+    });
+    cx.run_until_parked();
+    cursor_to(cx, &ws, "b.png");
+    send(cx, window, crate::actions::SelectDown);
+    assert_eq!(selected(cx, &ws), ["b.png", "c.png"]);
+    image::RgbImage::new(5, 5).save(a.join("new.png")).unwrap();
+    refresh(cx, &ws);
+    send(cx, window, crate::actions::SelectDown);
+    assert_eq!(selected(cx, &ws), ["b.png", "c.png", "d.png"]);
 }
