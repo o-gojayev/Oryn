@@ -281,7 +281,7 @@ fn a_pinned_tab_browses_away_and_back_to_pinned_folder_returns(cx: &mut TestAppC
     );
 
     navigate_pane(cx, &ws, 0, t.f[0].clone());
-    send(cx, window, PinTab);
+    run_command(cx, window, "Pin Tab");
     navigate_pane(cx, &ws, 0, t.f[1].clone());
     assert_eq!(homes(cx, &ws), [t.f[0].clone()]);
     assert_eq!(saved().left, [t.f[0].clone()]);
