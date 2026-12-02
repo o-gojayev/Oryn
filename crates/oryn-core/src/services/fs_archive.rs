@@ -55,7 +55,11 @@ fn write_zip(sources: &[PathBuf], file: File) -> Result<()> {
                     continue;
                 };
 
-                let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+                let rel_str = rel_path
+                    .components()
+                    .map(|part| part.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
                 if rel_str.is_empty() {
                     continue;
                 }
@@ -103,6 +107,7 @@ fn unreadable(path: &Path, error: std::io::Error) -> anyhow::Error {
 fn entry_options(path: &Path, fallback_mode: u32) -> SimpleFileOptions {
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
+        .system(zip::System::Unix)
         .unix_permissions(permission_bits(path).unwrap_or(fallback_mode));
     dated(options, path)
 }
@@ -894,5 +899,75 @@ mod tests {
         let zip_path = tmp.path().join("out.zip");
         compress_zip(&[tree], &zip_path).unwrap();
         assert_eq!(zip_names(&zip_path), ["tree/", "tree/real.txt"]);
+    }
+
+    #[test]
+    fn entries_are_marked_as_unix_on_every_system() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        fs::create_dir_all(tree.join("inner")).unwrap();
+        fs::write(tree.join("inner").join("a.txt"), b"a").unwrap();
+        let zip_path = tmp.path().join("out.zip");
+        compress_zip(&[tree], &zip_path).unwrap();
+
+        let mut archive = zip::ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
+        for name in ["tree/", "tree/inner/", "tree/inner/a.txt"] {
+            let system = archive.by_name(name).unwrap().system();
+            assert_eq!(system, zip::System::Unix, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_entry_without_permissions_of_its_own_gets_the_fallback_modes() {
+        let tmp = tempdir().unwrap();
+        let missing = tmp.path().join("no-such-entry");
+        let zip_path = tmp.path().join("fallback.zip");
+        let mut writer = zip::write::ZipWriter::new(File::create(&zip_path).unwrap());
+        writer
+            .add_directory("folder/", entry_options(&missing, FOLDER_MODE))
+            .unwrap();
+        writer
+            .start_file("folder/file.txt", entry_options(&missing, FILE_MODE))
+            .unwrap();
+        writer.write_all(b"f").unwrap();
+        writer.finish().unwrap();
+
+        assert_eq!(stored_mode(&zip_path, "folder/file.txt"), Some(0o644));
+        assert_eq!(stored_mode(&zip_path, "folder/"), Some(0o755));
+    }
+
+    #[test]
+    fn non_ascii_names_and_dates_survive_the_unix_marking() {
+        let tmp = tempdir().unwrap();
+        let folder = tmp.path().join("café");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("naïve.txt");
+        fs::write(&file, b"n").unwrap();
+        stamp(&file, NOON_2021);
+        stamp(&folder, NOON_2021 - 3600);
+
+        let zip_path = tmp.path().join("out.zip");
+        compress_zip(&[folder], &zip_path).unwrap();
+        assert_eq!(
+            stored(&zip_path, "café/naïve.txt"),
+            local_dos(NOON_2021 as i64)
+        );
+        assert_eq!(
+            stored(&zip_path, "café/"),
+            local_dos(NOON_2021 as i64 - 3600)
+        );
+        assert_eq!(stored_mode(&zip_path, "café/naïve.txt"), Some(0o644));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_a_unix_name_stays_part_of_the_name() {
+        let tmp = tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("back\\slash.txt"), b"b").unwrap();
+        let zip_path = tmp.path().join("out.zip");
+        compress_zip(&[tree], &zip_path).unwrap();
+        assert_eq!(zip_names(&zip_path), ["tree/", "tree/back\\slash.txt"]);
     }
 }
