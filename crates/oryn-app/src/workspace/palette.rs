@@ -73,6 +73,9 @@ pub const COMMANDS: &[(&str, &str, Make)] = &[
     ("replace", "Find and Replace in Files", || {
         Box::new(ShowReplace)
     }),
+    ("folder-sync", "Sync Browsing", || {
+        Box::new(ToggleSyncBrowsing)
+    }),
     ("git-branch", "Git", || Box::new(ShowGit)),
     ("file-clock", "File History", || Box::new(ShowFileHistory)),
     ("git-compare", "Compare and Sync Folders", || {
