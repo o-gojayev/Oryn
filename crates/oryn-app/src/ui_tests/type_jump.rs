@@ -175,3 +175,15 @@ fn the_parent_row_is_skipped(cx: &mut TestAppContext) {
     assert_eq!(cursor_name(cx, &ws), "dotfile");
     assert!(badge(cx, window, "type-jump-miss"));
 }
+
+#[gpui_kit::test]
+fn keys_without_a_character_are_not_typed(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = folder();
+    let (window, ws) = open(cx, &a, &b);
+    let before = cursor_name(cx, &ws);
+    type_keys(cx, window, "f12");
+    assert_eq!(cursor_name(cx, &ws), before);
+    assert!(!badge(cx, window, "type-jump-badge"));
+    assert!(!badge(cx, window, "type-jump-miss"));
+}
