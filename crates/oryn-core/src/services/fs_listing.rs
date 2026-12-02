@@ -4,6 +4,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::cloud::{self, CloudState};
 use crate::folder_sizes::NO_STAMP;
+use crate::links::LinkState;
 use crate::services::ServiceResult;
 
 #[derive(Debug, Clone)]
@@ -14,6 +15,7 @@ pub struct ListItem {
     pub mtime: String,
     pub stamp: i128,
     pub cloud: CloudState,
+    pub link: LinkState,
 }
 
 pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
@@ -71,6 +73,12 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
             effective_meta.map(|m| m.len())
         };
 
+        let link = match (is_symlink, target_meta.is_some()) {
+            (false, _) => LinkState::None,
+            (true, true) => LinkState::Ok,
+            (true, false) => LinkState::Broken,
+        };
+
         let cloud = match (&link_meta, is_dir) {
             (Some(m), false) => cloud::state_of(&entry.path(), m),
             _ => CloudState::Local,
@@ -84,6 +92,7 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
                 mtime,
                 stamp,
                 cloud,
+                link,
             });
         } else {
             files.push(ListItem {
@@ -93,6 +102,7 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
                 mtime,
                 stamp,
                 cloud,
+                link,
             });
         }
     }
@@ -133,6 +143,7 @@ pub fn list_flat_branch(root: &Path, max_items: usize) -> ServiceResult<Vec<List
                 mtime,
                 stamp,
                 cloud,
+                link: LinkState::None,
             });
 
             if files.len() >= max_items {
@@ -267,6 +278,38 @@ mod tests {
         );
         simulate(&root.join("cloud.bin"), None);
         simulate(&root.join("folder"), None);
+    }
+
+    #[test]
+    fn listing_marks_working_and_broken_links() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let (file, gone) = (root.join("f.txt"), root.join("gone.txt"));
+        fs::write(&file, b"x").unwrap();
+        fs::write(&gone, b"x").unwrap();
+        fs::create_dir(root.join("d")).unwrap();
+        let good = crate::links::make_link(&file, &root.join("good"));
+        let true = good.is_ok() else { return };
+        crate::links::make_link(&gone, &root.join("bad")).unwrap();
+        crate::links::make_link(&root.join("d"), &root.join("dir link")).unwrap();
+        fs::remove_file(&gone).unwrap();
+
+        let states: Vec<_> = list_dir(root)
+            .unwrap()
+            .into_iter()
+            .map(|i| (i.name, i.is_dir, i.link))
+            .collect();
+        use crate::links::LinkState::{Broken, None, Ok};
+        assert_eq!(
+            states,
+            vec![
+                ("d".to_string(), true, None),
+                ("dir link".to_string(), true, Ok),
+                ("bad".to_string(), false, Broken),
+                ("f.txt".to_string(), false, None),
+                ("good".to_string(), false, Ok),
+            ]
+        );
     }
 
     #[test]

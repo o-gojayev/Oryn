@@ -5392,6 +5392,7 @@ mod folder_with_selection;
 mod history_list;
 mod home;
 mod jump;
+mod links;
 mod paste_file;
 mod queue;
 mod scale_zoom;
