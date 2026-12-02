@@ -772,6 +772,19 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn tab_pins(&self, side: usize, cx: &gpui_kit::App) -> Vec<Option<std::path::PathBuf>> {
+        self.tabs[side]
+            .iter()
+            .map(|p| p.read(cx).pinned.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn tab_pane(&self, side: usize) -> Entity<crate::pane::FilePane> {
+        self.pane(side).clone()
+    }
+
+    #[cfg(test)]
     pub fn tab_index(&self, side: usize) -> usize {
         self.tab_ix[side]
     }
