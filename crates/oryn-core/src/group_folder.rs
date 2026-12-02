@@ -50,6 +50,28 @@ fn trim_end(chars: &[char], drop: impl Fn(char) -> bool) -> &[char] {
     &chars[..keep]
 }
 
+fn undo_moves(moved: &[(&PathBuf, PathBuf)], folder: &Path) -> String {
+    let stayed: Vec<String> = moved
+        .iter()
+        .rev()
+        .filter(|(from, now)| fs::rename(now, from).is_err())
+        .map(|(_, now)| format!("\u{201c}{}\u{201d}", now.display()))
+        .collect();
+    if !stayed.is_empty() {
+        return format!(
+            " These items stayed in the new folder: {}.",
+            stayed.join(", ")
+        );
+    }
+    match fs::remove_dir(folder) {
+        Ok(()) => String::new(),
+        Err(e) => format!(
+            " The new folder \u{201c}{}\u{201d} could not be removed: {e}",
+            folder.file_name().unwrap_or_default().to_string_lossy()
+        ),
+    }
+}
+
 pub fn group_into_folder(dir: &Path, sources: &[PathBuf]) -> Result<Grouped, String> {
     let names: Vec<String> = sources
         .iter()
@@ -77,11 +99,8 @@ pub fn group_into_folder(dir: &Path, sources: &[PathBuf]) -> Result<Grouped, Str
     for (source, file) in sources.iter().zip(&names) {
         let to = folder.join(file);
         if let Err(e) = fs::rename(source, &to) {
-            for (from, now) in moved.iter().rev() {
-                let _ = fs::rename(now, from);
-            }
-            let _ = fs::remove_dir(&folder);
-            return Err(format!("Could not move \u{201c}{file}\u{201d}: {e}"));
+            let note = undo_moves(&moved, &folder);
+            return Err(format!("Could not move \u{201c}{file}\u{201d}: {e}{note}"));
         }
         moved.push((source, to));
     }
@@ -254,5 +273,66 @@ mod tests {
         assert_eq!(listed(t.path()), ["New Folder", "keep.txt"]);
         journal.undo().unwrap();
         assert_eq!(listed(t.path()), ["alpha.txt", "beta.txt", "keep.txt"]);
+    }
+
+    #[test]
+    fn undoing_an_inner_grouping_keeps_the_outer_undo_valid() {
+        let t = tempfile::tempdir().unwrap();
+        let sources = touch(t.path(), &["alpha.txt", "beta.txt"]);
+        let outer = group_into_folder(t.path(), &sources).unwrap();
+        let mut journal = Journal::default();
+        journal.record("outer", outer.changes);
+        let inner_sources = vec![
+            outer.folder.join("alpha.txt"),
+            outer.folder.join("beta.txt"),
+        ];
+        let inner = group_into_folder(&outer.folder, &inner_sources).unwrap();
+        journal.record("inner", inner.changes);
+        journal.undo().unwrap();
+        journal.undo().unwrap();
+        assert_eq!(listed(t.path()), ["alpha.txt", "beta.txt"]);
+    }
+
+    #[test]
+    fn an_added_entry_still_blocks_undoing_the_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let sources = touch(t.path(), &["alpha.txt", "beta.txt"]);
+        let grouped = group_into_folder(t.path(), &sources).unwrap();
+        let mut journal = Journal::default();
+        journal.record("outer", grouped.changes);
+        fs::write(grouped.folder.join("extra.txt"), "x").unwrap();
+        assert!(journal.undo().is_err());
+    }
+
+    #[test]
+    fn rollback_reports_items_that_stayed_in_the_folder() {
+        let t = tempfile::tempdir().unwrap();
+        let folder = t.path().join("G");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.txt"), "a").unwrap();
+        let from = t.path().join("no").join("a.txt");
+        let moved = vec![(&from, folder.join("a.txt"))];
+        let note = undo_moves(&moved, &folder);
+        assert!(note.contains("stayed in the new folder"));
+        assert!(note.contains("a.txt"));
+        assert!(folder.is_dir());
+    }
+
+    #[test]
+    fn rollback_reports_a_folder_that_could_not_be_removed() {
+        let t = tempfile::tempdir().unwrap();
+        let folder = t.path().join("G");
+        let note = undo_moves(&[], &folder);
+        assert!(note.contains("could not be removed"));
+        assert!(note.contains("\u{201c}G\u{201d}"));
+    }
+
+    #[test]
+    fn a_clean_rollback_says_nothing() {
+        let t = tempfile::tempdir().unwrap();
+        let folder = t.path().join("G");
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(undo_moves(&[], &folder), "");
+        assert!(!folder.exists());
     }
 }

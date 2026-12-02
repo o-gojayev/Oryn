@@ -28,6 +28,9 @@ pub fn stamp(path: &Path) -> Option<u64> {
             .unwrap_or(entry.path())
             .hash(&mut hasher);
         meta.is_dir().hash(&mut hasher);
+        if meta.is_dir() {
+            continue;
+        }
         meta.len().hash(&mut hasher);
         meta.modified()
             .ok()
