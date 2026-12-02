@@ -29,6 +29,7 @@ mod batch_rename;
 mod dialog;
 mod eject;
 mod extras;
+mod history_list;
 mod home;
 mod instant;
 mod jobs;
@@ -115,6 +116,7 @@ pub struct Workspace {
     _volumes_task: Option<Task<()>>,
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
     drag_armed: bool,
+    hold: Option<Task<()>>,
 }
 
 struct Place {
@@ -326,6 +328,7 @@ impl Workspace {
             _volumes_task: None,
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
             drag_armed: false,
+            hold: None,
         };
         if std::env::var_os("ORYN_NO_WATCH").is_none() {
             this.watch = Some(Self::start_watch(cx));
@@ -1533,18 +1536,26 @@ impl Workspace {
             .child(
                 Self::group()
                     .child(
-                        Self::tool("back", "nav-back", "Back", false, p)
-                            .when(!back, |d| d.opacity(0.45))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.with_pane(w, cx, |p, cx| p.go_back(cx))
-                            })),
+                        self.history_button(
+                            Self::tool("back", "nav-back", "Back", false, p),
+                            true,
+                            cx,
+                        )
+                        .when(!back, |d| d.opacity(0.45))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.with_pane(w, cx, |p, cx| p.go_back(cx))
+                        })),
                     )
                     .child(
-                        Self::tool("forward", "nav-forward", "Forward", false, p)
-                            .when(!fwd, |d| d.opacity(0.45))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.with_pane(w, cx, |p, cx| p.go_forward(cx))
-                            })),
+                        self.history_button(
+                            Self::tool("forward", "nav-forward", "Forward", false, p),
+                            false,
+                            cx,
+                        )
+                        .when(!fwd, |d| d.opacity(0.45))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.with_pane(w, cx, |p, cx| p.go_forward(cx))
+                        })),
                     )
                     .child(
                         Self::tool("up", "nav-up", "Parent folder", false, p).on_click(
@@ -1992,6 +2003,8 @@ impl Workspace {
             .on_action(cx.listener(Self::paste_items))
             .on_action(cx.listener(Self::go_to_path))
             .on_action(cx.listener(Self::open_jump))
+            .on_action(cx.listener(Self::go_back_to))
+            .on_action(cx.listener(Self::go_forward_to))
             .on_action(cx.listener(Self::clear_folder_history))
             .flex()
             .size_full()

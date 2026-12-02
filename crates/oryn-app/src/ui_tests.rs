@@ -5385,6 +5385,7 @@ mod cloud;
 mod copy_path;
 mod eject;
 mod folder_sizes;
+mod history_list;
 mod home;
 mod jump;
 mod queue;
