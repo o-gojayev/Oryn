@@ -3074,3 +3074,15 @@ fn grid_thumbnails_arrive_from_disk_cache_and_refresh_on_change(cx: &mut TestApp
     assert_ne!(new_key, red_key);
     assert!(cache_store.path_of(&new_key).exists());
 }
+
+mod tags;
+
+mod file_history;
+
+mod git;
+
+mod sftp;
+
+mod stats;
+
+mod quick_view;

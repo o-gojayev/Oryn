@@ -110,9 +110,13 @@ impl TagsTool {
     }
 
     fn finish_rename(&mut self, cx: &mut Context<Self>) {
-        let (Some(i), Some(state)) = (self.renaming, self.rename_name.clone()) else {
-            return;
-        };
+        let i = self
+            .renaming
+            .expect("finish_rename runs only while a tag is being renamed");
+        let state = self
+            .rename_name
+            .clone()
+            .expect("a rename in progress always has its input");
         let new = value(&state, cx).trim().to_string();
         let old = self.defs.list[i].name.clone();
         match self.defs.rename(&old, &new) {
@@ -139,39 +143,56 @@ impl TagsTool {
 
     fn recolor(&mut self, i: usize, j: usize, cx: &mut Context<Self>) {
         let name = self.defs.list[i].name.clone();
-        match self.defs.recolor(&name, SWATCHES[j]) {
-            Ok(()) => {
-                self.reset_editing();
-                self.changed(cx);
-            }
-            Err(e) => self.fail(e, cx),
+        self.defs
+            .recolor(&name, SWATCHES[j])
+            .expect("a row's tag is always in defs.list");
+        self.reset_editing();
+        self.changed(cx);
+    }
+
+    fn delete(&mut self, i: usize, cx: &mut Context<Self>) {
+        let name = self.defs.list[i].name.clone();
+        self.defs
+            .remove(&name)
+            .expect("a row's tag is always in defs.list");
+        let mut tags = Tags::load();
+        tags.remove_tag(&name);
+        tags.save();
+        self.tags = tags;
+        if self.filter == name {
+            self.filter = self
+                .defs
+                .list
+                .first()
+                .map(|d| d.name.clone())
+                .unwrap_or_default();
+        }
+        self.reset_editing();
+        self.changed(cx);
+    }
+
+    fn question(&self, name: &str) -> String {
+        match self.tags.tagged(name).len() {
+            0 => format!("Remove \u{201c}{name}\u{201d}?"),
+            1 => format!("Remove \u{201c}{name}\u{201d} from 1 item?"),
+            n => format!("Remove \u{201c}{name}\u{201d} from {n} items?"),
         }
     }
 
-    fn delete(&mut self, cx: &mut Context<Self>) {
-        let Some(i) = self.confirming else {
-            return;
-        };
-        let name = self.defs.list[i].name.clone();
-        match self.defs.remove(&name) {
-            Ok(()) => {
-                let mut tags = Tags::load();
-                tags.remove_tag(&name);
-                tags.save();
-                self.tags = tags;
-                if self.filter == name {
-                    self.filter = self
-                        .defs
-                        .list
-                        .first()
-                        .map(|d| d.name.clone())
-                        .unwrap_or_default();
-                }
-                self.reset_editing();
-                self.changed(cx);
-            }
-            Err(e) => self.fail(e, cx),
-        }
+    #[cfg(test)]
+    pub fn filter_name(&self) -> &str {
+        &self.filter
+    }
+
+    #[cfg(test)]
+    pub fn tagged_count(&self) -> usize {
+        self.tags.tagged(&self.filter).len()
+    }
+
+    #[cfg(test)]
+    pub fn confirm_question(&self) -> Option<String> {
+        self.confirming
+            .map(|i| self.question(&self.defs.list[i].name))
     }
 
     fn manage_row(
@@ -255,11 +276,7 @@ impl TagsTool {
             ));
         }
         if self.confirming == Some(i) {
-            let question = match self.tags.tagged(&def.name).len() {
-                0 => format!("Remove \u{201c}{}\u{201d}?", def.name),
-                1 => format!("Remove \u{201c}{}\u{201d} from 1 item?", def.name),
-                n => format!("Remove \u{201c}{}\u{201d} from {n} items?", def.name),
-            };
+            let question = self.question(&def.name);
             col = col.child(
                 div()
                     .mx(px(12.0))
@@ -277,7 +294,7 @@ impl TagsTool {
                     .child(
                         button("tag-delete-yes", "Delete", Tone::Danger, p)
                             .debug_selector(|| "tag-delete-yes".to_string())
-                            .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.delete(i, cx))),
                     )
                     .child(
                         button("tag-delete-no", "Cancel", Tone::Plain, p)
@@ -357,6 +374,7 @@ impl Render for TagsTool {
             let col = hex(def.color);
             div()
                 .id(("tag-set", i))
+                .debug_selector(move || format!("tag-set-{i}"))
                 .role(Role::CheckBox)
                 .aria_label(def.name.clone())
                 .aria_toggled(if all { Toggled::True } else { Toggled::False })
@@ -393,6 +411,7 @@ impl Render for TagsTool {
             let name = def.name.clone();
             div()
                 .id(("tag-filter", i))
+                .debug_selector(move || format!("tag-filter-{i}"))
                 .size(px(22.0))
                 .rounded_full()
                 .flex()

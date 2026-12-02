@@ -489,6 +489,7 @@ impl SftpTool {
                                 Tone::Primary,
                                 p,
                             )
+                            .debug_selector(|| "sftp-connect".into())
                             .on_click(cx.listener(|this, _, _, cx| this.connect_form(cx))),
                         ),
                     )
@@ -687,8 +688,8 @@ impl Render for SftpTool {
                     .gap(px(8.0))
                     .child(div().flex_1().min_w_0().child(header("SFTP", subtitle, &p)))
                     .when(self.session.is_some(), |d| {
-                        d.child(button("sftp-open-pane", "Open in Pane", Tone::Plain, &p).on_click(cx.listener(|this, _, _, cx| this.open_in_pane(cx))))
-                            .child(button("sftp-disconnect", "Disconnect", Tone::Plain, &p).on_click(cx.listener(|this, _, _, cx| this.disconnect(cx))))
+                        d.child(button("sftp-open-pane", "Open in Pane", Tone::Plain, &p).debug_selector(|| "sftp-open-pane".into()).on_click(cx.listener(|this, _, _, cx| this.open_in_pane(cx))))
+                            .child(button("sftp-disconnect", "Disconnect", Tone::Plain, &p).debug_selector(|| "sftp-disconnect".into()).on_click(cx.listener(|this, _, _, cx| this.disconnect(cx))))
                     }),
             )
             .when_some(self.fingerprint.clone(), |d, fp| {
@@ -705,15 +706,49 @@ impl Render for SftpTool {
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .text_size(px(12.0))
                                 .text_color(p.text_strong)
                                 .child(format!("First connection to this server. Check that its key fingerprint is SHA256:{fp} before you trust it.")),
                         )
-                        .child(button("sftp-trust", "Trust and connect", Tone::Primary, &p).on_click(cx.listener(|this, _, _, cx| this.trust(cx)))),
+                        .child(button("sftp-trust", "Trust and connect", Tone::Primary, &p).debug_selector(|| "sftp-trust".into()).on_click(cx.listener(|this, _, _, cx| this.trust(cx)))),
                 )
             })
             .child(body)
             .when(self.fingerprint.is_none(), |d| d.children(self.note.clone().map(|(s, e)| status_line(s, e, &p))))
+    }
+}
+
+#[cfg(test)]
+impl SftpTool {
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_form(
+        &mut self,
+        name: &str,
+        host: &str,
+        port: u16,
+        user: &str,
+        secret: &str,
+        use_key: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.form
+            .name
+            .update(cx, |s, cx| s.set_value(name.to_string(), window, cx));
+        self.form
+            .host
+            .update(cx, |s, cx| s.set_value(host.to_string(), window, cx));
+        self.form
+            .port
+            .update(cx, |s, cx| s.set_value(port.to_string(), window, cx));
+        self.form
+            .user
+            .update(cx, |s, cx| s.set_value(user.to_string(), window, cx));
+        self.form
+            .secret
+            .update(cx, |s, cx| s.set_value(secret.to_string(), window, cx));
+        self.form.use_key = use_key;
     }
 }
 

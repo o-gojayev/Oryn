@@ -76,6 +76,22 @@ impl StatsTool {
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.snapshot.as_ref()
     }
+
+    #[cfg(test)]
+    pub fn set_snapshot(&mut self, snapshot: Snapshot) {
+        self.snapshot = Some(snapshot);
+    }
+
+    #[cfg(test)]
+    pub fn lose_sampler(&mut self, reason: &str) {
+        self.sampler = None;
+        self.error = Some(reason.to_string());
+    }
+
+    #[cfg(test)]
+    pub fn tick_for_test(&mut self, cx: &mut Context<Self>) -> bool {
+        self.tick(cx)
+    }
 }
 
 impl Focusable for StatsTool {
@@ -144,13 +160,17 @@ fn section(id: &'static str, title: &'static str, p: &Palette, body: Vec<Div>) -
         .children(body)
 }
 
-fn volume_meter(v: &Volume, p: &Palette) -> Div {
-    let used = v.total.saturating_sub(v.free);
-    let label = if v.removable {
+pub fn volume_label(v: &Volume) -> String {
+    if v.removable {
         format!("{} (removable)", v.name)
     } else {
         v.name.clone()
-    };
+    }
+}
+
+fn volume_meter(v: &Volume, p: &Palette) -> Div {
+    let used = v.total.saturating_sub(v.free);
+    let label = volume_label(v);
     let value = format!(
         "{} / {}  ({:.0}%)",
         fmt_size(Some(used)),

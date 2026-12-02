@@ -150,6 +150,8 @@ impl FileHistoryTool {
         };
         if log.is_empty() {
             return list_box(p)
+                .id("file-history-empty")
+                .debug_selector(|| "file-history-empty".to_string())
                 .child(empty("file-clock", "No commit has changed this file.", p))
                 .into_any_element();
         }
@@ -241,6 +243,8 @@ impl FileHistoryTool {
             None => waiting(p),
             Some(Err(e)) => failed(e, p),
             Some(Ok(lines)) if lines.is_empty() => list_box(p)
+                .id("file-history-no-changes")
+                .debug_selector(|| "file-history-no-changes".to_string())
                 .child(empty(
                     "file-clock",
                     "This file matches HEAD. No changes.",
@@ -471,5 +475,177 @@ impl Render for FileHistoryTool {
             )
             .child(div().flex_1().min_h_0().flex().gap(px(12.0)).child(body))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+
+    use gpui_kit::{AppContext, Entity, TestAppContext};
+
+    use super::{FileHistoryTool, Tab, check_repo};
+    use crate::tools::ToolContext;
+
+    fn context(targets: Vec<PathBuf>) -> ToolContext {
+        ToolContext {
+            dir: PathBuf::new(),
+            other: PathBuf::new(),
+            targets,
+            tag: None,
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn repo_with_file(dir: &Path) -> PathBuf {
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.name", "T"]);
+        git(dir, &["config", "user.email", "t@example.com"]);
+        git(dir, &["config", "commit.gpgsign", "false"]);
+        let file = dir.join("notes.txt");
+        std::fs::write(&file, "hello\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "init"]);
+        file
+    }
+
+    fn loaded(cx: &mut TestAppContext, file: &Path) -> Entity<FileHistoryTool> {
+        let tool = cx.new(|cx| FileHistoryTool::new(&context(vec![file.to_path_buf()]), cx));
+        cx.run_until_parked();
+        tool
+    }
+
+    #[gpui_kit::test]
+    fn two_targets_ask_for_one_file(cx: &mut TestAppContext) {
+        let tool = cx.new(|cx| {
+            FileHistoryTool::new(
+                &context(vec![PathBuf::from("a.txt"), PathBuf::from("b.txt")]),
+                cx,
+            )
+        });
+        cx.update(|cx| {
+            let t = tool.read(cx);
+            assert_eq!(t.message(), Some("Select one file to see its history."));
+            assert!(t.file.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn show_without_a_file_switches_tab_and_loads_nothing(cx: &mut TestAppContext) {
+        let tool = cx.new(|cx| FileHistoryTool::new(&context(Vec::new()), cx));
+        tool.update(cx, |t, cx| t.show(Tab::Blame, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let t = tool.read(cx);
+            assert_eq!(t.tab(), Tab::Blame);
+            assert!(t.blame.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn select_without_a_file_selects_nothing(cx: &mut TestAppContext) {
+        let tool = cx.new(|cx| FileHistoryTool::new(&context(Vec::new()), cx));
+        tool.update(cx, |t, cx| t.select(0, cx));
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(tool.read(cx).selected, None));
+    }
+
+    #[gpui_kit::test]
+    fn select_before_the_history_loads_selects_nothing(cx: &mut TestAppContext) {
+        let tool = cx.new(|cx| FileHistoryTool::new(&context(Vec::new()), cx));
+        tool.update(cx, |t, cx| {
+            t.file = Some(PathBuf::from("notes.txt"));
+            t.select(0, cx);
+            assert_eq!(t.selected, None);
+            assert!(t.shown_task.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn select_past_the_last_commit_keeps_the_current_selection(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = repo_with_file(tmp.path());
+        let tool = loaded(cx, &file);
+        tool.update(cx, |t, cx| t.select(99, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let t = tool.read(cx);
+            assert_eq!(t.selected, Some(0));
+            assert_eq!(t.commits().len(), 1);
+            assert!(t.shown().iter().any(|l| l.text == "hello"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn history_requested_twice_before_it_loads_is_kept_once(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = repo_with_file(tmp.path());
+        let tool = cx.new(|cx| FileHistoryTool::new(&context(Vec::new()), cx));
+        tool.update(cx, |t, cx| {
+            t.file = Some(file.clone());
+            t.show(Tab::History, cx);
+            t.show(Tab::History, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let t = tool.read(cx);
+            assert_eq!(t.commits().len(), 1);
+            assert_eq!(t.selected, Some(0));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_commit_that_cannot_be_read_shows_the_error(cx: &mut TestAppContext) {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = repo_with_file(tmp.path());
+        let tool = loaded(cx, &file);
+        tool.update(cx, |t, cx| {
+            let mut gone = t.commits()[0].clone();
+            gone.id = "0".repeat(40);
+            t.history = Some(Ok(vec![gone]));
+            t.select(0, cx);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let t = tool.read(cx);
+            match &t.shown {
+                Some(Err(e)) => assert!(e.contains("bad object"), "{e}"),
+                other => panic!("expected an error, got {other:?}"),
+            }
+            assert!(t.shown().is_empty());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_tool_without_data_exposes_empty_views(cx: &mut TestAppContext) {
+        let tool = cx.new(|cx| FileHistoryTool::new(&context(Vec::new()), cx));
+        cx.update(|cx| {
+            let t = tool.read(cx);
+            assert!(t.commits().is_empty());
+            assert!(t.shown().is_empty());
+            assert!(t.blame_lines().is_empty());
+            assert!(t.changes().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_bare_file_name_is_checked_in_the_current_folder() {
+        assert_eq!(
+            check_repo(Path::new("notes.txt")),
+            check_repo(Path::new("./notes.txt"))
+        );
     }
 }

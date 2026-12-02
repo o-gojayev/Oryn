@@ -419,6 +419,11 @@ impl GitTool {
         }
         diff_view(&self.diff, "git-diff", p)
     }
+
+    #[cfg(test)]
+    pub fn diff(&self) -> &[DiffLine] {
+        &self.diff
+    }
 }
 
 pub(super) fn diff_view(lines: &[DiffLine], id: &'static str, p: &Palette) -> AnyElement {
@@ -491,7 +496,7 @@ pub(super) fn diff_view(lines: &[DiffLine], id: &'static str, p: &Palette) -> An
 
 const DIFF_LIMIT: usize = 4000;
 
-pub(super) fn diff_cut_text(total: usize) -> String {
+pub(crate) fn diff_cut_text(total: usize) -> String {
     format!(
         "Showing the first {DIFF_LIMIT} of {total} lines. Open the file in an editor to see the rest."
     )
