@@ -272,7 +272,7 @@ impl<'a> CopyEngine<'a> {
             .and_then(|_| self.verify(src, &staged))
             .and_then(|_| {
                 preserve_metadata(meta, &staged);
-                fs::rename(&staged, dst).map_err(CopyError::from)
+                put_in_place(&staged, dst).map_err(CopyError::from)
             });
         if let Err(error) = swapped {
             let _ = fs::remove_file(&staged);
@@ -440,6 +440,28 @@ fn preserve_metadata(src_meta: &fs::Metadata, dst: &Path) {
 
 fn staged_path(dst: &Path) -> PathBuf {
     dst.with_file_name(format!(".{:.60}.oryn-part", CopyEngine::name_of(dst)))
+}
+
+#[cfg(not(windows))]
+fn put_in_place(staged: &Path, dst: &Path) -> std::io::Result<()> {
+    fs::rename(staged, dst)
+}
+
+#[cfg(windows)]
+fn put_in_place(staged: &Path, dst: &Path) -> std::io::Result<()> {
+    let locked = fs::symlink_metadata(dst)
+        .ok()
+        .filter(|m| m.is_file() && m.permissions().readonly())
+        .map(|m| m.permissions());
+    let Some(locked) = locked else {
+        return fs::rename(staged, dst);
+    };
+    let mut open = locked.clone();
+    open.set_readonly(false);
+    fs::set_permissions(dst, open)?;
+    fs::rename(staged, dst).inspect_err(|_| {
+        let _ = fs::set_permissions(dst, locked);
+    })
 }
 
 #[cfg(unix)]
@@ -1249,7 +1271,7 @@ mod tests {
     }
 
     #[test]
-    fn a_read_only_target_is_replaced_or_kept_and_never_lost() {
+    fn a_read_only_target_is_replaced() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
         let dst = tmp.path().join("dst");
@@ -1265,11 +1287,42 @@ mod tests {
         let (result, _) = CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src)
             .run_detailed(&src.join("f.txt"), &dst.join("f.txt"));
 
-        let kept = fs::read(dst.join("f.txt")).unwrap();
-        assert!(kept == b"incoming" || kept == b"old");
-        assert_eq!(kept == b"incoming", result.is_ok());
-        assert_eq!(names_in(&dst), ["f.txt"]);
-        #[cfg(not(windows))]
         assert!(result.is_ok());
+        assert_eq!(fs::read(dst.join("f.txt")).unwrap(), b"incoming");
+        assert_eq!(names_in(&dst), ["f.txt"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_target_in_use_stays_as_it_was() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("f.txt"), b"incoming").unwrap();
+        fs::write(dst.join("f.txt"), b"old").unwrap();
+        let mut perms = fs::metadata(dst.join("f.txt")).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(dst.join("f.txt"), perms).unwrap();
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(dst.join("f.txt"))
+            .unwrap();
+        let sink = TestSink::default();
+
+        let (result, _) = CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src)
+            .run_detailed(&src.join("f.txt"), &dst.join("f.txt"));
+        drop(held);
+
+        assert!(matches!(result, Err(CopyError::Failed(_))));
+        assert_eq!(fs::read(dst.join("f.txt")).unwrap(), b"old");
+        assert!(fs::metadata(dst.join("f.txt"))
+            .unwrap()
+            .permissions()
+            .readonly());
+        assert_eq!(names_in(&dst), ["f.txt"]);
     }
 }
