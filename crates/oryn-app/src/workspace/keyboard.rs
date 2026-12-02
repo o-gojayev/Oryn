@@ -1,4 +1,4 @@
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -30,12 +30,6 @@ impl Keyboard {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search commands or keys"));
-        cx.subscribe_in(&search, window, |_, _, ev: &InputEvent, _, cx| {
-            if matches!(ev, InputEvent::Change) {
-                cx.notify();
-            }
-        })
-        .detach();
         Self {
             search,
             recording: None,
@@ -50,16 +44,8 @@ impl Keyboard {
 }
 
 impl Workspace {
-    fn start_recording(
-        &mut self,
-        label: &'static str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn start_recording(&mut self, label: &'static str, cx: &mut Context<Self>) {
         self.keyboard.clash = None;
-        if let Some(focus) = &self.settings_open {
-            window.focus(focus, cx);
-        }
         let this = cx.weak_entity();
         let capture = cx.intercept_keystrokes(move |event, _, cx| {
             cx.stop_propagation();
@@ -98,23 +84,23 @@ impl Workspace {
         }
     }
 
-    fn replace_clash(&mut self, cx: &mut Context<Self>) {
-        if let Some(Clash {
-            label,
-            other,
-            chord,
-        }) = self.keyboard.clash.take()
-        {
-            let os = cx.platform_info().os;
-            self.edit_keymap(cx, |keymap| {
-                let rest = keys_of(other, keymap)
-                    .into_iter()
-                    .filter(|k| !same_keys(k, &chord, os))
-                    .collect();
-                keymap.set(other, rest);
-                keymap.set(label, vec![chord]);
-            });
-        }
+    fn replace_clash(
+        &mut self,
+        label: &'static str,
+        other: &'static str,
+        chord: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.keyboard.clash = None;
+        let os = cx.platform_info().os;
+        self.edit_keymap(cx, |keymap| {
+            let rest = keys_of(other, keymap)
+                .into_iter()
+                .filter(|k| !same_keys(k, &chord, os))
+                .collect();
+            keymap.set(other, rest);
+            keymap.set(label, vec![chord]);
+        });
     }
 
     fn edit_keymap(
@@ -156,89 +142,88 @@ impl Workspace {
         let os = cx.platform_info().os;
         let query = self.keyboard.search.read(cx).value().to_lowercase();
         let recording = self.keyboard.recording.as_ref().map(|r| r.label);
-        let rows =
-            COMMANDS
-                .iter()
-                .enumerate()
-                .map(|(ix, c)| {
-                    let keys = keys_of(c.1, keymap);
-                    let shown = keys
-                        .iter()
-                        .map(|k| show_keys(k, os))
-                        .collect::<Vec<_>>()
-                        .join(" / ");
-                    (ix, c.1, shown)
-                })
-                .filter(|(_, label, shown)| {
-                    label.to_lowercase().contains(&query) || shown.to_lowercase().contains(&query)
-                })
-                .map(|(ix, label, shown)| {
-                    let text = if recording == Some(label) {
-                        "Press keys\u{2026}"
-                    } else if shown.is_empty() {
-                        "None"
-                    } else {
-                        &shown
-                    };
-                    div()
-                        .id(("keys-row", ix))
-                        .debug_selector(|| format!("keys-row-{label}"))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .py(px(4.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .truncate()
-                                .text_size(px(13.0))
-                                .text_color(p.text_strong)
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .id(("keys-bind", ix))
-                                .debug_selector(|| format!("keys-bind-{label}"))
-                                .role(Role::Button)
-                                .aria_label(format!("Shortcut for {label}"))
-                                .min_w(px(110.0))
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(6.0))
-                                .bg(white_alpha(if recording == Some(label) {
-                                    0.18
-                                } else {
-                                    0.08
-                                }))
-                                .text_size(px(12.0))
-                                .text_color(if shown.is_empty() {
-                                    p.text_muted
-                                } else {
-                                    p.text
-                                })
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.start_recording(label, w, cx)
-                                }))
-                                .child(text.to_string()),
-                        )
-                        .child(div().w(px(48.0)).when(keymap.get(label).is_some(), |d| {
-                            d.child(
-                                div()
-                                    .id(("keys-reset", ix))
-                                    .debug_selector(|| format!("keys-reset-{label}"))
-                                    .role(Role::Button)
-                                    .aria_label(format!("Reset {label}"))
-                                    .text_size(px(12.0))
-                                    .text_color(p.accent)
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.edit_keymap(cx, |keymap| keymap.reset(label))
-                                    }))
-                                    .child("Reset"),
+        let rows = COMMANDS
+            .iter()
+            .enumerate()
+            .map(|(ix, c)| {
+                let keys = keys_of(c.1, keymap);
+                let shown = keys
+                    .iter()
+                    .map(|k| show_keys(k, os))
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                (ix, c.1, shown)
+            })
+            .filter(|(_, label, shown)| {
+                label.to_lowercase().contains(&query) || shown.to_lowercase().contains(&query)
+            })
+            .map(|(ix, label, shown)| {
+                let text = if recording == Some(label) {
+                    "Press keys\u{2026}"
+                } else if shown.is_empty() {
+                    "None"
+                } else {
+                    &shown
+                };
+                div()
+                    .id(("keys-row", ix))
+                    .debug_selector(|| format!("keys-row-{label}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .py(px(4.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .truncate()
+                            .text_size(px(13.0))
+                            .text_color(p.text_strong)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .id(("keys-bind", ix))
+                            .debug_selector(|| format!("keys-bind-{label}"))
+                            .role(Role::Button)
+                            .aria_label(format!("Shortcut for {label}"))
+                            .min_w(px(110.0))
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(6.0))
+                            .bg(white_alpha(if recording == Some(label) {
+                                0.18
+                            } else {
+                                0.08
+                            }))
+                            .text_size(px(12.0))
+                            .text_color(if shown.is_empty() {
+                                p.text_muted
+                            } else {
+                                p.text
+                            })
+                            .cursor_pointer()
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.start_recording(label, cx)),
                             )
-                        }))
-                });
+                            .child(text.to_string()),
+                    )
+                    .child(div().w(px(48.0)).when(keymap.get(label).is_some(), |d| {
+                        d.child(
+                            div()
+                                .id(("keys-reset", ix))
+                                .debug_selector(|| format!("keys-reset-{label}"))
+                                .role(Role::Button)
+                                .aria_label(format!("Reset {label}"))
+                                .text_size(px(12.0))
+                                .text_color(p.accent)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.edit_keymap(cx, |keymap| keymap.reset(label))
+                                }))
+                                .child("Reset"),
+                        )
+                    }))
+            });
         let clash = self.keyboard.clash.as_ref().map(|c| {
             div()
                 .id("keys-clash")
@@ -277,7 +262,12 @@ impl Workspace {
                                 .text_size(px(12.5))
                                 .text_color(p.on_accent)
                                 .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.replace_clash(cx)))
+                                .on_click(cx.listener({
+                                    let (label, other, chord) = (c.label, c.other, c.chord.clone());
+                                    move |this, _, _, cx| {
+                                        this.replace_clash(label, other, chord.clone(), cx)
+                                    }
+                                }))
                                 .child("Replace"),
                         )
                         .child(

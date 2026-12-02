@@ -554,3 +554,69 @@ impl Workspace {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, MenuCtx, entries};
+
+    fn ctx() -> MenuCtx {
+        MenuCtx {
+            on_item: true,
+            on_dir: false,
+            archive: false,
+            inside_archive: false,
+            favorite: false,
+            can_paste: false,
+        }
+    }
+
+    fn labels(m: &MenuCtx) -> Vec<&'static str> {
+        entries(m)
+            .into_iter()
+            .filter_map(|e| match e {
+                Entry::Item { label, .. } => Some(label),
+                Entry::Separator => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_favourite_folder_offers_to_be_removed() {
+        let folder = MenuCtx {
+            on_dir: true,
+            ..ctx()
+        };
+        assert!(labels(&folder).contains(&"Add to Favourites"));
+        let favourite = MenuCtx {
+            favorite: true,
+            ..folder
+        };
+        assert!(labels(&favourite).contains(&"Remove from Favourites"));
+    }
+
+    #[test]
+    fn paste_shows_only_when_something_was_copied() {
+        assert!(!labels(&ctx()).contains(&"Paste"));
+        let copied = MenuCtx {
+            can_paste: true,
+            ..ctx()
+        };
+        assert!(labels(&copied).contains(&"Paste"));
+        let empty_space = MenuCtx {
+            on_item: false,
+            can_paste: true,
+            ..ctx()
+        };
+        assert!(labels(&empty_space).contains(&"Paste"));
+    }
+
+    #[test]
+    fn an_archive_offers_extract_here() {
+        assert!(!labels(&ctx()).contains(&"Extract Here"));
+        let zip = MenuCtx {
+            archive: true,
+            ..ctx()
+        };
+        assert!(labels(&zip).contains(&"Extract Here"));
+    }
+}
