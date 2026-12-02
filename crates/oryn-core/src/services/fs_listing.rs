@@ -16,6 +16,7 @@ pub struct ListItem {
     pub stamp: i128,
     pub cloud: CloudState,
     pub link: LinkState,
+    pub hidden: bool,
 }
 
 pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
@@ -79,6 +80,8 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
             (true, false) => LinkState::Broken,
         };
 
+        let hidden = crate::hidden::is_hidden(&name, link_meta.as_ref());
+
         let cloud = match (&link_meta, is_dir) {
             (Some(m), false) => cloud::state_of(&entry.path(), m),
             _ => CloudState::Local,
@@ -93,6 +96,7 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
                 stamp,
                 cloud,
                 link,
+                hidden,
             });
         } else {
             files.push(ListItem {
@@ -103,6 +107,7 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
                 stamp,
                 cloud,
                 link,
+                hidden,
             });
         }
     }
@@ -137,6 +142,7 @@ pub fn list_flat_branch(root: &Path, max_items: usize) -> ServiceResult<Vec<List
                 .unwrap_or_default();
 
             files.push(ListItem {
+                hidden: crate::hidden::is_hidden(&name, meta.as_ref()),
                 name,
                 is_dir: false,
                 size,

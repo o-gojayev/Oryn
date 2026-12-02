@@ -106,6 +106,7 @@ fn flat_row(file: FlatFile) -> Row {
         cloud: CloudState::Local,
         link: LinkState::None,
         media: None,
+        hidden: false,
     }
 }
 
@@ -138,6 +139,7 @@ pub struct Row {
     pub cloud: CloudState,
     pub link: LinkState,
     pub media: Option<MediaValue>,
+    pub hidden: bool,
 }
 
 impl ArrangeEntry for Row {
@@ -361,6 +363,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
             .read_dir(&path.to_string_lossy())?
             .into_iter()
             .map(|it| Row {
+                hidden: oryn_core::hidden::is_hidden(&it.base, None),
                 name: it.base.into(),
                 is_dir: it.is_dir,
                 is_parent: false,
@@ -389,6 +392,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
             cloud: it.cloud,
             link: it.link,
             media: None,
+            hidden: it.hidden,
         })
         .collect())
 }
@@ -893,7 +897,8 @@ impl FilePane {
         }
         if matches!(self.order.field, SortField::Dimensions | SortField::Length) {
             let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-            self.apply_filter(current.as_deref(), cx);
+            self.arrange_in_place(current.as_deref());
+            self.reset_columns(cx);
         }
         cx.notify();
     }
@@ -1183,7 +1188,8 @@ impl FilePane {
             }
             if self.order.field == SortField::Size {
                 let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-                self.apply_filter(current.as_deref(), cx);
+                self.arrange_in_place(current.as_deref());
+                self.reset_columns(cx);
             }
             cx.notify();
         }
@@ -1267,7 +1273,7 @@ impl FilePane {
         match outcome {
             Ok(mut items) => {
                 if !self.show_hidden {
-                    items.retain(|r| !r.name.starts_with('.'));
+                    items.retain(|r| !r.hidden);
                 }
                 let mut rows = Vec::with_capacity(items.len() + 1);
                 if path.parent().is_some() && !at_server_root(&path) {
@@ -1283,6 +1289,7 @@ impl FilePane {
                         cloud: CloudState::Local,
                         link: LinkState::None,
                         media: None,
+                        hidden: false,
                     });
                 }
                 rows.extend(items);
@@ -1332,7 +1339,26 @@ impl FilePane {
         self.pending.as_deref().unwrap_or(&self.path)
     }
 
+    fn arrange_in_place(&mut self, keep: Option<&str>) {
+        let anchor = self
+            .marker
+            .anchor()
+            .and_then(|i| self.rows.get(i))
+            .map(|r| r.name.clone());
+        self.arrange_rows(keep);
+        let anchor = anchor.and_then(|n| self.rows.iter().position(|r| r.name == n));
+        self.marker.move_anchor(anchor);
+    }
+
     fn apply_filter(&mut self, focus_name: Option<&str>, cx: &mut Context<Self>) {
+        self.arrange_rows(focus_name);
+        self.marker.reset();
+        self.scroll
+            .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
+        self.reset_columns(cx);
+    }
+
+    fn arrange_rows(&mut self, focus_name: Option<&str>) {
         let order = arrange(
             &self.all_rows,
             &self.filter,
@@ -1347,10 +1373,6 @@ impl FilePane {
         self.cursor = focus_name
             .and_then(|n| self.rows.iter().position(|r| r.name.as_ref() == n))
             .unwrap_or(0);
-        self.marker.reset();
-        self.scroll
-            .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
-        self.reset_columns(cx);
     }
 
     pub fn toggle_type(&mut self, kind: FileType, cx: &mut Context<Self>) {
@@ -1585,7 +1607,10 @@ impl FilePane {
         self.col_ix = want.min(self.columns.len() - 1);
     }
 
-    fn push_column(&mut self, path: PathBuf, rows: Vec<Row>, cx: &mut Context<Self>) {
+    fn push_column(&mut self, path: PathBuf, mut rows: Vec<Row>, cx: &mut Context<Self>) {
+        if !self.show_hidden {
+            rows.retain(|r| !r.hidden);
+        }
         let mut col = Column::new(path, self.arranged(rows));
         if let Some((_, sel)) = self.column_kept.iter().find(|(p, _)| *p == col.path) {
             col.selection = sel.clone();
@@ -1814,7 +1839,7 @@ impl FilePane {
         let in_columns = self.view == ViewMode::Columns && ci > 0;
         match self.columns.get_mut(ci) {
             Some(col) if in_columns => (&col.rows, &mut col.selection),
-            _ => (&self.all_rows, &mut self.selection),
+            _ => (&self.rows, &mut self.selection),
         }
     }
 
@@ -1947,7 +1972,7 @@ impl FilePane {
                     .map(str::to_string)
                     .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
                 if !self.show_hidden {
-                    items.retain(|r| !r.name.starts_with('.'));
+                    items.retain(|r| !r.hidden);
                 }
                 let mut rows = Vec::with_capacity(items.len() + 1);
                 if let Some(parent) = self.all_rows.first().filter(|r| r.is_parent) {
@@ -1955,11 +1980,13 @@ impl FilePane {
                 }
                 rows.extend(items);
                 self.all_rows = rows;
+                self.error = None;
                 self.apply_cached_sizes(cx);
                 self.apply_cached_media(cx);
                 self.selection.retain(&self.all_rows);
+                self.marker.retain(&self.all_rows);
                 let old = self.cursor;
-                self.apply_filter(keep.as_deref(), cx);
+                self.arrange_in_place(keep.as_deref());
                 let found = keep
                     .as_deref()
                     .is_some_and(|k| self.rows.iter().any(|r| r.name.as_ref() == k));
@@ -1967,7 +1994,11 @@ impl FilePane {
                     self.cursor = old.min(self.rows.len() - 1);
                     self.scroll
                         .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
+                } else if focus.is_some() {
+                    self.scroll
+                        .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
                 }
+                self.reset_columns(cx);
             }
             Err(err) => self.error = Some(format!("Can't open this folder: {err}").into()),
         }
@@ -2588,7 +2619,7 @@ impl FilePane {
         let (rows, selection) = self.marks_mut();
         let sum = selection.summary(rows);
         if sum.sel_count == sum.total_files + sum.total_dirs {
-            selection.clear();
+            selection.deselect_all(rows);
         } else {
             selection.select_all(rows);
         }
@@ -3000,7 +3031,6 @@ impl FilePane {
                                     .gap(px(TILE_GAP))
                                     .px(px(GRID_PAD))
                                     .pb(px(TILE_GAP))
-                                    .when(line == 0, |d| d.pt(px(GRID_PAD)))
                                     .children(
                                         (start..end)
                                             .map(|ix| this.render_tile(ix, tile_w, active, &p, cx)),
@@ -3010,6 +3040,7 @@ impl FilePane {
                     }),
                 )
                 .track_scroll(&self.scroll)
+                .pt(px(GRID_PAD))
                 .size_full(),
             )
             .into_any_element()
