@@ -792,7 +792,7 @@ impl Workspace {
         }
         let pane = self.active_pane().read(cx);
         let dir = pane.op_dir();
-        let Some((old, _)) = pane.cursor_entry() else {
+        let Some((old, is_dir)) = pane.cursor_entry() else {
             return self.notify_active("Put the cursor on a file first.".into(), cx);
         };
         let rel = Path::new(&old);
@@ -805,6 +805,9 @@ impl Workspace {
             .map_or(old.clone(), |n| n.to_string_lossy().into_owned());
         let value = old.clone();
         self.open_dialog(Dialog::Rename { dir, old }, &value, w, cx);
+        if !is_dir {
+            self.select_stem(&value, cx);
+        }
     }
 
     pub(super) fn new_folder(&mut self, _: &NewFolder, w: &mut Window, cx: &mut Context<Self>) {

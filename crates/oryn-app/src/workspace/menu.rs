@@ -115,6 +115,10 @@ fn read_image(path: &std::path::Path, format: Format) -> std::io::Result<(Image,
     Ok((Image::from_bytes(format, bytes), size))
 }
 
+fn menu_keys(keys: &str, mac: bool) -> String {
+    keys.replace("Shift+", ["Shift+", "\u{21e7}"][mac as usize])
+}
+
 pub(super) struct MenuCtx {
     pub on_item: bool,
     pub on_dir: bool,
@@ -183,7 +187,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 Entry::Separator,
                 item("copy", "Copy to Other Pane", "F5", CopyToOther),
                 item("folder-input", "Move to Other Pane", "F6", MoveToOther),
-                item("copy-plus", "Duplicate", "\u{21e7}F5", DuplicateItems),
+                item("copy-plus", "Duplicate", "Shift+F5", DuplicateItems),
                 item("link", "Make Link", "", MakeLink),
                 item("pencil", "Rename", "F2", RenameItem),
                 item("text-cursor-input", "Batch Rename\u{2026}", "", MultiRename),
@@ -232,7 +236,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 danger(
                     "archive-x",
                     "Delete Permanently",
-                    "\u{21e7}Del",
+                    "Shift+Del",
                     DeletePermanently,
                 ),
                 Entry::Separator,
@@ -242,7 +246,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
     if !m.inside_archive {
         v.extend([
             item("folder-plus", "New Folder", "F7", NewFolder),
-            item("file-plus", "New File", "\u{21e7}F7", NewFile),
+            item("file-plus", "New File", "Shift+F7", NewFile),
         ]);
         if m.can_paste && !m.on_item {
             v.push(item("clipboard-paste", "Paste", "", PasteItems));
@@ -357,7 +361,7 @@ fn more_entries(m: &MoreCtx) -> Vec<Entry> {
         ),
         Entry::Separator,
         item("folder-plus", "New Folder", "F7", NewFolder),
-        item("file-plus", "New File", "\u{21e7}F7", NewFile),
+        item("file-plus", "New File", "Shift+F7", NewFile),
         if m.favorite {
             item(
                 "star-off",
@@ -837,6 +841,21 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn menu_item_keys(&self) -> Vec<(String, String)> {
+        self.menu
+            .iter()
+            .flat_map(|m| m.entries.iter())
+            .filter_map(|e| match e {
+                Entry::Item { label, keys, .. } => Some((
+                    label.to_string(),
+                    menu_keys(keys, cfg!(target_os = "macos")),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     pub fn menu_selected(&self) -> Option<usize> {
         self.menu.as_ref()?.selected
     }
@@ -961,7 +980,7 @@ impl Workspace {
                                     .pl(px(10.0))
                                     .text_size(px(11.0))
                                     .text_color(if selected { hot } else { p.text_muted })
-                                    .child(*keys),
+                                    .child(menu_keys(keys, cfg!(target_os = "macos"))),
                             )
                         })
                         .into_any_element()
