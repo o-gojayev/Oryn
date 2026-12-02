@@ -5,6 +5,7 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::batch::BatchKind;
+use oryn_core::copy_contents::{Format, Plan, plan as copy_plan};
 use oryn_core::path_format::{PathFormat, format_many};
 use oryn_core::recent::{Reason, RecentKind};
 use oryn_core::tools::launch::Os;
@@ -58,6 +59,19 @@ fn danger(
         danger: true,
         action: Box::new(action),
     }
+}
+
+fn read_image(path: &std::path::Path, format: Format) -> std::io::Result<(Image, (u32, u32))> {
+    let bytes = std::fs::read(path)?;
+    let size = image::image_dimensions(path).map_err(std::io::Error::other)?;
+    let format = match format {
+        Format::Png => ImageFormat::Png,
+        Format::Jpeg => ImageFormat::Jpeg,
+        Format::Gif => ImageFormat::Gif,
+        Format::Webp => ImageFormat::Webp,
+        Format::Bmp => ImageFormat::Bmp,
+    };
+    Ok((Image::from_bytes(format, bytes), size))
 }
 
 pub(super) struct MenuCtx {
@@ -128,6 +142,11 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
             v.extend([
                 item("clipboard", "Copy Path", "", CopyPath),
                 item("clipboard", "Copy Path As\u{2026}", "", CopyPathAs),
+            ]);
+            if !m.on_dir {
+                v.push(item("clipboard", "Copy Contents", "", CopyContents));
+            }
+            v.extend([
                 item("tag", "Tags\u{2026}", "", ShowTags),
                 item("hash", "Checksums", "", ShowChecksums),
             ]);
@@ -583,6 +602,36 @@ impl Workspace {
         self.active_pane()
             .clone()
             .update(cx, |p, cx| p.report(notice, cx));
+    }
+
+    pub(super) fn copy_contents(
+        &mut self,
+        _: &CopyContents,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.active_pane().read(cx);
+        if pane.in_archive() || pane.in_remote() {
+            return self.report("Copy Contents works on files in local folders.".into(), cx);
+        }
+        let notice = match copy_plan(&pane.targets()) {
+            Plan::Text { text, lines } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                match lines {
+                    1 => "Copied 1 line".to_string(),
+                    n => format!("Copied {n} lines"),
+                }
+            }
+            Plan::Image { path, format } => match read_image(&path, format) {
+                Ok((image, (w, h))) => {
+                    cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                    format!("Copied image {w}\u{d7}{h}")
+                }
+                Err(e) => format!("Could not read the image: {e}"),
+            },
+            Plan::Refuse(message) => message,
+        };
+        self.report(notice, cx);
     }
 
     #[cfg(test)]

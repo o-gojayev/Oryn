@@ -7,6 +7,7 @@ pub mod clash;
 pub mod closed_tabs;
 pub mod cloud;
 pub mod compare;
+pub mod copy_contents;
 pub mod disk_space;
 pub mod eject;
 pub mod events;

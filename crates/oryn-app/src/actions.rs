@@ -56,6 +56,7 @@ actions!(
         Redo,
         CopyPath,
         CopyPathAs,
+        CopyContents,
         CopyPathName,
         CopyPathStem,
         CopyPathParent,
