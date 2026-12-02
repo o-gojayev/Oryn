@@ -2152,15 +2152,22 @@ impl FilePane {
             .duration_since(self.type_epoch)
             .as_millis() as u64;
         let typed = self.type_buf.push(c, now);
-        let rows: Vec<usize> = (0..self.rows.len())
-            .filter(|&ix| !self.rows[ix].is_parent)
-            .collect();
-        let names: Vec<&str> = rows.iter().map(|&ix| self.rows[ix].name.as_ref()).collect();
-        let at = rows.iter().position(|&ix| ix == self.cursor).unwrap_or(0);
+        let columns = self.view == ViewMode::Columns;
+        let (list, current) = match self.columns.get(self.col_ix).filter(|_| columns) {
+            Some(col) => (&col.rows, col.cursor),
+            None => (&self.rows, Some(self.cursor)),
+        };
+        let rows: Vec<usize> = (0..list.len()).filter(|&ix| !list[ix].is_parent).collect();
+        let names: Vec<&str> = rows.iter().map(|&ix| list[ix].name.as_ref()).collect();
+        let at = rows.iter().position(|&ix| Some(ix) == current).unwrap_or(0);
         let hit = type_jump::jump(&names, &typed, at).map(|k| rows[k]);
         self.type_miss = hit.is_none();
         if let Some(ix) = hit {
-            self.set_cursor(ix, cx);
+            if columns {
+                self.col_select(self.col_ix, ix, cx);
+            } else {
+                self.set_cursor(ix, cx);
+            }
             self.reset_anchor();
         }
         self.type_clear = Some(cx.spawn(async move |this, cx| {

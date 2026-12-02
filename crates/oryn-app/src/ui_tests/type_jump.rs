@@ -187,3 +187,37 @@ fn keys_without_a_character_are_not_typed(cx: &mut TestAppContext) {
     assert!(!badge(cx, window, "type-jump-badge"));
     assert!(!badge(cx, window, "type-jump-miss"));
 }
+
+fn cursor_file_name(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .read(cx)
+            .cursor_file()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+    })
+}
+
+#[gpui_kit::test]
+fn in_columns_view_typing_moves_the_active_column(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = folder();
+    let sub = a.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    for name in ["apple.txt", "banana.txt", "blueberry.txt", "cherry.txt"] {
+        std::fs::write(sub.join(name), "x").unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ViewColumns);
+    click(cx, window, "col-0-sub");
+    click(cx, window, "col-1-apple.txt");
+    assert_eq!(cursor_file_name(cx, &ws).as_deref(), Some("apple.txt"));
+    type_keys(cx, window, "b");
+    assert_eq!(cursor_file_name(cx, &ws).as_deref(), Some("banana.txt"));
+    type_keys(cx, window, "b");
+    assert_eq!(cursor_file_name(cx, &ws).as_deref(), Some("blueberry.txt"));
+    type_keys(cx, window, "q");
+    assert_eq!(cursor_file_name(cx, &ws).as_deref(), Some("blueberry.txt"));
+    assert!(badge(cx, window, "type-jump-miss"));
+    assert_eq!(cursor_name(cx, &ws), "sub");
+}
