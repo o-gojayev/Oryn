@@ -161,8 +161,8 @@ fn not_in_trash(path: &Path) -> String {
 #[cfg(not(target_os = "macos"))]
 fn find_in_trash(path: &Path, since: i64) -> Result<trash::TrashItem, String> {
     let wanted = resolved(path);
-    trash::os_limited::list()
-        .map_err(|e| e.to_string())?
+    let items = trash::os_limited::list().map_err(|e| e.to_string())?;
+    items
         .into_iter()
         .filter(|i| i.time_deleted >= since && same_path(&resolved(&i.original_path()), &wanted))
         .max_by_key(|i| i.time_deleted)
@@ -858,6 +858,15 @@ mod tests {
         );
         let err = j.undo().unwrap_err();
         assert!(err.contains("Trash"), "{err}");
+    }
+
+    #[test]
+    fn a_name_that_differs_only_in_case_and_is_listed_is_not_an_alias() {
+        let t = tmp();
+        let upper = t.path().join("Case.txt");
+        fs::write(&upper, "a").unwrap();
+        fs::write(t.path().join("case.txt"), "b").unwrap();
+        assert!(!is_case_alias(&upper, &t.path().join("case.txt")));
     }
 
     #[test]
