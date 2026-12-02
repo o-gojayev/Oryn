@@ -24,8 +24,8 @@ fn normalize_parent(p: &Path) -> PathBuf {
 }
 
 pub fn rename(src: &str, dst: &str) -> ServiceResult<()> {
-    let src_clean = src.trim_end_matches(['/', '\\']);
-    let dst_clean = dst.trim_end_matches(['/', '\\']);
+    let src_clean = src.trim_end_matches(std::path::is_separator);
+    let dst_clean = dst.trim_end_matches(std::path::is_separator);
     let src_path = Path::new(src_clean);
     let dst_path = Path::new(dst_clean);
 
@@ -208,6 +208,25 @@ mod tests {
 
         let trailing_dot = dir.path().join("name.");
         assert!(rename(file.to_str().unwrap(), trailing_dot.to_str().unwrap()).is_err());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_trailing_backslash_is_part_of_the_name_on_macos_and_linux() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("a\\"), "back").unwrap();
+        fs::write(dir.path().join("a"), "plain").unwrap();
+
+        let back = dir.path().join("a\\");
+        let b = dir.path().join("b");
+        rename(back.to_str().unwrap(), b.to_str().unwrap()).unwrap();
+        assert_eq!(listed(dir.path()), ["a", "b"]);
+        assert_eq!(fs::read_to_string(dir.path().join("a")).unwrap(), "plain");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "back");
+
+        let draft = dir.path().join("draft\\");
+        rename(b.to_str().unwrap(), draft.to_str().unwrap()).unwrap();
+        assert_eq!(listed(dir.path()), ["a", "draft\\"]);
     }
 
     fn listed(dir: &Path) -> Vec<String> {

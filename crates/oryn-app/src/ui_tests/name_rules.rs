@@ -122,34 +122,76 @@ fn new_file_and_folder_accept_names_that_only_windows_refuses(cx: &mut TestAppCo
     assert!(a.join("draft.").is_dir());
 }
 
+fn batch_new_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    cx.update(|cx| ws.read(cx).batch_new_names_for_test(cx))
+}
+
 #[cfg(windows)]
 #[gpui_kit::test]
-fn batch_rename_marks_windows_refused_names_and_keeps_apply_off(cx: &mut TestAppContext) {
+fn batch_rename_refuses_windows_names_and_applies_a_valid_one(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("plain"), "body").unwrap();
     let (window, ws) = open(cx, &a, &b);
+
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, crate::actions::MultiRename);
-    for new in ["what?.txt", "CON.txt", "draft."] {
-        set_batch_rule(cx, window, &ws, "notes.txt", new);
+    for (replace, preview) in [("what?", "what?.txt"), ("CON", "CON.txt")] {
+        set_batch_rule(cx, window, &ws, "notes", replace);
+        assert_eq!(batch_new_names(cx, &ws), [preview]);
         assert_eq!(batch_problems(cx, &ws), vec!["invalid name"]);
         click(cx, window, "batch-apply");
         assert!(batch_open(cx, &ws));
-        assert_eq!(listed(&a), ["notes.txt"]);
+        assert_eq!(listed(&a), ["notes.txt", "plain"]);
+    }
+    set_batch_rule(cx, window, &ws, "notes", "fine");
+    assert_eq!(batch_new_names(cx, &ws), ["fine.txt"]);
+    assert!(batch_problems(cx, &ws).is_empty());
+    click(cx, window, "batch-apply");
+    assert!(!batch_open(cx, &ws));
+    assert_eq!(listed(&a), ["fine.txt", "plain"]);
+
+    send(cx, window, crate::actions::CancelPrompt);
+    cursor_to(cx, &ws, "plain");
+    send(cx, window, crate::actions::MultiRename);
+    for (replace, preview) in [("draft.", "draft."), ("CON", "CON")] {
+        set_batch_rule(cx, window, &ws, "plain", replace);
+        assert_eq!(batch_new_names(cx, &ws), [preview]);
+        assert_eq!(batch_problems(cx, &ws), vec!["invalid name"]);
+        click(cx, window, "batch-apply");
+        assert!(batch_open(cx, &ws));
+        assert_eq!(listed(&a), ["fine.txt", "plain"]);
+        send(cx, window, crate::actions::CancelPrompt);
+        cursor_to(cx, &ws, "plain");
+        send(cx, window, crate::actions::MultiRename);
     }
 }
 
 #[cfg(not(windows))]
 #[gpui_kit::test]
-fn batch_rename_accepts_names_that_only_windows_refuses(cx: &mut TestAppContext) {
+fn batch_rename_applies_names_that_only_windows_refuses(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("plain"), "body").unwrap();
+    std::fs::write(a.join("plain2"), "other").unwrap();
     let (window, ws) = open(cx, &a, &b);
-    cursor_to(cx, &ws, "notes.txt");
-    send(cx, window, crate::actions::MultiRename);
-    assert!(batch_open(cx, &ws));
-    for new in ["what?.txt", "a: b.txt", "CON", "draft.", "a\\b", "a\u{7}b"] {
-        set_batch_rule(cx, window, &ws, "notes.txt", new);
+    for (from, find, replace, to) in [
+        ("notes.txt", "notes", "what?", "what?.txt"),
+        ("plain", "plain", "draft.", "draft."),
+        ("plain2", "plain2", "CON", "CON"),
+    ] {
+        cursor_to(cx, &ws, from);
+        send(cx, window, crate::actions::MultiRename);
+        set_batch_rule(cx, window, &ws, find, replace);
+        assert_eq!(batch_new_names(cx, &ws), [to]);
         assert!(batch_problems(cx, &ws).is_empty());
+        click(cx, window, "batch-apply");
+        assert!(!batch_open(cx, &ws));
     }
+    assert_eq!(listed(&a), ["CON", "draft.", "what?.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(a.join("what?.txt")).unwrap(),
+        "hello"
+    );
+    assert_eq!(std::fs::read_to_string(a.join("draft.")).unwrap(), "body");
 }

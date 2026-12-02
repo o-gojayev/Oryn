@@ -206,7 +206,7 @@ pub fn validate_name_for(name: &str, os: Os) -> Result<&str, String> {
     if name.contains('/') {
         return Err("Names can't contain a slash.".into());
     }
-    if !matches!(os, Os::Windows) {
+    if os != Os::Windows {
         return Ok(name);
     }
     if let Some(c) = name.chars().find(|c| WINDOWS_FORBIDDEN.contains(c)) {

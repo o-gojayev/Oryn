@@ -562,6 +562,16 @@ impl Workspace {
         self.batch.is_some()
     }
 
+    pub fn batch_new_names_for_test(&self, cx: &App) -> Vec<String> {
+        let Some(b) = &self.batch else {
+            return Vec::new();
+        };
+        plan(&b.names, &b.options(cx), Day::today(), &b.others)
+            .into_iter()
+            .map(|p| p.new)
+            .collect()
+    }
+
     pub fn batch_problems_for_test(&self, cx: &App) -> Vec<&'static str> {
         let Some(b) = &self.batch else {
             return Vec::new();
