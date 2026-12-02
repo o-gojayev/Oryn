@@ -5443,5 +5443,6 @@ mod shelf;
 mod spring_folders;
 mod tab_fields;
 mod terminal;
+mod trash_error;
 mod type_chips;
 mod type_jump;

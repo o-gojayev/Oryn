@@ -928,6 +928,8 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_trashed_item_comes_back_on_undo_and_goes_again_on_redo() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let t = tmp();
         let file = t.path().join("trash-me.txt");
         fs::write(&file, "bin").unwrap();
@@ -1011,6 +1013,8 @@ mod tests {
 
     #[test]
     fn emptied_folders_come_back_on_undo_and_go_again_on_redo() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let t = tmp();
         let (outer, inner) = (
             t.path().join("oryn-undo-outer"),

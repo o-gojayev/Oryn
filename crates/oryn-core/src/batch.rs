@@ -675,6 +675,8 @@ mod tests {
 
     #[test]
     fn a_trash_batch_that_fails_records_nothing_for_undo() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let (_tmp, src, _dst) = tree();
         let report = run(
             BatchKind::Trash,
