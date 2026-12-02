@@ -1,7 +1,7 @@
 use super::*;
 use crate::tools::home::{HomeTool, Section};
 use oryn_core::format::fmt_size;
-use oryn_core::stats::Volume;
+use oryn_core::stats::{Os, Volume, volume_label};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -25,14 +25,18 @@ fn labels(cx: &mut TestAppContext, ws: &Entity<Workspace>, section: Section) -> 
         .collect()
 }
 
-fn set_volumes(cx: &mut TestAppContext, ws: &Entity<Workspace>, mount: &Path) {
-    let volume = Volume {
+fn scratch(mount: &Path) -> Volume {
+    Volume {
         name: "Scratch".into(),
         mount: mount.to_path_buf(),
         total: 4 * GIB,
         free: GIB,
         removable: false,
-    };
+    }
+}
+
+fn set_volumes(cx: &mut TestAppContext, ws: &Entity<Workspace>, mount: &Path) {
+    let volume = scratch(mount);
     cx.update(|cx| ws.update(cx, |ws, cx| ws.set_volumes_for_test(vec![volume], cx)));
 }
 
@@ -345,7 +349,7 @@ fn favourites_and_drives_take_the_pane_there(cx: &mut TestAppContext) {
     assert_eq!(
         listed(cx, &ws, Section::Drives),
         [(
-            "Scratch".to_string(),
+            volume_label(&scratch(&b), Os::current()),
             format!(
                 "{} free of {}",
                 fmt_size(Some(GIB)),
