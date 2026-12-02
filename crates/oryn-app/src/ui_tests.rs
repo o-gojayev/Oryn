@@ -5397,3 +5397,4 @@ mod queue;
 mod saved_searches;
 mod scale_zoom;
 mod shelf;
+mod type_chips;
