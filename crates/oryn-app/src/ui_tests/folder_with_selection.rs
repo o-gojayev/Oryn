@@ -213,12 +213,7 @@ fn the_shortcut_runs_the_command(cx: &mut TestAppContext) {
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
     cursor_to(cx, &ws, "notes.txt");
-    let keys = if cfg!(target_os = "macos") {
-        "cmd-ctrl-n"
-    } else {
-        "ctrl-alt-n"
-    };
-    VisualTestContext::from_window(window, cx).simulate_keystrokes(keys);
+    VisualTestContext::from_window(window, cx).simulate_keystrokes(crate::actions::GROUP_KEY);
     cx.run_until_parked();
     assert_eq!(names_in(&a), ["notes"]);
 }

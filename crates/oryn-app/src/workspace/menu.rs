@@ -123,11 +123,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 item(
                     "folder-input",
                     "New Folder with Selection",
-                    if cfg!(target_os = "macos") {
-                        "\u{2303}\u{2318}N"
-                    } else {
-                        "Ctrl+Alt+N"
-                    },
+                    GROUP_MENU_HINT,
                     NewFolderWithSelection,
                 ),
                 item("file-archive", "Compress to ZIP", "", CompressZip),
