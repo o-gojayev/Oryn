@@ -8,6 +8,7 @@ use crate::services::fs_size::path_size;
 use crate::services::fs_transfer::sink::ProgressSink;
 use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
 use crate::ui::rename::numbered_name;
+use crate::undo::Change;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchKind {
@@ -119,6 +120,7 @@ pub struct BatchReport {
     pub skipped: u64,
     pub failed: Vec<(String, String)>,
     pub cancelled: bool,
+    pub changes: Vec<Change>,
 }
 
 impl BatchReport {
@@ -135,6 +137,15 @@ impl BatchReport {
             text.push_str(&format!(" {} failed: {name}: {err}", self.failed.len()));
         }
         text
+    }
+}
+
+fn landed(kind: BatchKind, src: &Path, to: Option<&Path>) -> Option<Change> {
+    let to = to?;
+    if kind == BatchKind::Copy {
+        Change::copied(src, to)
+    } else {
+        Change::moved(src, to)
     }
 }
 
@@ -209,6 +220,8 @@ pub fn run_renamed(
         let name = name_of(src);
         progress.set_current(&name);
         let before = progress.done.load(Ordering::Relaxed);
+        let mut moved_to: Option<PathBuf> = None;
+        let mut trashed: Option<Change> = None;
         let result: Result<Option<TransferOut>, String> = match (kind, dest_dir) {
             (BatchKind::Copy | BatchKind::Move, Some(dir)) => {
                 let target = renames
@@ -218,10 +231,13 @@ pub fn run_renamed(
                 let dst = destination(dir, src, &target, policy);
                 if dst.starts_with(src) {
                     Err("can't put a folder inside itself".into())
-                } else if kind == BatchKind::Copy {
-                    Ok(Some(copy(progress, src, &dst, policy)))
                 } else {
-                    Ok(Some(move_path(progress, src, &dst, policy)))
+                    moved_to = Some(dst.clone());
+                    if kind == BatchKind::Copy {
+                        Ok(Some(copy(progress, src, &dst, policy)))
+                    } else {
+                        Ok(Some(move_path(progress, src, &dst, policy)))
+                    }
                 }
             }
             (BatchKind::Copy | BatchKind::Move | BatchKind::Extract, None) => {
@@ -235,6 +251,9 @@ pub fn run_renamed(
             }
             (BatchKind::Compress, _) => Ok(None),
             (BatchKind::Trash | BatchKind::Delete, _) => {
+                if kind == BatchKind::Trash {
+                    trashed = Change::trashed(src);
+                }
                 delete_path(&src.to_string_lossy(), kind == BatchKind::Trash, None)
                     .map(|_| None)
                     .map_err(|e| e.to_string())
@@ -253,8 +272,16 @@ pub fn run_renamed(
                 if out.src_kept != Some(true) {
                     report.done += 1;
                 }
+                if out.skipped.unwrap_or(0) == 0 && out.src_kept != Some(true) {
+                    report
+                        .changes
+                        .extend(landed(kind, src, moved_to.as_deref()));
+                }
             }
-            Ok(None) => report.done += 1,
+            Ok(None) => {
+                report.done += 1;
+                report.changes.extend(trashed);
+            }
             Err(err) => report.failed.push((name, err)),
         }
         let target = before + files;

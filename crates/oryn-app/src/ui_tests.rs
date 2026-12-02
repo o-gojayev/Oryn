@@ -3073,6 +3073,325 @@ fn grid_thumbnails_arrive_from_disk_cache_and_refresh_on_change(cx: &mut TestApp
     let new_key = grid_thumb_key(cx, &ws, &red);
     assert_ne!(new_key, red_key);
     assert!(cache_store.path_of(&new_key).exists());
+fn undo_notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
+    notice_of(cx, ws, 0)
+}
+
+fn dispatch_now(cx: &mut TestAppContext, window: AnyWindowHandle, action: impl Action) {
+    cx.update_window(window, |_, w, cx| {
+        w.dispatch_action(Box::new(action), cx);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_wait_while_a_job_runs(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    dispatch_now(cx, window, crate::actions::ConfirmPrompt);
+    dispatch_now(cx, window, crate::actions::Undo);
+    assert_eq!(
+        undo_notice(cx, &ws).as_deref(),
+        Some("Wait for the current operation to finish.")
+    );
+    dispatch_now(cx, window, crate::actions::Redo);
+    assert_eq!(
+        undo_notice(cx, &ws).as_deref(),
+        Some("Wait for the current operation to finish.")
+    );
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "hello"
+    );
+}
+
+#[gpui_kit::test]
+fn a_duplicate_is_undone_and_redone(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::DuplicateItems);
+    assert!(a.join("notes - Copy.txt").is_file());
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).undo_label().map(str::to_string))
+            .as_deref(),
+        Some("Copy of 1 item")
+    );
+    send(cx, window, crate::actions::Undo);
+    assert!(!a.join("notes - Copy.txt").exists());
+    send(cx, window, crate::actions::Redo);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes - Copy.txt")).unwrap(),
+        "hello"
+    );
+}
+
+fn set_palette_query(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    text: &str,
+) {
+    let input = cx.update(|cx| ws.read(cx).palette_input()).unwrap();
+    cx.update_window(window, |_, w, cx| {
+        input.update(cx, |s, cx| s.set_value(text.to_string(), w, cx))
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn undo_and_redo_run_from_the_command_palette(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "renamed.txt");
+    click(cx, window, "dialog-Rename");
+    cx.run_until_parked();
+
+    send(cx, window, crate::actions::OpenPalette);
+    frame(cx, window);
+    set_palette_query(cx, window, &ws, "redo");
+    frame(cx, window);
+    set_palette_query(cx, window, &ws, "undo");
+    frame(cx, window);
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.run_palette_for_test(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(a.join("notes.txt").is_file());
+    assert!(!a.join("renamed.txt").exists());
+
+    send(cx, window, crate::actions::OpenPalette);
+    set_palette_query(cx, window, &ws, "redo");
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.run_palette_for_test(w, cx))
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(a.join("renamed.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn undo_with_nothing_to_undo_says_so(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(undo_notice(cx, &ws).as_deref(), Some("Nothing to undo."));
+    assert!(a.join("notes.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn rename_is_undone_and_redone_on_the_file_system(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "renamed.txt");
+    click(cx, window, "dialog-Rename");
+    cx.run_until_parked();
+    assert!(a.join("renamed.txt").is_file());
+    assert!(!a.join("notes.txt").exists());
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).undo_label().map(str::to_string))
+            .as_deref(),
+        Some("Rename \"notes.txt\"")
+    );
+
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "hello"
+    );
+    assert!(!a.join("renamed.txt").exists());
+    assert_eq!(
+        undo_notice(cx, &ws).as_deref(),
+        Some("Undid Rename \"notes.txt\".")
+    );
+
+    send(cx, window, crate::actions::Redo);
+    assert!(a.join("renamed.txt").is_file());
+    assert!(!a.join("notes.txt").exists());
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).redo_label().map(str::to_string)),
+        None
+    );
+}
+
+#[gpui_kit::test]
+fn a_move_of_thirty_files_comes_back_in_one_undo(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    for i in 0..29 {
+        std::fs::write(a.join(format!("f{i}.txt")), format!("{i}")).unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    send(cx, window, crate::actions::MoveToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_dir(&a).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 30);
+
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(std::fs::read_dir(&a).unwrap().count(), 30);
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 0);
+    assert_eq!(std::fs::read_to_string(a.join("f7.txt")).unwrap(), "7");
+    assert_eq!(
+        undo_notice(cx, &ws).as_deref(),
+        Some("Undid Move of 30 items.")
+    );
+
+    send(cx, window, crate::actions::Redo);
+    assert_eq!(std::fs::read_dir(&a).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 30);
+}
+
+#[gpui_kit::test]
+fn copy_is_undone_by_removing_the_copies_and_redone_again(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "hello"
+    );
+
+    send(cx, window, crate::actions::Undo);
+    assert!(!b.join("notes.txt").exists());
+    assert!(a.join("notes.txt").is_file());
+
+    send(cx, window, crate::actions::Redo);
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "hello"
+    );
+    assert!(a.join("notes.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn a_new_folder_and_a_new_file_are_undone_and_redone(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::NewFolder);
+    type_into_dialog(cx, window, &ws, "made");
+    click(cx, window, "dialog-Create");
+    cx.run_until_parked();
+    assert!(a.join("made").is_dir());
+
+    send(cx, window, crate::actions::Undo);
+    assert!(!a.join("made").exists());
+    send(cx, window, crate::actions::Redo);
+    assert!(a.join("made").is_dir());
+
+    send(cx, window, crate::actions::NewFile);
+    type_into_dialog(cx, window, &ws, "made.txt");
+    click(cx, window, "dialog-Create");
+    cx.run_until_parked();
+    assert!(a.join("made.txt").is_file());
+
+    send(cx, window, crate::actions::Undo);
+    assert!(!a.join("made.txt").exists());
+    assert_eq!(
+        undo_notice(cx, &ws).as_deref(),
+        Some("Undid New file \"made.txt\".")
+    );
+    send(cx, window, crate::actions::Redo);
+    assert!(a.join("made.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn an_edited_file_blocks_undo_and_nothing_changes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "renamed.txt");
+    click(cx, window, "dialog-Rename");
+    cx.run_until_parked();
+
+    std::fs::write(a.join("renamed.txt"), "edited by hand").unwrap();
+    send(cx, window, crate::actions::Undo);
+    let notice = undo_notice(cx, &ws).unwrap();
+    assert!(notice.contains("changed"), "{notice}");
+    assert_eq!(
+        std::fs::read_to_string(a.join("renamed.txt")).unwrap(),
+        "edited by hand"
+    );
+    assert!(!a.join("notes.txt").exists());
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).undo_label().map(str::to_string))
+            .as_deref(),
+        Some("Rename \"notes.txt\"")
+    );
+}
+
+#[gpui_kit::test]
+fn a_taken_name_blocks_undo_and_nothing_changes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "renamed.txt");
+    click(cx, window, "dialog-Rename");
+    cx.run_until_parked();
+
+    std::fs::write(a.join("notes.txt"), "someone new").unwrap();
+    send(cx, window, crate::actions::Undo);
+    let notice = undo_notice(cx, &ws).unwrap();
+    assert!(notice.contains("in the way"), "{notice}");
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "someone new"
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.join("renamed.txt")).unwrap(),
+        "hello"
+    );
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui_kit::test]
+fn a_move_to_trash_is_undone_and_redone(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::DeleteItems);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+    assert!(!a.join("notes.txt").exists());
+
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "hello"
+    );
+
+    send(cx, window, crate::actions::Redo);
+    assert!(!a.join("notes.txt").exists());
+
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "hello"
+    );
 }
 
 mod tags;

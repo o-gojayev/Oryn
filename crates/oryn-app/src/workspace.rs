@@ -44,6 +44,7 @@ pub struct Workspace {
     bookmarks: oryn_core::bookmarks::Bookmarks,
     profiles: Vec<oryn_core::services::remote::profile::RemoteProfile>,
     clipboard: Option<(oryn_core::batch::BatchKind, Vec<PathBuf>)>,
+    journal: oryn_core::undo::Journal,
     info_task: Option<Task<()>>,
     tabs: [Vec<Entity<FilePane>>; 2],
     tab_ix: [usize; 2],
@@ -230,6 +231,7 @@ impl Workspace {
             bookmarks: oryn_core::bookmarks::Bookmarks::load(),
             profiles: oryn_core::services::remote::profile::load_profiles().unwrap_or_default(),
             clipboard: None,
+            journal: Default::default(),
             info_task: None,
             tabs: [vec![l], vec![r]],
             tab_ix: [0, 0],
@@ -1708,6 +1710,8 @@ impl Workspace {
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::new_folder))
             .on_action(cx.listener(Self::new_file))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::delete_items))
             .on_action(cx.listener(Self::delete_permanently))
             .on_action(cx.listener(Self::refresh_panes))
