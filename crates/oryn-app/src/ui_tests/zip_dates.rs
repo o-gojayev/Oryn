@@ -21,8 +21,22 @@ fn stamp_file(path: &Path, secs: u64) {
 }
 
 #[cfg(unix)]
+fn open_folder(path: &Path) -> File {
+    File::open(path).unwrap()
+}
+
+#[cfg(windows)]
+fn open_folder(path: &Path) -> File {
+    use std::os::windows::fs::OpenOptionsExt;
+    File::options()
+        .access_mode(0x0100)
+        .custom_flags(0x0200_0000)
+        .open(path)
+        .unwrap()
+}
+
 fn stamp_folder(path: &Path, secs: u64) {
-    File::open(path).unwrap().set_modified(at(secs)).unwrap();
+    open_folder(path).set_modified(at(secs)).unwrap();
 }
 
 fn mtime(path: &Path) -> SystemTime {
@@ -63,7 +77,6 @@ pub(crate) fn compress_keeps_the_date_of_a_file(cx: &mut TestAppContext) {
     assert_eq!(mtime(&out.path().join("notes.txt")), at(NOON_2021));
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
 pub(crate) fn compress_keeps_the_date_of_a_folder(cx: &mut TestAppContext) {
     let _serial = serial();
@@ -103,7 +116,6 @@ pub(crate) fn extract_gives_the_stored_dates_to_zip_files_and_folders(cx: &mut T
     assert_eq!(mtime(&a.join("pack").join("docs")), at(NOON_2021 - 3600));
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
 pub(crate) fn extract_gives_the_stored_dates_to_tar_gz_files_and_folders(cx: &mut TestAppContext) {
     let _serial = serial();

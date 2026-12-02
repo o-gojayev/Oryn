@@ -241,13 +241,21 @@ fn zip_modified<R: Read>(file: &ZipFile<'_, R>) -> Option<SystemTime> {
         ExtraField::ExtendedTimestamp(ts) => ts.mod_time(),
         _ => None,
     });
-    exact
-        .map(|secs| UNIX_EPOCH + Duration::from_secs(u64::from(secs)))
-        .or_else(|| {
-            file.last_modified()
-                .filter(|date| *date != ZipDate::default())
-                .and_then(|date| dos_modified(date, &Local))
-        })
+    exact.map(exact_time).or_else(|| {
+        file.last_modified()
+            .filter(|date| *date != ZipDate::default())
+            .and_then(|date| dos_modified(date, &Local))
+    })
+}
+
+fn exact_time(secs: u32) -> SystemTime {
+    let signed = secs as i32;
+    let delta = Duration::from_secs(u64::from(signed.unsigned_abs()));
+    if signed < 0 {
+        UNIX_EPOCH - delta
+    } else {
+        UNIX_EPOCH + delta
+    }
 }
 
 fn dos_modified<Tz: TimeZone>(date: ZipDate, zone: &Tz) -> Option<SystemTime> {
@@ -483,6 +491,26 @@ mod tests {
         let out = tmp.path().join("out");
         extract_archive(&zip_path, &out).unwrap();
         assert_eq!(mtime(&out.join("exact.txt")), at(NOON_2021 + 1));
+    }
+
+    #[test]
+    fn extract_reads_an_exact_time_before_1970_as_signed() {
+        let tmp = tempdir().unwrap();
+        let zip_path = tmp.path().join("old.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        let options = SimpleFileOptions::default()
+            .with_extended_timestamp(Some((-31_536_000i32) as u32), None, None)
+            .unwrap();
+        writer.start_file("old.txt", options).unwrap();
+        writer.write_all(b"x").unwrap();
+        writer.finish().unwrap();
+
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+        assert_eq!(
+            mtime(&out.join("old.txt")),
+            UNIX_EPOCH - Duration::from_secs(31_536_000)
+        );
     }
 
     #[test]

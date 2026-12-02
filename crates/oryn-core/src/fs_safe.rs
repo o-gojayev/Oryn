@@ -1,7 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions};
-use filetime::FileTime;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
@@ -110,21 +109,32 @@ impl SafeRoot {
 
     pub fn set_modified(&self, rel: &Path, modified: SystemTime) -> Result<()> {
         let safe = sanitize_rel(rel)?;
-        let mut opts = OpenOptions::new();
-        opts.read(true);
-        #[cfg(windows)]
-        opts.write(true);
         let file = self
             .dir
-            .open_with(&safe, &opts)
+            .open_with(&safe, &modified_time_options())
             .with_context(|| format!("Failed to open {} in sandbox", safe.display()))?;
-        filetime::set_file_handle_times(
-            &file.into_std(),
-            None,
-            Some(FileTime::from_system_time(modified)),
-        )
-        .context("Failed to set the date of an entry in the sandbox")
+        file.into_std()
+            .set_times(std::fs::FileTimes::new().set_modified(modified))
+            .context("Failed to set the date of an entry in the sandbox")
     }
+}
+
+#[cfg(not(windows))]
+fn modified_time_options() -> OpenOptions {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    opts
+}
+
+#[cfg(windows)]
+fn modified_time_options() -> OpenOptions {
+    use cap_std::fs::OpenOptionsExt;
+    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let mut opts = OpenOptions::new();
+    opts.access_mode(FILE_WRITE_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+    opts
 }
 
 fn sanitize_rel(rel: &Path) -> Result<PathBuf> {
