@@ -16,6 +16,7 @@ pub struct Settings {
     pub use_trash: bool,
     pub verify_copies: bool,
     pub start_on_home: bool,
+    pub auto_folder_sizes: bool,
     pub dual: bool,
     pub sidebar: bool,
     pub folders_on_top: FoldersOnTop,
@@ -38,6 +39,7 @@ impl Default for Settings {
             use_trash: true,
             verify_copies: false,
             start_on_home: false,
+            auto_folder_sizes: false,
             dual: true,
             sidebar: true,
             folders_on_top: FoldersOnTop::Always,
@@ -109,6 +111,20 @@ mod tests {
         };
         on.save_to(&path).unwrap();
         assert!(Settings::load_from(&path).start_on_home);
+    }
+
+    #[test]
+    fn folder_sizes_are_manual_for_an_old_file_and_the_flag_survives_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert!(!Settings::load_from(&path).auto_folder_sizes);
+        let on = Settings {
+            auto_folder_sizes: true,
+            ..Default::default()
+        };
+        on.save_to(&path).unwrap();
+        assert!(Settings::load_from(&path).auto_folder_sizes);
     }
 
     #[test]

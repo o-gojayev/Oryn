@@ -226,11 +226,13 @@ impl Workspace {
             _ => ViewMode::List,
         };
         ViewStore::install(cx);
+        crate::size_store::SizeStore::install(cx);
         let l = Self::spawn_pane(left, settings.dual, window, cx);
         let r = Self::spawn_pane(right, settings.dual, window, cx);
         for pane in [&l, &r] {
             pane.update(cx, |p, cx| {
                 p.default_view = view;
+                p.auto_sizes = settings.auto_folder_sizes;
                 p.set_folders_on_top(settings.folders_on_top, cx);
                 if !settings.show_hidden {
                     p.show_hidden = false;
@@ -401,9 +403,11 @@ impl Workspace {
         let view = self.view;
         let hidden = self.settings.show_hidden;
         let folders = self.settings.folders_on_top;
+        let auto_sizes = self.settings.auto_folder_sizes;
         let synced = self.sync.is_some().then_some(side);
         pane.update(cx, |p, cx| {
             p.sync_side = synced;
+            p.auto_sizes = auto_sizes;
             p.default_view = view;
             p.set_folders_on_top(folders, cx);
             if !hidden {
@@ -430,6 +434,17 @@ impl Workspace {
     ) {
         let pane = self.active_pane().clone();
         pane.update(cx, |p, cx| p.reset_folder_view(cx));
+        self.focus_pane(self.active, window, cx);
+    }
+
+    fn calculate_folder_sizes(
+        &mut self,
+        _: &CalculateFolderSizes,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pane = self.active_pane().clone();
+        pane.update(cx, |p, cx| p.calculate_sizes(cx));
         self.focus_pane(self.active, window, cx);
     }
 
@@ -1796,6 +1811,7 @@ impl Workspace {
                 cx.listener(|this, _: &ViewList, w, cx| this.set_view(ViewMode::List, w, cx)),
             )
             .on_action(cx.listener(Self::reset_folder_view))
+            .on_action(cx.listener(Self::calculate_folder_sizes))
             .on_action(
                 cx.listener(|this, _: &ViewGrid, w, cx| this.set_view(ViewMode::Grid, w, cx)),
             )

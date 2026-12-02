@@ -10,6 +10,7 @@ mod opener;
 mod pane;
 mod quick_view;
 mod scale;
+mod size_store;
 mod terminal;
 mod theme;
 mod thumbs;
