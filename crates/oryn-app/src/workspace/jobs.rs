@@ -862,14 +862,16 @@ impl Workspace {
         if !self.has_jobs() {
             return None;
         }
-        let summary = self.jobs.first().map_or_else(
-            || "Waiting".to_string(),
-            |job| {
+        let summary = self
+            .jobs
+            .iter()
+            .take(1)
+            .map(|job| {
                 let done = job.progress.done.load(Ordering::Relaxed);
                 let total = job.progress.total.load(Ordering::Relaxed);
                 format!("{} {done} of {total}", job.label)
-            },
-        );
+            })
+            .collect::<String>();
         let waiting = self.queue.waiting();
         let count = waiting.len();
         Some(
@@ -1004,7 +1006,7 @@ impl Workspace {
                             false,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(job) = this.jobs.get(i) {
+                            for job in this.jobs.iter().filter(|j| j.id == id) {
                                 if job.progress.is_paused() {
                                     job.progress.resume();
                                 } else {
