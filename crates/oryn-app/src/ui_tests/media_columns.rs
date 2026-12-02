@@ -146,7 +146,7 @@ fn settings_turn_the_columns_on_and_the_choice_is_saved(cx: &mut TestAppContext)
     let _serial = serial();
     let (_tmp, a, b) = media_folder();
     let (window, ws) = open(cx, &a, &b);
-    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1400.0)));
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
     click(cx, window, "settings-dimensions");
     click(cx, window, "settings-length");
@@ -398,4 +398,38 @@ fn names_keep_a_minimum_width_in_dual_pane_with_both_columns_on(cx: &mut TestApp
     let name = bounds_of(cx, window, "name-cell-mid.png").size.width;
     assert!(head >= px(120.0), "{head:?}");
     assert!(name >= px(120.0), "{name:?}");
+}
+
+#[gpui_kit::test]
+fn every_column_lines_up_with_its_header_and_the_size_stays_visible_in_a_narrow_window(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = media_folder();
+    std::fs::copy(a.join("mid.png"), b.join("mid.png")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let lines_up = |cx: &mut TestAppContext, width: f32| {
+        VisualTestContext::from_window(window, cx).simulate_resize(size(px(width), px(700.0)));
+        let row = bounds_of(cx, window, "row-mid.png");
+        for (head, cell) in [
+            ("head-name", "name-cell-mid.png"),
+            ("head-date", "cell-date-mid.png"),
+            ("head-size", "cell-size-mid.png"),
+        ] {
+            let (head, cell) = (bounds_of(cx, window, head), bounds_of(cx, window, cell));
+            assert_eq!(head.left(), cell.left(), "{width} {head:?} {cell:?}");
+            assert_eq!(head.right(), cell.right(), "{width} {head:?} {cell:?}");
+        }
+        let size = bounds_of(cx, window, "cell-size-mid.png");
+        assert_eq!(size.size.width, px(85.0), "{width}");
+        assert_eq!(size.right(), row.right() - px(16.0), "{width}");
+    };
+    for width in [900.0, 1020.0, 1440.0] {
+        lines_up(cx, width);
+    }
+    show_both(cx, window, &ws);
+    settled(cx, &ws);
+    for width in [900.0, 1020.0, 1440.0] {
+        lines_up(cx, width);
+    }
 }

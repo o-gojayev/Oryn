@@ -439,6 +439,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
@@ -450,6 +451,7 @@ impl Workspace {
                             )
                             .child(
                                 div()
+                                    .debug_selector(|| format!("{sel}-hint"))
                                     .text_size(px(11.5))
                                     .text_color(p.text_muted)
                                     .child(*hint),
@@ -457,6 +459,7 @@ impl Workspace {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .w(px(36.0))
                             .h(px(20.0))
                             .p(px(2.0))
