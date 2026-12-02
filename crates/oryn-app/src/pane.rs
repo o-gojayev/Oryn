@@ -15,8 +15,8 @@ use oryn_core::cloud::CloudState;
 use oryn_core::flat::{self, FlatFile};
 use oryn_core::folder_views::{DEFAULT_ICON, FolderView, step_icon};
 use oryn_core::format::{fmt_count, fmt_size, list_date_text, rfc3339_millis, row_date_text};
-use oryn_core::links::LinkState;
 use oryn_core::history;
+use oryn_core::links::LinkState;
 use oryn_core::services::remote::mount;
 pub use oryn_core::ui::arrange::ViewMode;
 use oryn_core::ui::arrange::{
