@@ -70,13 +70,14 @@ impl Walk<'_> {
                 return;
             }
         };
-        for (path, stat) in entries {
+        let named = entries.into_iter().filter_map(|(path, stat)| {
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            Some((path, stat, name))
+        });
+        for (path, stat, name) in named {
             if (self.cancelled)() {
                 return;
             }
-            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-                continue;
-            };
             let rel = if prefix.is_empty() {
                 name.clone()
             } else {
@@ -103,10 +104,13 @@ impl Walk<'_> {
     }
 
     fn nested(&mut self, session: &RemoteSession, path: &Path, rel: &str, depth: usize) {
-        let real = session
-            .sftp()
-            .realpath(path)
-            .unwrap_or_else(|_| path.to_path_buf());
+        let real = match session.sftp().realpath(path) {
+            Ok(real) => real,
+            Err(e) => {
+                self.failures.push(format!("{rel}: {e}"));
+                return;
+            }
+        };
         if self.ancestors.contains(&real) {
             return;
         }
@@ -150,7 +154,7 @@ fn walk_remote(
     let real = session
         .sftp()
         .realpath(root)
-        .unwrap_or_else(|_| root.to_path_buf());
+        .map_err(|e| anyhow!("Could not copy: {dir}: {e}"))?;
     let mut walk = Walk {
         cancelled,
         visit,

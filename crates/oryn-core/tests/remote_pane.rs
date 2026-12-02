@@ -760,13 +760,16 @@ fn browsing_and_copy_edge_cases(root: &Path) {
         std::fs::create_dir_all(&wrap).unwrap();
         std::os::unix::fs::symlink(format!("../deep/{deep_rel}"), wrap.join("ll")).unwrap();
         let wrapped = out.join("wrap");
-        router
-            .copy_dir_out(&format!("{folder}/wrap"), &wrapped, true, &|| false)
-            .unwrap();
-        assert!(
-            wrapped.join("ll").is_dir(),
-            "a link whose real path is too long to resolve is still copied as a folder"
-        );
+        match router.copy_dir_out(&format!("{folder}/wrap"), &wrapped, true, &|| false) {
+            Ok(_) => assert_eq!(
+                std::fs::read(wrapped.join("ll/deepest.txt")).unwrap(),
+                b"far"
+            ),
+            Err(e) => assert!(
+                e.to_string().contains("ll:"),
+                "a link whose real path cannot be resolved is reported: {e}"
+            ),
+        }
     }
 
     mount::unmount(&profile.id);

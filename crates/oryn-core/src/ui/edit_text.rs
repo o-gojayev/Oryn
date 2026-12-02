@@ -59,17 +59,27 @@ fn staging_file(dir: &Path, name: &str) -> std::io::Result<(std::path::PathBuf, 
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
+    claim_staging_name(dir, name, stamp, |temp| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(temp)
+    })
+}
+
+fn claim_staging_name(
+    dir: &Path,
+    name: &str,
+    stamp: u128,
+    mut open: impl FnMut(&Path) -> std::io::Result<std::fs::File>,
+) -> std::io::Result<(std::path::PathBuf, std::fs::File)> {
     let mut last = None;
     for attempt in 0..16u32 {
         let temp = dir.join(format!(
             ".{name}.{}-{stamp}-{attempt}.oryn-save",
             std::process::id()
         ));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp)
-        {
+        match open(&temp) {
             Ok(file) => return Ok((temp, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last = Some(e),
             Err(e) => return Err(e),
@@ -95,6 +105,34 @@ fn keep_mode(_: &Path, _: &Path) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use crate::preview::Lang;
+
+    #[test]
+    fn a_staging_name_is_skipped_when_taken_and_the_save_gives_up_after_sixteen() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = dir
+            .path()
+            .join(format!(".x.txt.{}-7-0.oryn-save", std::process::id()));
+        std::fs::write(&taken, "").unwrap();
+        let (temp, _file) = claim_staging_name(dir.path(), "x.txt", 7, |p| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(p)
+        })
+        .unwrap();
+        assert!(temp
+            .to_string_lossy()
+            .ends_with(&format!("{}-7-1.oryn-save", std::process::id())));
+
+        let tries = std::cell::Cell::new(0);
+        let err = claim_staging_name(Path::new("."), "x.txt", 7, |_| {
+            tries.set(tries.get() + 1);
+            Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+        })
+        .unwrap_err();
+        assert_eq!(tries.get(), 16);
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    }
 
     #[test]
     fn only_complete_text_files_are_editable() {
