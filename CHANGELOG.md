@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Each folder remembers its view (list, grid or columns) and its sort column and direction. Changing the view or sort in a pane applies to that pane's folder, and opening the folder again, in either pane or after a restart, brings the choice back. Folders with no saved choice use the default view and Name ascending. Reset View for This Folder in the command palette forgets the choice. The 500 most recently used folders are kept.
 - Grid view draws image thumbnails from a small disk cache, decoded in the background at the size shown. Thumbnails appear as they are ready, a folder opened again shows them at once, and a changed image gets a fresh thumbnail. The cache holds up to 64 MB and drops the least recently used entries.
 - An SFTP server can open in a normal pane: "Open in Pane" in the SFTP tool browses its folders, and F5 copies files and folders from it to the other pane. F5, F6 and Paste (Cmd+V) copy and move files and folders into a server folder, and F6 moves them out of it. Renaming, deleting or creating items in a server folder is refused for now.
 - Bookmarks in the sidebar. Press Ctrl+Shift+B (Cmd+Shift+B on macOS), or choose Add Bookmark…, to save the folder and the file or folder under the cursor under a name. Click a bookmark to open it, and rename or remove it from its row.

@@ -66,6 +66,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("files", "List View", "Ctrl+1", || Box::new(ViewList)),
     ("files", "Grid View", "Ctrl+2", || Box::new(ViewGrid)),
     ("files", "Column View", "Ctrl+3", || Box::new(ViewColumns)),
+    ("refresh-cw", "Reset View for This Folder", "", || {
+        Box::new(ResetFolderView)
+    }),
     ("folder-plus", "New Tab", "Ctrl+T", || Box::new(NewTab)),
     ("x", "Close Tab", "Ctrl+W", || Box::new(CloseTab)),
     ("files", "Dual or Single Pane", "Ctrl+\\", || {
