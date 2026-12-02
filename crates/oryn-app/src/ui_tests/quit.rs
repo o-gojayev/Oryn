@@ -45,6 +45,7 @@ fn quit_with_no_jobs_quits_at_once(cx: &mut TestAppContext) {
     send(cx, window, crate::actions::Quit);
     assert!(quit_asked(cx, &ws));
     assert!(overlays(cx, &ws).is_empty());
+    assert_eq!(quit_jobs(cx, &ws), None);
 }
 
 #[gpui_kit::test]
@@ -82,6 +83,7 @@ fn quit_with_running_and_waiting_jobs_opens_one_dialog_that_counts_them(cx: &mut
     assert!(!quit_asked(cx, &ws));
     assert_eq!(overlays(cx, &ws), ["dialog"]);
     assert_eq!(quit_jobs(cx, &ws), Some(2));
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_kind()), Some("quit"));
     gate.send(()).unwrap();
     cx.run_until_parked();
 }
