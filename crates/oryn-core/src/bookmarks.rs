@@ -31,15 +31,19 @@ pub fn suggest_name(dir: &Path, item: Option<&str>) -> String {
         .unwrap_or_else(|| dir.to_string_lossy().into_owned())
 }
 
-fn check_name<'a>(name: &str, taken: impl Iterator<Item = &'a str>) -> Result<String, String> {
+pub(crate) fn check_name<'a>(
+    noun: &str,
+    name: &str,
+    taken: impl Iterator<Item = &'a str>,
+) -> Result<String, String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err("Enter a bookmark name.".into());
+        return Err(format!("Enter a {noun} name."));
     }
     let key = name.to_lowercase();
     if taken.into_iter().any(|t| t.to_lowercase() == key) {
         return Err(format!(
-            "A bookmark named \u{201c}{name}\u{201d} already exists."
+            "A {noun} named \u{201c}{name}\u{201d} already exists."
         ));
     }
     Ok(name.to_string())
@@ -88,7 +92,7 @@ impl Bookmarks {
     }
 
     pub fn add(&mut self, name: &str, dir: &Path, item: Option<&str>) -> Result<usize, String> {
-        let name = check_name(name, self.list.iter().map(|b| b.name.as_str()))?;
+        let name = check_name("bookmark", name, self.list.iter().map(|b| b.name.as_str()))?;
         if self.list.len() >= LIMIT {
             return Err(format!("You can keep up to {LIMIT} bookmarks."));
         }
@@ -110,7 +114,7 @@ impl Bookmarks {
             .enumerate()
             .filter(|(i, _)| *i != index)
             .map(|(_, b)| b.name.as_str());
-        let name = check_name(name, others)?;
+        let name = check_name("bookmark", name, others)?;
         self.list[index].name = name;
         Ok(())
     }
