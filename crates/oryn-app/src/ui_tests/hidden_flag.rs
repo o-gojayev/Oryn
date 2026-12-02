@@ -172,6 +172,18 @@ fn flat_view_hides_dot_files_and_files_in_dot_folders(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_folder_you_open_hides_its_dot_items(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dot_tree();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ToggleHidden);
+    cursor_to(cx, &ws, "folder");
+    send(cx, window, crate::actions::OpenEntry);
+    assert_eq!(pane_path(cx, &ws, 0), a.join("folder"));
+    assert_eq!(row_names(cx, &ws), ["inside.txt"]);
+}
+
+#[gpui_kit::test]
 fn columns_view_hides_dot_items_inside_an_opened_folder(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dot_tree();
@@ -195,10 +207,7 @@ fn instant_search_skips_dot_items(cx: &mut TestAppContext) {
     instant_ready(cx, &ws);
     let mut found = instant_rows(cx, &ws);
     found.sort();
-    assert_eq!(
-        found,
-        [rel(&["folder", "inside.txt"]), "notes.txt".to_string()]
-    );
+    assert_eq!(found, ["folder/inside.txt", "notes.txt"]);
 }
 
 #[gpui_kit::test]
@@ -309,10 +318,7 @@ fn instant_search_skips_flagged_items_and_what_is_inside_them(cx: &mut TestAppCo
     instant_ready(cx, &ws);
     let mut found = instant_rows(cx, &ws);
     found.sort();
-    assert_eq!(
-        found,
-        [rel(&["folder", "inside.txt"]), "notes.txt".to_string()]
-    );
+    assert_eq!(found, ["folder/inside.txt", "notes.txt"]);
 }
 
 #[cfg(any(windows, target_os = "macos"))]
