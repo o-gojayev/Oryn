@@ -1993,6 +1993,7 @@ impl Workspace {
             .on_action(cx.listener(Self::delete_permanently))
             .on_action(cx.listener(Self::refresh_panes))
             .on_action(cx.listener(Self::copy_path))
+            .on_action(cx.listener(Self::copy_contents))
             .on_action(cx.listener(Self::pick_path_format))
             .on_action(cx.listener(Self::copy_path_as_name))
             .on_action(cx.listener(Self::copy_path_as_stem))
