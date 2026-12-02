@@ -5376,4 +5376,5 @@ fn cancel_stops_a_job_that_is_waiting_to_start(cx: &mut TestAppContext) {
 
 mod cloud;
 mod home;
+mod queue;
 mod scale_zoom;

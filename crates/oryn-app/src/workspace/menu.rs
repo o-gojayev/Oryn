@@ -293,9 +293,6 @@ impl Workspace {
                 self.show_menu(*position, entries(&ctx), window, cx);
             }
             PaneEvent::Drop { paths, dir } => {
-                if self.job.is_some() {
-                    return;
-                }
                 let sources: Vec<_> = paths
                     .iter()
                     .filter(|p| p.parent() != Some(dir.as_path()))

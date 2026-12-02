@@ -61,6 +61,7 @@ impl Workspace {
             .collect();
         dirs.sort();
         dirs.dedup();
+        let running = self.has_jobs();
         let Some(watch) = &mut self.watch else {
             return;
         };
@@ -75,8 +76,8 @@ impl Workspace {
             return;
         }
         let changed: HashSet<PathBuf> = std::mem::take(&mut *watch.dirty.lock());
-        if changed.is_empty() || self.job.is_some() {
-            if self.job.is_some() {
+        if changed.is_empty() || running {
+            if running {
                 watch.dirty.lock().extend(changed);
             }
             return;

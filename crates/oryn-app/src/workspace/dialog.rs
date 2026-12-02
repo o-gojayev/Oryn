@@ -769,7 +769,7 @@ impl Workspace {
                             cx.notify();
                             return;
                         }
-                        OverwritePolicy::Overwrite
+                        OverwritePolicy::KeepBoth
                     }
                 };
                 self.close_prompt(window, cx);
