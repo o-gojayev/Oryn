@@ -6,6 +6,8 @@ use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::scale::px;
 use oryn_core::name_index::{Hit, MAX_ENTRIES, NameIndex, parse_query};
 use oryn_core::services::fs_watcher::FsWatcherService;
 use parking_lot::Mutex;
