@@ -7,10 +7,23 @@ use crate::ui::arrange::{SortOrder, ViewMode};
 
 const LIMIT: usize = 500;
 
+pub const ICON_SIZES: [u16; 7] = [32, 48, 64, 96, 128, 192, 256];
+pub const DEFAULT_ICON: u16 = 64;
+
+pub fn step_icon(current: u16, steps: i32) -> u16 {
+    let at = ICON_SIZES
+        .iter()
+        .position(|&s| s >= current)
+        .unwrap_or(ICON_SIZES.len() - 1) as i32;
+    ICON_SIZES[(at + steps).clamp(0, ICON_SIZES.len() as i32 - 1) as usize]
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FolderView {
     pub view: ViewMode,
     pub order: SortOrder,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<u16>,
 }
 
 impl Default for FolderView {
@@ -18,6 +31,7 @@ impl Default for FolderView {
         Self {
             view: ViewMode::List,
             order: SortOrder::default(),
+            icon: None,
         }
     }
 }
@@ -115,6 +129,7 @@ mod tests {
                 field: SortField::Date,
                 ascending: false,
             },
+            icon: None,
         }
     }
 
@@ -222,5 +237,40 @@ mod tests {
         let loaded = FolderViews::load_from(&path);
         assert_eq!(loaded.entries.len(), 500);
         assert_eq!(loaded.entries[0].path, folder(1));
+    }
+
+    #[test]
+    fn the_icon_size_is_saved_with_the_folder_and_old_files_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("folder_views.json");
+        let mut store = FolderViews::default();
+        let zoomed = FolderView {
+            icon: Some(128),
+            ..grid_by_date()
+        };
+        store.set(Path::new("/photos"), zoomed);
+        store.set(Path::new("/code"), grid_by_date());
+        store.save_to(&path).unwrap();
+        let mut loaded = FolderViews::load_from(&path);
+        assert_eq!(loaded.get(Path::new("/photos")), Some(zoomed));
+        assert_eq!(loaded.get(Path::new("/code")), Some(grid_by_date()));
+        std::fs::write(
+            &path,
+            r#"[{"path":"/old","view":"grid","order":{"field":"date","ascending":false}}]"#,
+        )
+        .unwrap();
+        let mut old = FolderViews::load_from(&path);
+        assert_eq!(old.get(Path::new("/old")), Some(grid_by_date()));
+    }
+
+    #[test]
+    fn stepping_the_icon_size_walks_the_sizes_and_stops_at_both_ends() {
+        assert_eq!(step_icon(DEFAULT_ICON, 1), 96);
+        assert_eq!(step_icon(DEFAULT_ICON, -1), 48);
+        assert_eq!(step_icon(256, 1), 256);
+        assert_eq!(step_icon(32, -1), 32);
+        assert_eq!(step_icon(40, 1), 64);
+        assert_eq!(step_icon(1000, -1), 192);
+        assert_eq!(step_icon(DEFAULT_ICON, 0), DEFAULT_ICON);
     }
 }

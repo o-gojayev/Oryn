@@ -9,7 +9,11 @@ use gpui_kit::RenderImage;
 use image::{DynamicImage, Frame, ImageFormat, RgbaImage};
 use oryn_core::thumbs::{CAP_BYTES, Cache, Key};
 
-pub const GRID_EDGE: u32 = 88;
+const MAX_GRID_EDGE: u32 = 384;
+
+pub fn grid_edge(icon: u16) -> u32 {
+    (u32::from(icon) * 2).min(MAX_GRID_EDGE)
+}
 pub const INSPECTOR_EDGE: u32 = 240;
 const MAX_RUNNING: usize = 3;
 const MAX_IDLE: usize = 256;
@@ -164,7 +168,7 @@ mod tests {
             path: PathBuf::from(name),
             len: 1,
             mtime_ms: 1,
-            edge: GRID_EDGE,
+            edge: grid_edge(64),
         }
     }
 
@@ -214,10 +218,10 @@ mod tests {
 
     #[test]
     fn key_for_accepts_only_small_raster_files_with_known_size() {
-        assert!(key_for(Path::new("a.png"), Some(10), 1, GRID_EDGE).is_some());
-        assert!(key_for(Path::new("a.txt"), Some(10), 1, GRID_EDGE).is_none());
-        assert!(key_for(Path::new("a.png"), None, 1, GRID_EDGE).is_none());
-        assert!(key_for(Path::new("a.png"), Some(MAX_SOURCE_BYTES), 1, GRID_EDGE).is_none());
+        assert!(key_for(Path::new("a.png"), Some(10), 1, grid_edge(64)).is_some());
+        assert!(key_for(Path::new("a.txt"), Some(10), 1, grid_edge(64)).is_none());
+        assert!(key_for(Path::new("a.png"), None, 1, grid_edge(64)).is_none());
+        assert!(key_for(Path::new("a.png"), Some(MAX_SOURCE_BYTES), 1, grid_edge(64)).is_none());
     }
 
     #[test]
@@ -232,7 +236,7 @@ mod tests {
             path: src.clone(),
             len: std::fs::metadata(&src).unwrap().len(),
             mtime_ms: 0,
-            edge: GRID_EDGE,
+            edge: grid_edge(64),
         };
         assert!(load(&k, Some(&cache_dir)).is_some());
         assert!(Cache::new(&cache_dir, CAP_BYTES).path_of(&k).exists());

@@ -3401,7 +3401,7 @@ fn grid_thumb_key(
         path: path.to_path_buf(),
         len: row.size.unwrap(),
         mtime_ms: row.mtime_ms,
-        edge: crate::thumbs::GRID_EDGE,
+        edge: crate::thumbs::grid_edge(oryn_core::folder_views::DEFAULT_ICON),
     }
 }
 
@@ -5373,3 +5373,4 @@ fn cancel_stops_a_job_that_is_waiting_to_start(cx: &mut TestAppContext) {
 }
 
 mod home;
+mod scale_zoom;

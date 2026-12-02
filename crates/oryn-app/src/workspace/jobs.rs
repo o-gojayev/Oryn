@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::scale::px;
 use oryn_core::batch::{self, BatchKind, BatchReport, Progress, RetryItem};
 use oryn_core::format::{fmt_duration, fmt_size};
 use oryn_core::services::fs_delete::delete_path;

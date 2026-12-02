@@ -1,6 +1,8 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::scale::px;
+
 use super::Workspace;
 use crate::actions::*;
 use crate::icons::icon;

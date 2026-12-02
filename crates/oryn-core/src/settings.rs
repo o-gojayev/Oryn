@@ -3,6 +3,9 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub const UI_SCALES: [u16; 6] = [80, 90, 100, 110, 125, 150];
+pub const DEFAULT_UI_SCALE: u16 = 100;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -22,6 +25,7 @@ pub struct Settings {
     pub collapsed: Vec<String>,
     pub editor: String,
     pub open_with: Vec<String>,
+    pub ui_scale: u16,
 }
 
 impl Default for Settings {
@@ -43,6 +47,7 @@ impl Default for Settings {
             collapsed: Vec::new(),
             editor: String::new(),
             open_with: Vec::new(),
+            ui_scale: DEFAULT_UI_SCALE,
         }
     }
 }
@@ -55,10 +60,14 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        fs::read_to_string(path)
+        let mut loaded: Self = fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if !UI_SCALES.contains(&loaded.ui_scale) {
+            loaded.ui_scale = DEFAULT_UI_SCALE;
+        }
+        loaded
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
@@ -174,5 +183,31 @@ mod tests {
             .unwrap()
             .contains(r#""verifyCopies": true"#));
         assert!(Settings::load_from(&path).verify_copies);
+    }
+
+    #[test]
+    fn the_interface_scale_is_100_until_chosen_and_only_known_values_load() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        assert_eq!(Settings::default().ui_scale, 100);
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).ui_scale, 100);
+        for scale in UI_SCALES {
+            let s = Settings {
+                ui_scale: scale,
+                ..Default::default()
+            };
+            s.save_to(&path).unwrap();
+            assert_eq!(Settings::load_from(&path).ui_scale, scale);
+        }
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains(r#""uiScale": 150"#));
+        for bad in ["0", "95", "300", "65535"] {
+            fs::write(&path, format!(r#"{{"uiScale": {bad}, "tray": 2}}"#)).unwrap();
+            let loaded = Settings::load_from(&path);
+            assert_eq!(loaded.ui_scale, 100, "{bad}");
+            assert_eq!(loaded.tray, 2);
+        }
     }
 }
