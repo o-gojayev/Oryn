@@ -44,6 +44,7 @@ pub mod stats;
 pub mod thumbs;
 pub mod tools;
 pub mod trash_view;
+pub mod type_jump;
 pub mod ui;
 pub mod undo;
 pub mod update;

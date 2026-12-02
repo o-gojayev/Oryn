@@ -19,6 +19,7 @@ use oryn_core::format::{fmt_count, fmt_size, list_date_text, rfc3339_millis, row
 use oryn_core::history;
 use oryn_core::links::LinkState;
 use oryn_core::services::remote::mount;
+use oryn_core::type_jump::{self, TypeBuffer};
 pub use oryn_core::ui::arrange::ViewMode;
 use oryn_core::ui::arrange::{
     ArrangeEntry, FoldersOnTop, SortField, SortOrder, arrange, short_extension,
@@ -550,6 +551,10 @@ pub struct FilePane {
     flat_cap: usize,
     flat_throttle: Duration,
     flat_applies: usize,
+    type_buf: TypeBuffer,
+    type_miss: bool,
+    type_clear: Option<Task<()>>,
+    type_epoch: Instant,
 }
 
 const SIZING_PARALLEL: usize = 3;
@@ -621,6 +626,10 @@ impl FilePane {
             flat_cap: flat::CAP,
             flat_throttle: FLAT_THROTTLE,
             flat_applies: 0,
+            type_buf: TypeBuffer::default(),
+            type_miss: false,
+            type_clear: None,
+            type_epoch: cx.background_executor().now(),
         };
         pane.load(path, None, cx);
         pane
@@ -1007,6 +1016,7 @@ impl FilePane {
     }
 
     pub fn load(&mut self, path: PathBuf, focus_name: Option<&str>, cx: &mut Context<Self>) {
+        self.clear_type(cx);
         self.stop_flat();
         self.pending = Some(path.clone());
         let started = Instant::now();
@@ -2038,7 +2048,93 @@ impl FilePane {
         self.cursor_file()
     }
 
+    fn clear_type(&mut self, cx: &mut Context<Self>) {
+        self.type_buf.clear();
+        self.type_miss = false;
+        self.type_clear = None;
+        cx.notify();
+    }
+
+    fn type_char(&mut self, c: char, cx: &mut Context<Self>) {
+        let now = cx
+            .background_executor()
+            .now()
+            .duration_since(self.type_epoch)
+            .as_millis() as u64;
+        let typed = self.type_buf.push(c, now);
+        let rows: Vec<usize> = (0..self.rows.len())
+            .filter(|&ix| !self.rows[ix].is_parent)
+            .collect();
+        let names: Vec<&str> = rows.iter().map(|&ix| self.rows[ix].name.as_ref()).collect();
+        let at = rows.iter().position(|&ix| ix == self.cursor).unwrap_or(0);
+        let hit = type_jump::jump(&names, &typed, at).map(|k| rows[k]);
+        self.type_miss = hit.is_none();
+        if let Some(ix) = hit {
+            self.set_cursor(ix, cx);
+            self.reset_anchor();
+        }
+        self.type_clear = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(type_jump::RESET_MS))
+                .await;
+            this.update(cx, |pane, cx| pane.clear_type(cx)).ok();
+        }));
+        cx.notify();
+    }
+
+    fn on_type_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let m = ev.keystroke.modifiers;
+        if m.control || m.platform || m.alt {
+            return;
+        }
+        let Some(c) = ev
+            .keystroke
+            .key_char
+            .as_deref()
+            .and_then(|s| s.chars().next())
+        else {
+            return;
+        };
+        if !c.is_control() && c != ' ' {
+            self.type_char(c, cx);
+        }
+    }
+
+    fn type_space(&mut self, _: &TypeSpace, _: &mut Window, cx: &mut Context<Self>) {
+        self.type_char(' ', cx);
+    }
+
+    fn render_type_badge(&self, p: &Palette) -> impl IntoElement {
+        let miss = self.type_miss;
+        div()
+            .absolute()
+            .bottom(px(10.0))
+            .left(px(14.0))
+            .debug_selector(move || {
+                (if miss {
+                    "type-jump-miss"
+                } else {
+                    "type-jump-badge"
+                })
+                .into()
+            })
+            .px(px(9.0))
+            .py(px(3.0))
+            .rounded(px(8.0))
+            .bg(p.control)
+            .border_1()
+            .border_color(if miss {
+                hex(0xff453a)
+            } else {
+                p.control_border
+            })
+            .text_size(px(12.0))
+            .text_color(if miss { hex(0xff453a) } else { p.text_strong })
+            .child(SharedString::from(self.type_buf.text().to_string()))
+    }
+
     fn walk(&mut self, step: Step, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_type(cx);
         if !extend {
             step(self, window, cx);
             self.reset_anchor();
@@ -3053,7 +3149,11 @@ impl Render for FilePane {
 
         div()
             .id("pane")
-            .key_context("FilePane")
+            .key_context(if self.type_buf.is_empty() {
+                "FilePane"
+            } else {
+                "FilePane TypeJumping"
+            })
             .track_focus(&self.focus)
             .role(Role::List)
             .aria_label(SharedString::from(format!(
@@ -3110,7 +3210,12 @@ impl Render for FilePane {
             .on_action(cx.listener(Self::clear_selection))
             .on_action(cx.listener(Self::select_by_extension))
             .on_action(cx.listener(Self::open_entry))
-            .on_action(cx.listener(|this, _: &StopListing, _, cx| this.stop_listing(cx)))
+            .on_action(cx.listener(|this, _: &StopListing, _, cx| {
+                this.clear_type(cx);
+                this.stop_listing(cx)
+            }))
+            .on_action(cx.listener(Self::type_space))
+            .on_key_down(cx.listener(Self::on_type_key))
             .on_action(cx.listener(|this, _: &GoParent, _, cx| this.go_parent(cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
@@ -3132,6 +3237,9 @@ impl Render for FilePane {
                 d.child(self.render_header(&p, cx))
             })
             .child(body)
+            .when(!self.type_buf.is_empty(), |d| {
+                d.child(self.render_type_badge(&p))
+            })
             .when_some(self.sync_side, |d, side| {
                 d.child(
                     div()
