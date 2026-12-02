@@ -54,6 +54,10 @@ const FOLDER_COL: f32 = 240.0;
 const NAME_MIN: f32 = 120.0;
 const DIMS_COL: f32 = 100.0;
 const LENGTH_COL: f32 = 70.0;
+
+fn meta_cell(width: f32) -> Div {
+    div().w(px(width)).min_w_0().overflow_hidden()
+}
 const MEDIA_PARALLEL: usize = 3;
 
 #[cfg(not(test))]
@@ -2687,17 +2691,15 @@ impl FilePane {
             )
             .when(self.is_flat(), |d| {
                 d.child(
-                    div()
+                    meta_cell(FOLDER_COL)
                         .id("flat-folder-head")
                         .debug_selector(|| "flat-folder-head".into())
-                        .w(px(FOLDER_COL))
                         .child("Folder"),
                 )
             })
             .when(self.show_dimensions, |d| {
                 d.child(
-                    div()
-                        .w(px(DIMS_COL))
+                    meta_cell(DIMS_COL)
                         .flex()
                         .justify_end()
                         .child(self.header_cell(
@@ -2711,23 +2713,24 @@ impl FilePane {
             })
             .when(self.show_length, |d| {
                 d.child(
-                    div()
-                        .w(px(LENGTH_COL))
+                    meta_cell(LENGTH_COL)
                         .flex()
                         .justify_end()
                         .child(self.header_cell("sort-length", "Length", SortField::Length, p, cx)),
                 )
             })
             .child(
-                div()
-                    .w(px(DATE_COL))
+                meta_cell(DATE_COL)
+                    .debug_selector(|| "head-date".into())
                     .flex()
                     .justify_end()
                     .child(self.header_cell("sort-date", "Date modified", SortField::Date, p, cx)),
             )
             .child(
                 div()
+                    .debug_selector(|| "head-size".into())
                     .w(px(SIZE_COL))
+                    .flex_none()
                     .flex()
                     .justify_end()
                     .child(self.header_cell("sort-size", "Size", SortField::Size, p, cx)),
@@ -3359,10 +3362,8 @@ impl FilePane {
             )
             .when(self.is_flat(), |d| {
                 d.child(
-                    div()
+                    meta_cell(FOLDER_COL)
                         .debug_selector(|| format!("flat-folder-{ix}"))
-                        .w(px(FOLDER_COL))
-                        .flex_none()
                         .truncate()
                         .text_size(px(12.0))
                         .text_color(meta_color)
@@ -3371,10 +3372,9 @@ impl FilePane {
             })
             .when(self.show_dimensions, |d| {
                 d.child(
-                    div()
+                    meta_cell(DIMS_COL)
                         .debug_selector(|| format!("col-dims-{}", row.name))
-                        .w(px(DIMS_COL))
-                        .flex_none()
+                        .truncate()
                         .text_right()
                         .text_size(px(12.0))
                         .text_color(meta_color)
@@ -3383,10 +3383,9 @@ impl FilePane {
             })
             .when(self.show_length, |d| {
                 d.child(
-                    div()
+                    meta_cell(LENGTH_COL)
                         .debug_selector(|| format!("col-length-{}", row.name))
-                        .w(px(LENGTH_COL))
-                        .flex_none()
+                        .truncate()
                         .text_right()
                         .text_size(px(12.0))
                         .text_color(meta_color)
@@ -3394,9 +3393,9 @@ impl FilePane {
                 )
             })
             .child(
-                div()
-                    .w(px(DATE_COL))
-                    .flex_none()
+                meta_cell(DATE_COL)
+                    .debug_selector(|| format!("cell-date-{}", row.name))
+                    .truncate()
                     .text_right()
                     .text_size(px(12.0))
                     .text_color(meta_color)
@@ -3404,6 +3403,7 @@ impl FilePane {
             )
             .child(
                 div()
+                    .debug_selector(|| format!("cell-size-{}", row.name))
                     .w(px(SIZE_COL))
                     .flex_none()
                     .text_right()
