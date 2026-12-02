@@ -299,11 +299,7 @@ impl Workspace {
     }
 
     fn transfer(&mut self, kind: BatchKind, window: &mut Window, cx: &mut Context<Self>) {
-        let archive_only = {
-            let pane = self.active_pane().read(cx);
-            pane.in_archive() && !pane.in_remote()
-        };
-        if self.busy(cx) || (kind == BatchKind::Move && archive_only && self.read_only(cx)) {
+        if self.busy(cx) || (kind == BatchKind::Move && self.archive_refused(cx)) {
             return;
         }
         let Some(sources) = self.sources(cx) else {

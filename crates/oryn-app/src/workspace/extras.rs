@@ -53,6 +53,20 @@ impl Workspace {
         true
     }
 
+    pub(super) fn archive_refused(&mut self, cx: &mut Context<Self>) -> bool {
+        let archive_only = {
+            let pane = self.active_pane().read(cx);
+            pane.in_archive() && !pane.in_remote()
+        };
+        if archive_only {
+            self.report(
+                "This is inside an archive, so it can't be changed. Extract it first.".into(),
+                cx,
+            );
+        }
+        archive_only
+    }
+
     fn set_favorite(&mut self, path: PathBuf, on: bool, cx: &mut Context<Self>) {
         let name = oryn_core::favorites::Favorites::label(&path);
         let changed = if on {
@@ -526,7 +540,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.read_only(cx) {
+        if self.archive_refused(cx) {
             return;
         }
         let Some((kind, sources)) = self.clipboard.clone() else {
@@ -539,6 +553,10 @@ impl Workspace {
             .collect();
         if sources.is_empty() {
             return;
+        }
+        let in_remote = self.active_pane().read(cx).in_remote();
+        if in_remote && sources.iter().any(|p| p.parent() == Some(dir.as_path())) {
+            return self.report(SERVER_FOLDER_NO_CHANGES.into(), cx);
         }
         if sources.iter().all(|p| p.parent() == Some(dir.as_path())) {
             return self.dispatch_duplicate(window, cx, sources);

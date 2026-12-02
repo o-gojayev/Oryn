@@ -2663,3 +2663,55 @@ fn a_local_item_uploads_and_moves_into_a_server_folder(cx: &mut TestAppContext) 
     assert!(!served.join("sub/sub").exists());
     oryn_core::services::remote::mount::unmount(&id);
 }
+
+#[gpui_kit::test]
+fn pasting_local_items_into_a_server_folder_uploads_them(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let Some(server) = test_server(_tmp.path()) else {
+        return;
+    };
+    let served = _tmp.path().join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    std::fs::write(a.join("copied.txt"), "copied bytes").unwrap();
+    std::fs::write(a.join("cut.txt"), "cut bytes").unwrap();
+    let id = server.profile.id.clone();
+    let session =
+        oryn_core::services::remote::session::RemoteSession::connect(&server.profile).unwrap();
+    oryn_core::services::remote::mount::mount(
+        &id,
+        &server.profile.name,
+        std::sync::Arc::new(parking_lot::Mutex::new(session)),
+    );
+    let folder = oryn_core::services::remote::mount::remote_path(&id, &served.to_string_lossy());
+
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 1, folder.clone());
+    cursor_to(cx, &ws, "copied.txt");
+    send(cx, window, crate::actions::CopyItems);
+    send(cx, window, crate::actions::SwitchPane);
+    send(cx, window, crate::actions::PasteItems);
+    assert_eq!(
+        std::fs::read_to_string(served.join("copied.txt")).unwrap(),
+        "copied bytes"
+    );
+    assert!(a.join("copied.txt").exists());
+
+    send(cx, window, crate::actions::SwitchPane);
+    cursor_to(cx, &ws, "cut.txt");
+    send(cx, window, crate::actions::CutItems);
+    send(cx, window, crate::actions::SwitchPane);
+    send(cx, window, crate::actions::PasteItems);
+    assert_eq!(
+        std::fs::read_to_string(served.join("cut.txt")).unwrap(),
+        "cut bytes"
+    );
+    assert!(!a.join("cut.txt").exists());
+
+    cursor_in(cx, &ws, 1, "copied.txt");
+    send(cx, window, crate::actions::CopyItems);
+    send(cx, window, crate::actions::PasteItems);
+    assert_eq!(notice_of(cx, &ws, 1).as_deref(), Some(SERVER_NO_CHANGES));
+    oryn_core::services::remote::mount::unmount(&id);
+}

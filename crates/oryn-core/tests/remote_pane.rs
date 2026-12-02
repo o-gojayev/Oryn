@@ -369,6 +369,18 @@ fn set_mode(path: &Path, mode: u32) {
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
 
+fn assert_only_names(dir: &Path, expected: &[&str]) {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let mut want: Vec<String> = expected.iter().map(|s| s.to_string()).collect();
+    want.sort();
+    let stray: Vec<&String> = names.iter().filter(|n| !want.contains(n)).collect();
+    assert!(stray.is_empty(), "unexpected server entries {stray:?}");
+}
+
 fn isolate_home(root: &Path) {
     std::env::set_var("HOME", root.join("home"));
     std::env::set_var("ORYN_DATA_DIR", root.join("data"));
@@ -438,6 +450,7 @@ fn a_server_folder_takes_uploads_clashes_and_removals(root: &Path) {
 
     let over = up(&[local.join("a.txt")], OverwritePolicy::Overwrite, &[]);
     assert_eq!(over.report.done, 1);
+    assert_only_names(&served, &["a.txt", "a (2).txt", "tree"]);
     assert_eq!(
         std::fs::read_to_string(served.join("a.txt")).unwrap(),
         "alpha 2"
@@ -563,6 +576,8 @@ fn an_upload_cancelled_mid_file_leaves_no_partial_file(root: &Path) {
     let local = root.join("local");
     std::fs::create_dir_all(&local).unwrap();
     std::fs::write(local.join("big.bin"), vec![7u8; 4 * 1024 * 1024]).unwrap();
+    std::fs::write(served.join("keep.bin"), "old").unwrap();
+    std::fs::write(local.join("keep.bin"), vec![8u8; 4 * 1024 * 1024]).unwrap();
     let sink = CancelAfterFiles {
         files: AtomicUsize::new(0),
         limit: 3,
@@ -583,5 +598,23 @@ fn an_upload_cancelled_mid_file_leaves_no_partial_file(root: &Path) {
         !served.join("big.bin").exists(),
         "a cancelled upload leaves no partial file"
     );
+    let cancelled_overwrite = transfer::upload(
+        &profile.id,
+        &[local.join("keep.bin")],
+        &served.to_string_lossy(),
+        OverwritePolicy::Overwrite,
+        &[],
+        &CancelAfterFiles {
+            files: AtomicUsize::new(0),
+            limit: 3,
+        },
+    );
+    assert!(cancelled_overwrite.report.cancelled);
+    assert_eq!(
+        std::fs::read_to_string(served.join("keep.bin")).unwrap(),
+        "old",
+        "a cancelled overwrite keeps the old server file"
+    );
+    assert_only_names(&served, &["keep.bin"]);
     mount::unmount(&profile.id);
 }

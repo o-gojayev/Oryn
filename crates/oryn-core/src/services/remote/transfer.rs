@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
 use serde_json::json;
+use ssh2::RenameFlags;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -192,8 +193,10 @@ impl Uploader<'_> {
                         target = numbered_name(name, is_dir, |n| names.contains_key(n));
                     }
                     OverwritePolicy::Overwrite => {
-                        self.clear(dir, name, existing_is_dir)?;
-                        names.remove(name);
+                        if existing_is_dir != is_dir {
+                            self.clear(dir, name, existing_is_dir)?;
+                            names.remove(name);
+                        }
                     }
                 }
             }
@@ -216,7 +219,7 @@ impl Uploader<'_> {
             self.trail.pop();
             step
         } else {
-            let step = self.stream(src, &remote, &target)?;
+            let step = self.stream(src, dir, &target)?;
             names.insert(target, false);
             Ok(step)
         }
@@ -255,21 +258,27 @@ impl Uploader<'_> {
         self.sink.emit(json!({ "type": "skip", "path": name }));
     }
 
-    fn stream(&self, src: &Path, remote: &str, name: &str) -> Result<Step, String> {
+    fn stream(&self, src: &Path, dir: &str, name: &str) -> Result<Step, String> {
+        let remote = join(dir, name);
+        let part = join(dir, &format!(".{name}.oryn-part"));
         let mut local = File::open(src).map_err(|e| e.to_string())?;
         let total = local.metadata().map(|m| m.len()).unwrap_or(0);
         let session = self.session.lock();
         let sftp = session.sftp();
-        let mut out = sftp.create(Path::new(remote)).map_err(|e| e.to_string())?;
-        let result = self.copy_chunks(&mut local, &mut out, name, total);
+        let mut out = sftp.create(Path::new(&part)).map_err(|e| e.to_string())?;
+        let written = self.copy_chunks(&mut local, &mut out, name, total);
         drop(out);
-        if !matches!(result, Ok(Step::Sent)) {
-            let _ = sftp.unlink(Path::new(remote));
+        let step = match written {
+            Ok(Step::Sent) => commit(sftp, &part, &remote).map(|()| Step::Sent),
+            other => other,
+        };
+        if !matches!(step, Ok(Step::Sent)) {
+            let _ = sftp.unlink(Path::new(&part));
         }
-        if matches!(result, Ok(Step::Sent)) {
+        if matches!(step, Ok(Step::Sent)) {
             self.sink.emit(json!({ "type": "done", "path": name }));
         }
-        result
+        step
     }
 
     fn copy_chunks(
@@ -313,7 +322,37 @@ impl Uploader<'_> {
     }
 }
 
-pub fn join(dir: &str, name: &str) -> String {
+pub fn commit(sftp: &ssh2::Sftp, part: &str, remote: &str) -> Result<(), String> {
+    let atomic = RenameFlags::OVERWRITE | RenameFlags::ATOMIC | RenameFlags::NATIVE;
+    if sftp
+        .rename(Path::new(part), Path::new(remote), Some(atomic))
+        .is_ok()
+    {
+        return Ok(());
+    }
+    let backup = format!("{remote}.oryn-old");
+    let had_target = sftp.stat(Path::new(remote)).is_ok();
+    if had_target {
+        sftp.rename(Path::new(remote), Path::new(&backup), None)
+            .map_err(|e| e.to_string())?;
+    }
+    match sftp.rename(Path::new(part), Path::new(remote), None) {
+        Ok(()) => {
+            if had_target {
+                let _ = sftp.unlink(Path::new(&backup));
+            }
+            Ok(())
+        }
+        Err(err) => {
+            if had_target {
+                let _ = sftp.rename(Path::new(&backup), Path::new(remote), None);
+            }
+            Err(err.to_string())
+        }
+    }
+}
+
+fn join(dir: &str, name: &str) -> String {
     format!("{}/{}", dir.trim_end_matches('/'), name)
 }
 
