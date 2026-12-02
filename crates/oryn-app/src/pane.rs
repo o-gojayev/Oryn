@@ -1333,6 +1333,14 @@ impl FilePane {
     }
 
     fn apply_filter(&mut self, focus_name: Option<&str>, cx: &mut Context<Self>) {
+        self.arrange_rows(focus_name);
+        self.marker.reset();
+        self.scroll
+            .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
+        self.reset_columns(cx);
+    }
+
+    fn arrange_rows(&mut self, focus_name: Option<&str>) {
         let order = arrange(
             &self.all_rows,
             &self.filter,
@@ -1347,10 +1355,6 @@ impl FilePane {
         self.cursor = focus_name
             .and_then(|n| self.rows.iter().position(|r| r.name.as_ref() == n))
             .unwrap_or(0);
-        self.marker.reset();
-        self.scroll
-            .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
-        self.reset_columns(cx);
     }
 
     pub fn toggle_type(&mut self, kind: FileType, cx: &mut Context<Self>) {
@@ -1952,11 +1956,17 @@ impl FilePane {
                 }
                 rows.extend(items);
                 self.all_rows = rows;
+                self.error = None;
                 self.apply_cached_sizes(cx);
                 self.apply_cached_media(cx);
                 self.selection.retain(&self.all_rows);
                 let old = self.cursor;
-                self.apply_filter(keep.as_deref(), cx);
+                let anchor = self
+                    .marker
+                    .anchor()
+                    .and_then(|i| self.rows.get(i))
+                    .map(|r| r.name.clone());
+                self.arrange_rows(keep.as_deref());
                 let found = keep
                     .as_deref()
                     .is_some_and(|k| self.rows.iter().any(|r| r.name.as_ref() == k));
@@ -1964,7 +1974,13 @@ impl FilePane {
                     self.cursor = old.min(self.rows.len() - 1);
                     self.scroll
                         .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
+                } else if focus.is_some() {
+                    self.scroll
+                        .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
                 }
+                let anchor = anchor.and_then(|n| self.rows.iter().position(|r| r.name == n));
+                self.marker.move_anchor(anchor);
+                self.reset_columns(cx);
             }
             Err(err) => self.error = Some(format!("Can't open this folder: {err}").into()),
         }

@@ -5402,6 +5402,7 @@ mod media_columns;
 mod paste_file;
 mod pinned_tabs;
 mod queue;
+mod refresh;
 mod saved_searches;
 mod scale_zoom;
 mod shelf;

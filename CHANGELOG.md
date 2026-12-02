@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - The Sync browsing button in the title bar showed an empty square, and some commands had no icon: File History, Empty Folders and System Stats in the tools list, and Open With, Open in Editor, Set Editor, Add Bookmark, Paste as File, Eject and Flat View in menus and the command palette. They now show their icons on every system.
 - In a narrow pane the list view hid the file sizes, and the dates did not line up with their header. The columns now shrink together, long dates are shortened and the size always stays visible.
+- The list jumped back to the cursor each time the folder was read again, so a folder that another program writes to could not be read while it grew. A refresh no longer scrolls the list or the grid, a Shift selection goes on from its start, and the "Can't open this folder" error goes away once the folder comes back.
 
 ## [0.0.14] - 2026-12-02
 
