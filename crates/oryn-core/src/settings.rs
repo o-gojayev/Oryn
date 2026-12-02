@@ -1,3 +1,4 @@
+use crate::spring::Delay;
 use crate::ui::arrange::FoldersOnTop;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -17,6 +18,8 @@ pub struct Settings {
     pub verify_copies: bool,
     pub start_on_home: bool,
     pub auto_folder_sizes: bool,
+    pub spring_loading: bool,
+    pub spring_delay: Delay,
     pub dual: bool,
     pub sidebar: bool,
     pub folders_on_top: FoldersOnTop,
@@ -43,6 +46,8 @@ impl Default for Settings {
             verify_copies: false,
             start_on_home: false,
             auto_folder_sizes: false,
+            spring_loading: true,
+            spring_delay: Delay::Normal,
             dual: true,
             sidebar: true,
             folders_on_top: FoldersOnTop::Always,
@@ -231,6 +236,26 @@ mod tests {
             assert_eq!(loaded.ui_scale, 100, "{bad}");
             assert_eq!(loaded.tray, 2);
         }
+    }
+
+    #[test]
+    fn spring_loading_is_on_with_a_normal_delay_for_an_old_file_and_both_are_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        let old = Settings::load_from(&path);
+        assert!(old.spring_loading);
+        assert_eq!(old.spring_delay, Delay::Normal);
+        let s = Settings {
+            spring_loading: false,
+            spring_delay: Delay::Long,
+            ..Default::default()
+        };
+        s.save_to(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""springLoading": false"#));
+        assert!(text.contains(r#""springDelay": "long""#));
+        assert_eq!(Settings::load_from(&path), s);
     }
 
     #[test]
