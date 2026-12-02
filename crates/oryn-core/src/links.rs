@@ -184,7 +184,7 @@ mod tests {
         fs::create_dir(&b).unwrap();
         fs::write(a.join("f.txt"), "x").unwrap();
         let link = b.join("rel");
-        make_link(Path::new("../a/f.txt"), &link).unwrap();
+        make_link(&Path::new("..").join("a").join("f.txt"), &link).unwrap();
         assert_eq!(link_target(&link), Some((a.join("f.txt"), true)));
     }
 
