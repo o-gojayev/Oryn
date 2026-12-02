@@ -39,7 +39,14 @@ fn match_quality(path: &Path, text: &str) -> i64 {
         .file_name()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let by_name = fuzzy_score(&name, text) * 2;
-    let by_path = fuzzy_score(&path.to_string_lossy(), text);
+    let wanted = text.to_lowercase();
+    let by_path = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
+        .filter(|part| part.contains(&wanted))
+        .map(|part| fuzzy_score(&part, &wanted))
+        .max()
+        .unwrap_or(0);
     by_name.max(by_path)
 }
 
@@ -259,6 +266,16 @@ mod tests {
         visits(&mut store, &child, 2, NOW);
         visits(&mut store, &named, 2, NOW);
         assert_eq!(store.query("work", NOW, 10), [named, child]);
+    }
+
+    #[test]
+    fn letters_scattered_across_parent_folders_do_not_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = folder(dir.path(), "tmp3WWrOj");
+        let mut store = Frecency::default();
+        store.visit(&folder(&root, "other"), NOW);
+        store.visit(&folder(&root, "Projects"), NOW);
+        assert_eq!(store.query("proj", NOW, 10), [root.join("Projects")]);
     }
 
     #[test]
