@@ -40,6 +40,7 @@ pub(crate) mod palette;
 mod paste_file;
 mod pinned;
 mod quick;
+mod set_date;
 mod settings_view;
 mod shelf;
 mod spring;
@@ -2086,6 +2087,7 @@ impl Workspace {
             .on_action(cx.listener(Self::move_to_other))
             .on_action(cx.listener(Self::duplicate_items))
             .on_action(cx.listener(Self::make_link))
+            .on_action(cx.listener(Self::set_date))
             .on_action(cx.listener(Self::show_link_target))
             .on_action(cx.listener(Self::compress_zip))
             .on_action(cx.listener(Self::extract_here))

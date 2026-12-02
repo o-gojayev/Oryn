@@ -5408,6 +5408,7 @@ mod pinned_tabs;
 mod queue;
 mod saved_searches;
 mod scale_zoom;
+mod set_date;
 mod shelf;
 mod spring_folders;
 mod type_chips;

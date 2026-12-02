@@ -12,6 +12,7 @@ use oryn_core::format::{fmt_size, time_text};
 use oryn_core::saved_searches::SavedSearch;
 use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::{mount, transfer};
+use oryn_core::set_date;
 use oryn_core::tools::launch::{Os, open_with_command, remember, split_command};
 use oryn_core::tools::repo::{DiffLine, LineKind, parse_diff};
 use oryn_core::ui::rename::{numbered_name, validate_name};
@@ -80,6 +81,9 @@ pub enum Dialog {
     },
     RenameBookmark {
         index: usize,
+    },
+    SetDate {
+        sources: Vec<PathBuf>,
     },
     SaveSearch {
         search: SavedSearch,
@@ -221,7 +225,7 @@ fn exists_in(dir: &Path, name: &str) -> bool {
     }
 }
 
-fn count(n: usize) -> String {
+pub(super) fn count(n: usize) -> String {
     if n == 1 {
         "1 item".into()
     } else {
@@ -234,6 +238,7 @@ impl Dialog {
         match self {
             Dialog::Mask { selecting: true } => "Select by mask".into(),
             Dialog::Mask { selecting: false } => "Deselect by mask".into(),
+            Dialog::SetDate { .. } => "Set Modified Date".into(),
             Dialog::NewFolder { .. } => "New folder".into(),
             Dialog::NewFile { .. } => "New file".into(),
             Dialog::Rename { old, .. } => format!("Rename \u{201c}{old}\u{201d}"),
@@ -300,6 +305,7 @@ impl Dialog {
     pub fn kind(&self) -> &'static str {
         match self {
             Dialog::Mask { .. } => "mask",
+            Dialog::SetDate { .. } => "set-date",
             Dialog::NewFolder { .. } => "new-folder",
             Dialog::NewFile { .. } => "new-file",
             Dialog::Rename { .. } => "rename",
@@ -324,6 +330,12 @@ impl Dialog {
     pub(super) fn subtitle(&self) -> String {
         match self {
             Dialog::Mask { .. } => "Use * and ? as wildcards, for example *.png".into(),
+            Dialog::SetDate { sources } if sources.len() > 1 => format!(
+                "{} get the new date. Type the date as {}.",
+                count(sources.len()),
+                set_date::FORMATS
+            ),
+            Dialog::SetDate { .. } => format!("Type the date as {}.", set_date::FORMATS),
             Dialog::NewFolder { .. }
             | Dialog::NewFile { .. }
             | Dialog::Rename { .. }
@@ -431,6 +443,7 @@ impl Dialog {
 
     fn buttons(&self) -> Vec<(SharedString, Choice, Tone)> {
         match self {
+            Dialog::SetDate { .. } => vec![("Set".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Mask { selecting } => vec![(
                 if *selecting { "Select" } else { "Deselect" }.into(),
                 Choice::Confirm,
@@ -680,6 +693,13 @@ impl Workspace {
         };
         let value = self.dialog_input.read(cx).value().trim().to_string();
         match dialog {
+            Dialog::SetDate { sources } => match set_date::parse_local(&value) {
+                Ok(time) => self.set_dates(sources, time, window, cx),
+                Err(e) => {
+                    self.dialog = Some(Dialog::SetDate { sources });
+                    self.fail(e, cx);
+                }
+            },
             Dialog::Mask { selecting } => {
                 if !value.is_empty() {
                     self.active_pane()

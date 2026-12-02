@@ -44,6 +44,7 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("corner-up-right", "Show Link Target", "", || {
         Box::new(ShowLinkTarget)
     }),
+    ("clock", "Set Modified Date", "", || Box::new(SetDate)),
     ("pencil", "Rename", "F2", || Box::new(RenameItem)),
     ("text-cursor-input", "Batch Rename", "Ctrl+M", || {
         Box::new(MultiRename)

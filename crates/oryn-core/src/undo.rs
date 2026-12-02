@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use walkdir::WalkDir;
 
@@ -11,6 +11,7 @@ use crate::batch::Progress;
 use crate::links::{make_link, remove_link};
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
+use crate::set_date;
 use crate::ui::rename::{apply_plan, Planned};
 
 const LIMIT: usize = 200;
@@ -58,14 +59,37 @@ fn name_of(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+fn changed_since(path: &Path) -> String {
+    format!(
+        "\u{201c}{}\u{201d} was changed after this operation. Nothing was changed.",
+        name_of(path)
+    )
+}
+
 fn expect_stamp(path: &Path, want: u64) -> Result<(), String> {
     if stamp(path) == Some(want) {
         return Ok(());
     }
-    Err(format!(
-        "\u{201c}{}\u{201d} was changed after this operation. Nothing was changed.",
+    Err(changed_since(path))
+}
+
+fn expect_modified(path: &Path, want: SystemTime) -> Result<(), String> {
+    match set_date::modified(path) {
+        Ok(now) if now == want => Ok(()),
+        _ => Err(changed_since(path)),
+    }
+}
+
+fn set_to(path: &Path, time: SystemTime) -> Result<(), String> {
+    let set = set_date::set_modified(path, time);
+    set.map(drop).map_err(|e| set_failure(path, e))
+}
+
+fn set_failure(path: &Path, e: std::io::Error) -> String {
+    format!(
+        "Could not set the date of \u{201c}{}\u{201d}: {e}.",
         name_of(path)
-    ))
+    )
 }
 
 fn expect_free(path: &Path) -> Result<(), String> {
@@ -270,6 +294,11 @@ pub enum Change {
     EmptyFolder {
         path: PathBuf,
     },
+    Dated {
+        path: PathBuf,
+        before: SystemTime,
+        after: SystemTime,
+    },
 }
 
 impl Change {
@@ -343,6 +372,14 @@ impl Change {
         })
     }
 
+    pub fn dated(path: &Path, before: SystemTime, after: SystemTime) -> Change {
+        Change::Dated {
+            path: path.to_path_buf(),
+            before,
+            after,
+        }
+    }
+
     pub fn emptied(path: &Path) -> Change {
         Change::EmptyFolder {
             path: path.to_path_buf(),
@@ -395,6 +432,7 @@ impl Change {
                 trash_present(path, *since)
             }
             Change::EmptyFolder { path } => expect_free(path),
+            Change::Dated { path, after, .. } => expect_modified(path, *after),
         }
     }
 
@@ -427,6 +465,7 @@ impl Change {
             Change::EmptyFolder { path } => {
                 fs::create_dir_all(&*path).map_err(|e| e.to_string())?
             }
+            Change::Dated { path, before, .. } => set_to(path, *before)?,
         }
         Ok(())
     }
@@ -465,6 +504,7 @@ impl Change {
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, stamp, .. } => expect_stamp(path, *stamp),
             Change::EmptyFolder { path } => open_dir(path).map(drop),
+            Change::Dated { path, before, .. } => expect_modified(path, *before),
         }
     }
 
@@ -524,6 +564,7 @@ impl Change {
                 remove(path, true)?;
             }
             Change::EmptyFolder { path } => remove_if_hollow(path)?,
+            Change::Dated { path, after, .. } => set_to(path, *after)?,
         }
         Ok(())
     }
@@ -1441,5 +1482,103 @@ mod tests {
             j.redo_moves(),
             [(a.clone(), b.clone()), (b.clone(), a.clone())]
         );
+    }
+
+    fn at(secs: u64) -> SystemTime {
+        UNIX_EPOCH + std::time::Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn a_failed_date_step_names_the_item() {
+        assert_eq!(
+            set_failure(Path::new("dir/a.txt"), std::io::Error::other("boom")),
+            "Could not set the date of \u{201c}a.txt\u{201d}: boom."
+        );
+    }
+
+    fn date_of(path: &Path) -> SystemTime {
+        crate::set_date::modified(path).unwrap()
+    }
+
+    #[test]
+    fn a_date_change_is_undone_and_redone_on_each_item() {
+        let t = tmp();
+        let file = t.path().join("a.txt");
+        let folder = t.path().join("folder");
+        fs::write(&file, "x").unwrap();
+        fs::create_dir(&folder).unwrap();
+        crate::set_date::set_modified(&file, at(1_700_000_000)).unwrap();
+        crate::set_date::set_modified(&folder, at(1_600_000_000)).unwrap();
+        let (changes, failed) =
+            crate::set_date::set_all(&[file.clone(), folder.clone()], at(1_800_000_000));
+        assert!(failed.is_empty());
+        let mut j = Journal::default();
+        j.record("Set Modified Date of 2 items", changes);
+
+        assert_eq!(j.undo().unwrap(), "Undid Set Modified Date of 2 items.");
+        assert_eq!(date_of(&file), at(1_700_000_000));
+        assert_eq!(date_of(&folder), at(1_600_000_000));
+
+        assert_eq!(j.redo().unwrap(), "Redid Set Modified Date of 2 items.");
+        assert_eq!(date_of(&file), at(1_800_000_000));
+        assert_eq!(date_of(&folder), at(1_800_000_000));
+    }
+
+    #[test]
+    fn undo_of_a_date_stops_when_the_item_changed_since() {
+        let t = tmp();
+        let file = t.path().join("a.txt");
+        fs::write(&file, "x").unwrap();
+        let (changes, _) = crate::set_date::set_all(std::slice::from_ref(&file), at(1_800_000_000));
+        let mut j = Journal::default();
+        j.record("Set Modified Date of 1 item", changes);
+        crate::set_date::set_modified(&file, at(1_750_000_000)).unwrap();
+
+        assert_eq!(
+            j.undo().unwrap_err(),
+            "\u{201c}a.txt\u{201d} was changed after this operation. Nothing was changed."
+        );
+        assert_eq!(date_of(&file), at(1_750_000_000));
+        assert_eq!(j.undo_label(), Some("Set Modified Date of 1 item"));
+    }
+
+    #[test]
+    fn redo_of_a_date_stops_when_the_item_changed_since() {
+        let t = tmp();
+        let file = t.path().join("a.txt");
+        fs::write(&file, "x").unwrap();
+        let (changes, _) = crate::set_date::set_all(std::slice::from_ref(&file), at(1_800_000_000));
+        let mut j = Journal::default();
+        j.record("Set Modified Date of 1 item", changes);
+        j.undo().unwrap();
+        crate::set_date::set_modified(&file, at(1_650_000_000)).unwrap();
+
+        assert_eq!(
+            j.redo().unwrap_err(),
+            "\u{201c}a.txt\u{201d} was changed after this operation. Nothing was changed."
+        );
+        assert_eq!(date_of(&file), at(1_650_000_000));
+        assert_eq!(j.redo_label(), Some("Set Modified Date of 1 item"));
+    }
+
+    #[test]
+    fn a_date_change_of_a_link_is_undone_and_its_target_keeps_its_date() {
+        let t = tmp();
+        let target = t.path().join("target.txt");
+        let link = t.path().join("target link.txt");
+        fs::write(&target, "x").unwrap();
+        crate::set_date::set_modified(&target, at(1_500_000_000)).unwrap();
+        crate::links::make_link(&target, &link).unwrap();
+        let link_before = crate::set_date::modified(&link).unwrap();
+        let (changes, _) = crate::set_date::set_all(std::slice::from_ref(&link), at(1_800_000_000));
+        let mut j = Journal::default();
+        j.record("Set Modified Date of 1 item", changes);
+
+        j.undo().unwrap();
+        assert_eq!(date_of(&link), link_before);
+        assert_eq!(date_of(&target), at(1_500_000_000));
+        j.redo().unwrap();
+        assert_eq!(date_of(&link), at(1_800_000_000));
+        assert_eq!(date_of(&target), at(1_500_000_000));
     }
 }
