@@ -1,5 +1,7 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::scale::px;
 use oryn_core::batch::BatchKind;
 
 use super::Workspace;

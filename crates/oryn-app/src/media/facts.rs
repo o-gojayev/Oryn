@@ -1,4 +1,6 @@
 use gpui_kit::*;
+
+use crate::scale::px;
 use oryn_core::media::MediaInfo;
 
 use crate::theme::{Palette, white_alpha};

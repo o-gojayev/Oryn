@@ -5,7 +5,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use oryn_core::folder_views::FolderView;
+
+use crate::scale::px;
+use oryn_core::folder_views::{DEFAULT_ICON, FolderView, step_icon};
 use oryn_core::format::{fmt_size, list_date_text, rfc3339_millis, row_date_text};
 use oryn_core::services::remote::mount;
 pub use oryn_core::ui::arrange::ViewMode;
@@ -22,8 +24,8 @@ use crate::theme::{Palette, black_alpha, hex, palette, tag_color, white_alpha, w
 use crate::view_store::ViewStore;
 
 pub const ROW_HEIGHT: f32 = 30.0;
-const TILE_MIN: f32 = 96.0;
-const TILE_HEIGHT: f32 = 100.0;
+const TILE_SIDE: f32 = 32.0;
+const TILE_CHROME: f32 = 56.0;
 const TILE_GAP: f32 = 6.0;
 const GRID_PAD: f32 = 10.0;
 const COLUMN_WIDTH: f32 = 240.0;
@@ -348,6 +350,7 @@ pub struct FilePane {
     pub dual: bool,
     pub sync_side: Option<usize>,
     pub view: ViewMode,
+    pub icon: u16,
     pub default_view: ViewMode,
     pub notice: Option<SharedString>,
     pub show_hidden: bool,
@@ -403,6 +406,7 @@ impl FilePane {
             dual: true,
             sync_side: None,
             view: ViewMode::List,
+            icon: DEFAULT_ICON,
             default_view: ViewMode::List,
             notice: None,
             show_hidden: true,
@@ -624,10 +628,37 @@ impl FilePane {
         self.remember_folder_view(cx);
     }
 
+    pub fn zoom(&mut self, steps: i32, cx: &mut Context<Self>) {
+        let icon = step_icon(self.icon, steps);
+        if self.view != ViewMode::Grid || icon == self.icon {
+            return;
+        }
+        self.icon = icon;
+        self.remember_folder_view(cx);
+        cx.notify();
+    }
+
+    fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom(1, cx);
+    }
+
+    fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom(-1, cx);
+    }
+
+    fn tile_min(&self) -> f32 {
+        f32::from(self.icon) + TILE_SIDE
+    }
+
+    fn tile_height(&self) -> f32 {
+        f32::from(self.icon) + TILE_CHROME
+    }
+
     fn remember_folder_view(&self, cx: &mut Context<Self>) {
         let state = FolderView {
             view: self.view,
             order: self.order,
+            icon: Some(self.icon),
         };
         ViewStore::remember(cx, &self.path, state);
     }
@@ -636,8 +667,10 @@ impl FilePane {
         let state = ViewStore::saved(cx, &self.path).unwrap_or(FolderView {
             view: self.default_view,
             order: SortOrder::default(),
+            icon: None,
         });
         self.view = state.view;
+        self.icon = state.icon.unwrap_or(DEFAULT_ICON);
         self.order = state.order;
         self.marker.reset();
     }
@@ -1292,12 +1325,13 @@ impl FilePane {
     }
 
     fn page_rows(&self, window: &Window) -> usize {
-        ((window.viewport_size().height.as_f32() - 260.0) / ROW_HEIGHT).max(5.0) as usize
+        ((crate::scale::logical(window.viewport_size().height.as_f32()) - 260.0) / ROW_HEIGHT)
+            .max(5.0) as usize
     }
 
     fn grid_cols(&self) -> usize {
         let inner = (self.grid_width - GRID_PAD * 2.0 + TILE_GAP).max(0.0);
-        ((inner / (TILE_MIN + TILE_GAP)).floor() as usize).max(1)
+        ((inner / (self.tile_min() + TILE_GAP)).floor() as usize).max(1)
     }
 
     fn vertical_step(&self) -> usize {
@@ -1629,6 +1663,10 @@ impl FilePane {
             .and_then(|k| self.thumbs.ready(&k))
     }
 
+    fn grid_edge(&self) -> u32 {
+        crate::thumbs::grid_edge(self.icon)
+    }
+
     fn want_grid_thumbs(
         &mut self,
         lines: std::ops::Range<usize>,
@@ -1637,7 +1675,7 @@ impl FilePane {
     ) {
         let keys: Vec<_> = lines
             .flat_map(|line| line * cols..((line + 1) * cols).min(self.rows.len()))
-            .filter_map(|ix| self.thumb_key(&self.rows[ix], &self.path, crate::thumbs::GRID_EDGE))
+            .filter_map(|ix| self.thumb_key(&self.rows[ix], &self.path, self.grid_edge()))
             .collect();
         self.thumbs.want(keys);
         self.start_thumbs(cx);
@@ -1709,7 +1747,7 @@ impl FilePane {
             .justify_center()
             .gap(px(6.0))
             .w(px(width))
-            .h(px(TILE_HEIGHT))
+            .h(px(self.tile_height()))
             .px(px(6.0))
             .pt(px(10.0))
             .pb(px(8.0))
@@ -1760,15 +1798,15 @@ impl FilePane {
             .child(thumbnail(
                 &row.name,
                 row.is_dir || row.is_parent,
-                36.0,
-                44.0,
-                self.ready_thumb(row, &self.path, crate::thumbs::GRID_EDGE),
+                f32::from(self.icon) * 0.8,
+                f32::from(self.icon),
+                self.ready_thumb(row, &self.path, self.grid_edge()),
                 p,
             ))
             .child(
                 div()
                     .w_full()
-                    .max_w(px(90.0))
+                    .max_w(px(self.tile_min() - 6.0))
                     .flex_none()
                     .h(px(30.0))
                     .overflow_hidden()
@@ -1784,10 +1822,11 @@ impl FilePane {
         let cols = self.grid_cols();
         let count = self.rows.len();
         let lines = count.div_ceil(cols);
-        let width = self.grid_width;
-        let tile_w =
-            ((width - GRID_PAD * 2.0 - TILE_GAP * (cols as f32 - 1.0)) / cols as f32).max(TILE_MIN);
+        let width = crate::scale::logical(self.grid_width);
+        let tile_w = ((width - GRID_PAD * 2.0 - TILE_GAP * (cols as f32 - 1.0)) / cols as f32)
+            .max(self.tile_min());
         let this = cx.entity().downgrade();
+        let zoom = this.clone();
         div()
             .relative()
             .flex_1()
@@ -1805,7 +1844,23 @@ impl FilePane {
                             });
                         }
                     },
-                    |_, _, _, _| {},
+                    move |bounds, _, window, _| {
+                        let zoom = zoom.clone();
+                        window.on_mouse_event(move |ev: &ScrollEvent, phase, window, cx| {
+                            if !phase.capture()
+                                || !ev.modifiers.secondary(cx)
+                                || !bounds.contains(&ev.position)
+                            {
+                                return;
+                            }
+                            let up = ev.delta.pixel_delta(window.line_height()).y.as_f32();
+                            zoom.update(cx, |pane, cx| {
+                                pane.zoom(if up > 0.0 { 1 } else { -1 }, cx)
+                            })
+                            .ok();
+                            cx.stop_propagation();
+                        });
+                    },
                 )
                 .absolute()
                 .size_full(),
@@ -2331,6 +2386,8 @@ impl Render for FilePane {
             .on_action(cx.listener(Self::select_home))
             .on_action(cx.listener(Self::select_end))
             .on_action(cx.listener(Self::toggle_mark))
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::mark_all))
             .on_action(cx.listener(Self::invert_selection))
             .on_action(cx.listener(Self::clear_selection))

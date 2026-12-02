@@ -1,6 +1,9 @@
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::scale::px;
+
+use oryn_core::settings::UI_SCALES;
 use oryn_core::ui::arrange::FoldersOnTop;
 
 use super::Workspace;
@@ -142,6 +145,13 @@ impl Workspace {
         }
     }
 
+    fn pick_scale(&mut self, percent: u16, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.ui_scale = percent;
+        crate::scale::apply(percent, window);
+        self.persist(cx);
+        cx.refresh_windows();
+    }
+
     pub(super) fn set_folders_on_top(&mut self, folders: FoldersOnTop, cx: &mut Context<Self>) {
         self.settings.folders_on_top = folders;
         for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
@@ -261,6 +271,27 @@ impl Workspace {
                 .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_folders_on_top(mode, cx)))
                 .child(label)
+        });
+        let scales = UI_SCALES.into_iter().map(|percent| {
+            let on = self.settings.ui_scale == percent;
+            div()
+                .id(("scale", usize::from(percent)))
+                .debug_selector(move || format!("settings-scale-{percent}"))
+                .role(Role::RadioButton)
+                .aria_label(format!("{percent}%"))
+                .aria_selected(on)
+                .flex_1()
+                .flex()
+                .justify_center()
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .text_color(if on { p.on_accent } else { p.text })
+                .when(on, |d| d.bg(p.accent))
+                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
+                .on_click(cx.listener(move |this, _, w, cx| this.pick_scale(percent, w, cx)))
+                .child(format!("{percent}%"))
         });
         let toggles = TOGGLES
             .iter()
@@ -410,6 +441,16 @@ impl Workspace {
                                 .rounded(px(8.0))
                                 .bg(white_alpha(0.06))
                                 .children(views),
+                        )
+                        .child(section("Interface scale"))
+                        .child(
+                            div()
+                                .flex()
+                                .p(px(2.0))
+                                .gap(px(2.0))
+                                .rounded(px(8.0))
+                                .bg(white_alpha(0.06))
+                                .children(scales),
                         )
                         .child(section("Folders on top"))
                         .child(

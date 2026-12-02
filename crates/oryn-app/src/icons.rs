@@ -2,6 +2,8 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use gpui_kit::*;
+
+use crate::scale::px;
 use oryn_core::icons::{icon_color, icon_key};
 
 use crate::theme::{Palette, hex};

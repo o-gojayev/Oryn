@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+use crate::scale::px;
 use oryn_core::media::{MediaInfo, Timeline, clock};
 
 use super::facts::{Load, facts_row};

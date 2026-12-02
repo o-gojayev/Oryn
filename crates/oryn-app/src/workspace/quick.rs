@@ -1,5 +1,7 @@
 use gpui_kit::*;
 
+use crate::scale::px;
+
 use super::Workspace;
 use crate::actions::*;
 use crate::quick_view::{QuickEvent, QuickView};

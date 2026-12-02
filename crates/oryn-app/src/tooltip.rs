@@ -1,5 +1,7 @@
 use gpui_kit::*;
 
+use crate::scale::px;
+
 use crate::theme::{hex, palette};
 
 struct Tip(SharedString);
