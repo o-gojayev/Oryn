@@ -275,38 +275,83 @@ pub fn plan(names: &[String], opts: &MultiRename, day: Day, others: &[String]) -
         .collect()
 }
 
-pub fn apply_plan(dir: &std::path::Path, planned: &[Planned]) -> Result<usize, String> {
+struct Staged {
+    tmp: String,
+    old: String,
+    new: String,
+}
+
+fn free_temp(dir: &std::path::Path, stamp: u32, i: usize) -> String {
+    (0..)
+        .map(|n| format!(".oryn-rename-{stamp}-{i}-{n}"))
+        .find(|name| std::fs::symlink_metadata(dir.join(name)).is_err())
+        .expect("an unused temporary name")
+}
+
+fn stranded_message(message: String, stranded: &[(String, String)]) -> String {
+    stranded.iter().fold(message, |m, (old, now)| {
+        format!("{m} \"{old}\" is now \"{now}\".")
+    })
+}
+
+fn give_back(dir: &std::path::Path, staged: &[Staged], landed: usize) -> Vec<(String, String)> {
+    let mut stranded = Vec::new();
+    let mut back = Vec::new();
+    for (i, s) in staged.iter().enumerate() {
+        if i >= landed || std::fs::rename(dir.join(&s.new), dir.join(&s.tmp)).is_ok() {
+            back.push(s);
+        } else {
+            stranded.push((s.old.clone(), s.new.clone()));
+        }
+    }
+    for s in back {
+        let taken = std::fs::symlink_metadata(dir.join(&s.old)).is_ok();
+        if taken || std::fs::rename(dir.join(&s.tmp), dir.join(&s.old)).is_err() {
+            stranded.push((s.old.clone(), s.tmp.clone()));
+        }
+    }
+    stranded
+}
+
+pub fn apply_plan(
+    dir: &std::path::Path,
+    planned: &[Planned],
+) -> Result<Vec<(String, String)>, String> {
     if let Some(bad) = planned.iter().find(|p| p.problem.is_some()) {
         return Err(format!("{}: {}", bad.new, bad.problem.unwrap_or("problem")));
     }
     let moves: Vec<&Planned> = planned.iter().filter(|p| p.old != p.new).collect();
     let stamp = std::process::id();
-    let mut staged = Vec::new();
+    let mut staged: Vec<Staged> = Vec::new();
     for (i, p) in moves.iter().enumerate() {
-        let tmp = format!(".oryn-rename-{stamp}-{i}");
+        let tmp = free_temp(dir, stamp, i);
         if let Err(e) = std::fs::rename(dir.join(&p.old), dir.join(&tmp)) {
-            for (tmp, old) in staged.iter().rev() {
-                let _ = std::fs::rename(dir.join(tmp), dir.join(old));
-            }
-            return Err(format!("{}: {e}", p.old));
+            let stranded = give_back(dir, &staged, 0);
+            return Err(stranded_message(format!("{}: {e}.", p.old), &stranded));
         }
-        staged.push((tmp, p.old.clone()));
+        staged.push(Staged {
+            tmp,
+            old: p.old.clone(),
+            new: p.new.clone(),
+        });
     }
-    let mut done = 0;
-    let mut first_error = None;
-    for ((tmp, old), p) in staged.iter().zip(&moves) {
-        match std::fs::rename(dir.join(tmp), dir.join(&p.new)) {
-            Ok(()) => done += 1,
-            Err(e) => {
-                let _ = std::fs::rename(dir.join(tmp), dir.join(old));
-                first_error.get_or_insert(format!("{}: {e}", p.old));
-            }
+    if let Some(p) = moves
+        .iter()
+        .find(|p| std::fs::symlink_metadata(dir.join(&p.new)).is_ok())
+    {
+        let stranded = give_back(dir, &staged, 0);
+        return Err(stranded_message(
+            format!("\u{201c}{}\u{201d} already exists.", p.new),
+            &stranded,
+        ));
+    }
+    for (landed, s) in staged.iter().enumerate() {
+        if let Err(e) = std::fs::rename(dir.join(&s.tmp), dir.join(&s.new)) {
+            let stranded = give_back(dir, &staged, landed);
+            return Err(stranded_message(format!("{}: {e}.", s.old), &stranded));
         }
     }
-    match first_error {
-        Some(e) => Err(e),
-        None => Ok(done),
-    }
+    Ok(staged.into_iter().map(|s| (s.old, s.new)).collect())
 }
 
 #[cfg(test)]
@@ -471,7 +516,8 @@ mod tests {
                 problem: None,
             },
         ];
-        assert_eq!(apply_plan(tmp.path(), &planned), Ok(2));
+        let renamed = apply_plan(tmp.path(), &planned).unwrap();
+        assert_eq!(renamed.len(), 2);
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("1.txt")).unwrap(),
             "two"
@@ -506,6 +552,89 @@ mod tests {
         assert!(validate_name("").is_err());
         assert!(validate_name("..").is_err());
         assert!(validate_name("a/b").is_err());
+    }
+
+    #[test]
+    fn stranded_files_are_named_in_the_message() {
+        assert_eq!(
+            stranded_message(
+                "notes.txt: boom.".into(),
+                &[("a.txt".into(), ".oryn-rename-1-0-0".into())]
+            ),
+            "notes.txt: boom. \"a.txt\" is now \".oryn-rename-1-0-0\"."
+        );
+        assert_eq!(stranded_message("x.".into(), &[]), "x.");
+    }
+
+    #[test]
+    fn give_back_restores_a_landed_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "one").unwrap();
+        let staged = vec![Staged {
+            tmp: "t0".into(),
+            old: "a.txt".into(),
+            new: "b.txt".into(),
+        }];
+        assert!(give_back(tmp.path(), &staged, 1).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
+            "one"
+        );
+        assert!(!tmp.path().join("b.txt").exists());
+    }
+
+    #[test]
+    fn give_back_keeps_a_file_whose_old_name_was_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("t0"), "one").unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "taken").unwrap();
+        let staged = vec![Staged {
+            tmp: "t0".into(),
+            old: "a.txt".into(),
+            new: "b.txt".into(),
+        }];
+        assert_eq!(
+            give_back(tmp.path(), &staged, 0),
+            [("a.txt".to_string(), "t0".to_string())]
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("t0")).unwrap(),
+            "one"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
+            "taken"
+        );
+    }
+
+    #[test]
+    fn give_back_names_the_new_name_when_a_landed_file_cannot_leave_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staged = vec![Staged {
+            tmp: "t0".into(),
+            old: "a.txt".into(),
+            new: "b.txt".into(),
+        }];
+        assert_eq!(
+            give_back(tmp.path(), &staged, 1),
+            [("a.txt".to_string(), "b.txt".to_string())]
+        );
+    }
+
+    #[test]
+    fn give_back_names_the_temporary_name_when_the_old_name_cannot_be_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("t0"), "one").unwrap();
+        let long = "x".repeat(300);
+        let staged = vec![Staged {
+            tmp: "t0".into(),
+            old: long.clone(),
+            new: "b.txt".into(),
+        }];
+        assert_eq!(
+            give_back(tmp.path(), &staged, 0),
+            [(long, "t0".to_string())]
+        );
     }
 
     #[test]

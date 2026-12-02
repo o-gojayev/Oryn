@@ -127,6 +127,14 @@ impl Workspace {
         r.update(cx, |s, cx| s.set_value(replace.to_string(), window, cx));
     }
 
+    #[cfg(test)]
+    pub fn batch_error_for_test(&self) -> Option<String> {
+        self.batch
+            .as_ref()
+            .and_then(|b| b.error.as_ref())
+            .map(|e| e.to_string())
+    }
+
     fn close_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.batch = None;
         self.focus_pane(self.active, window, cx);
@@ -138,13 +146,19 @@ impl Workspace {
         };
         let planned = plan(&b.names, &b.options(cx), Day::today(), &b.others);
         match apply_plan(&b.dir, &planned) {
-            Ok(n) => {
+            Ok(renamed) => {
+                let moves: Vec<(PathBuf, PathBuf)> = renamed
+                    .iter()
+                    .map(|(old, new)| (b.dir.join(old), b.dir.join(new)))
+                    .collect();
+                self.tags_follow(&moves);
                 let focus = planned.first().map(|p| p.new.clone());
                 self.close_batch(window, cx);
                 self.active_pane()
                     .clone()
                     .update(cx, |p, _| p.clear_marks());
                 self.refresh_all(focus.as_deref(), cx);
+                let n = renamed.len();
                 self.active_pane()
                     .clone()
                     .update(cx, |p, cx| p.report(format!("Renamed {n} item(s)."), cx));
@@ -353,6 +367,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("batch-dialog")
+                        .debug_selector(|| "batch-dialog".to_string())
                         .role(Role::Dialog)
                         .aria_label("Batch rename")
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -466,6 +481,9 @@ impl Workspace {
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .debug_selector(|| "batch-status".to_string())
                                         .text_size(px(12.0))
                                         .text_color(if problems > 0 || b.error.is_some() {
                                             hex(0xff6961)
@@ -477,6 +495,8 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("batch-cancel")
+                                        .debug_selector(|| "batch-cancel".to_string())
+                                        .flex_none()
                                         .role(Role::Button)
                                         .aria_label("Cancel")
                                         .px(px(16.0))
@@ -500,6 +520,7 @@ impl Workspace {
                                     div()
                                         .id("batch-apply")
                                         .debug_selector(|| "batch-apply".to_string())
+                                        .flex_none()
                                         .role(Role::Button)
                                         .aria_label("Rename")
                                         .px(px(16.0))
