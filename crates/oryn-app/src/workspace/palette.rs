@@ -40,11 +40,21 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("copy-plus", "Duplicate", "Shift+F5", || {
         Box::new(DuplicateItems)
     }),
+    ("link", "Make Link", "", || Box::new(MakeLink)),
+    ("corner-up-right", "Show Link Target", "", || {
+        Box::new(ShowLinkTarget)
+    }),
     ("pencil", "Rename", "F2", || Box::new(RenameItem)),
     ("text-cursor-input", "Batch Rename", "Ctrl+M", || {
         Box::new(MultiRename)
     }),
     ("folder-plus", "New Folder", "F7", || Box::new(NewFolder)),
+    (
+        "folder-input",
+        "New Folder with Selection",
+        GROUP_HINT,
+        || Box::new(NewFolderWithSelection),
+    ),
     ("file-plus", "New File", "Shift+F7", || Box::new(NewFile)),
     ("trash", "Move to Trash", "F8", || Box::new(DeleteItems)),
     ("archive-x", "Delete Permanently", "Shift+Del", || {

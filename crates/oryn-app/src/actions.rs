@@ -49,9 +49,12 @@ actions!(
         CopyToOther,
         MoveToOther,
         DuplicateItems,
+        MakeLink,
+        ShowLinkTarget,
         CompressZip,
         ExtractHere,
         NewFolder,
+        NewFolderWithSelection,
         NewFile,
         DeleteItems,
         DeletePermanently,
@@ -186,6 +189,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f5", DuplicateItems, Some("FilePane")),
         KeyBinding::new("f6", MoveToOther, Some("FilePane")),
         KeyBinding::new("f7", NewFolder, Some("FilePane")),
+        KeyBinding::new(GROUP_KEY, NewFolderWithSelection, Some("FilePane")),
         KeyBinding::new("shift-f7", NewFile, Some("FilePane")),
         KeyBinding::new("f8", DeleteItems, Some("FilePane")),
         KeyBinding::new("f4", OpenInEditor, Some("FilePane")),
@@ -275,6 +279,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(sec("j"), JumpToFolder, None),
     ]);
 }
+
+pub(crate) const GROUP_KEY: &str = ["ctrl-alt-n", "cmd-ctrl-n"][cfg!(target_os = "macos") as usize];
+pub(crate) const GROUP_HINT: &str =
+    ["Ctrl+Alt+N", "Cmd+Ctrl+N"][cfg!(target_os = "macos") as usize];
+pub(crate) const GROUP_MENU_HINT: &str =
+    ["Ctrl+Alt+N", "\u{2303}\u{2318}N"][cfg!(target_os = "macos") as usize];
 
 pub(crate) fn sec(rest: &str) -> &'static str {
     let prefix = if cfg!(target_os = "macos") {

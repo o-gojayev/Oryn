@@ -103,6 +103,7 @@ impl Recent {
             Change::Moved { to, .. } => (to, to.is_dir()),
             Change::Copied { dst, .. } => (dst, dst.is_dir()),
             Change::Created { path, folder, .. } => (path, *folder),
+            Change::Linked { link, .. } => (link, link.is_dir()),
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { .. } => return,
         };

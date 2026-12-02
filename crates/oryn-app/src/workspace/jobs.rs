@@ -9,6 +9,7 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::batch::{self, BatchKind, BatchReport, Progress, RetryItem};
 use oryn_core::format::{fmt_duration, fmt_size};
+use oryn_core::group_folder::{Grouped, group_into_folder};
 use oryn_core::job_queue::{DriveKey, JobId, job_drive};
 use oryn_core::services::fs_delete::delete_path;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
@@ -370,7 +371,7 @@ impl Workspace {
     }
 
     fn busy(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.has_jobs() {
+        if self.has_jobs() || self.grouping {
             self.notify_active("Wait for the current operation to finish.".into(), cx);
             return true;
         }
@@ -702,16 +703,20 @@ impl Workspace {
         );
     }
 
-    pub(super) fn other_dir(&self, cx: &App) -> PathBuf {
+    pub(super) fn other_pane(&self) -> &Entity<crate::pane::FilePane> {
         let side = if self.dual {
             1 - self.active
         } else {
             self.active
         };
-        self.pane(side).read(cx).op_dir()
+        self.pane(side)
     }
 
-    fn sources(&mut self, cx: &mut Context<Self>) -> Option<Vec<PathBuf>> {
+    pub(super) fn other_dir(&self, cx: &App) -> PathBuf {
+        self.other_pane().read(cx).op_dir()
+    }
+
+    pub(super) fn sources(&mut self, cx: &mut Context<Self>) -> Option<Vec<PathBuf>> {
         let sources = self.active_pane().read(cx).targets();
         if sources.is_empty() {
             self.notify_active("Select a file or folder first.".into(), cx);
@@ -808,6 +813,67 @@ impl Workspace {
         }
         let dir = self.active_pane().read(cx).op_dir();
         self.open_dialog(Dialog::NewFolder { dir }, "untitled folder", w, cx);
+    }
+
+    pub(super) fn new_folder_with_selection(
+        &mut self,
+        _: &NewFolderWithSelection,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy(cx) || self.read_only(cx) {
+            return;
+        }
+        let Some(sources) = self.sources(cx) else {
+            return;
+        };
+        let dir = self.active_pane().read(cx).op_dir();
+        self.grouping = true;
+        let task = cx.background_spawn({
+            let dir = dir.clone();
+            let sources = sources.clone();
+            async move {
+                #[cfg(test)]
+                hold_job().await;
+                group_into_folder(&dir, &sources)
+            }
+        });
+        cx.spawn_in(w, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |ws, w, cx| {
+                ws.finish_grouping(result, dir, sources.len(), w, cx)
+            });
+        })
+        .detach();
+    }
+
+    fn finish_grouping(
+        &mut self,
+        result: Result<Grouped, String>,
+        dir: PathBuf,
+        count: usize,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.grouping = false;
+        match result {
+            Ok(grouped) => {
+                let name = name_of(&grouped.folder);
+                let label = format!(
+                    "New Folder with Selection \u{201c}{name}\u{201d} ({})",
+                    items(count)
+                );
+                self.record_changes(label, grouped.changes);
+                self.active_pane().clone().update(cx, |p, cx| {
+                    p.set_filter("", cx);
+                    p.clear_types(cx);
+                });
+                self.refresh_all(Some(&name), cx);
+                let old = name.clone();
+                self.open_dialog(Dialog::Rename { dir, old }, &name, w, cx);
+            }
+            Err(e) => self.notify_active(e, cx),
+        }
     }
 
     pub(super) fn new_file(&mut self, _: &NewFile, w: &mut Window, cx: &mut Context<Self>) {

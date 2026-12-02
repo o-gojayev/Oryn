@@ -33,6 +33,7 @@ mod history_list;
 mod home;
 mod instant;
 mod jobs;
+mod links;
 mod menu;
 pub(crate) mod palette;
 mod paste_file;
@@ -94,6 +95,7 @@ pub struct Workspace {
     dialog_error: Option<SharedString>,
     dialog_focus: FocusHandle,
     jobs: Vec<Job>,
+    grouping: bool,
     queue: oryn_core::job_queue::JobQueue<jobs::Queued>,
     failed: Vec<jobs::Failed>,
     menu: Option<menu::Menu>,
@@ -309,6 +311,7 @@ impl Workspace {
             dialog_error: None,
             dialog_focus: cx.focus_handle(),
             jobs: Vec::new(),
+            grouping: false,
             queue: Default::default(),
             failed: Vec::new(),
             menu: None,
@@ -2013,9 +2016,12 @@ impl Workspace {
             .on_action(cx.listener(Self::copy_to_other))
             .on_action(cx.listener(Self::move_to_other))
             .on_action(cx.listener(Self::duplicate_items))
+            .on_action(cx.listener(Self::make_link))
+            .on_action(cx.listener(Self::show_link_target))
             .on_action(cx.listener(Self::compress_zip))
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::new_folder))
+            .on_action(cx.listener(Self::new_folder_with_selection))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))

@@ -335,6 +335,17 @@ impl Workspace {
                 }
             },
         ));
+        if let Some((target, exists)) = oryn_core::links::link_target(&path) {
+            let shown = target.display().to_string();
+            rows.push((
+                "Link to",
+                if exists {
+                    shown
+                } else {
+                    format!("{shown} (missing)")
+                },
+            ));
+        }
         if virt {
             if let Some(r) = &row {
                 rows.push(("Size", fmt_size(r.size)));
