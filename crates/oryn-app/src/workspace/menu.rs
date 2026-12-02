@@ -180,6 +180,12 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 item("link", "Make Link", "", MakeLink),
                 item("pencil", "Rename", "F2", RenameItem),
                 item("text-cursor-input", "Batch Rename\u{2026}", "", MultiRename),
+                item(
+                    "folder-input",
+                    "New Folder with Selection",
+                    GROUP_MENU_HINT,
+                    NewFolderWithSelection,
+                ),
                 item("file-archive", "Compress to ZIP", "", CompressZip),
             ]);
             if m.archive {
