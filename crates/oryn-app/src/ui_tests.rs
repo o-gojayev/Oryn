@@ -3788,6 +3788,8 @@ mod sftp;
 mod stats;
 
 mod quick_view;
+
+mod sync;
 fn run_command(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
     let make = crate::workspace::palette::COMMANDS
         .iter()

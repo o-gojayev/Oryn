@@ -33,6 +33,7 @@ mod menu;
 pub(crate) mod palette;
 mod quick;
 mod settings_view;
+mod sync;
 mod title_bar;
 mod tool_sheet;
 mod updates;
@@ -67,6 +68,8 @@ pub struct Workspace {
     view: ViewMode,
     active: usize,
     dual: bool,
+    sync: Option<[PathBuf; 2]>,
+    pub(crate) mirrored: Option<(usize, PathBuf)>,
     sidebar: bool,
     terminal: Option<Entity<TerminalView>>,
     show_terminal: bool,
@@ -267,6 +270,8 @@ impl Workspace {
             view,
             active: 0,
             dual: settings.dual,
+            sync: None,
+            mirrored: None,
             sidebar: settings.sidebar,
             terminal: None,
             show_terminal: false,
@@ -373,7 +378,9 @@ impl Workspace {
         let view = self.view;
         let hidden = self.settings.show_hidden;
         let folders = self.settings.folders_on_top;
+        let synced = self.sync.is_some().then_some(side);
         pane.update(cx, |p, cx| {
+            p.sync_side = synced;
             p.default_view = view;
             p.set_folders_on_top(folders, cx);
             if !hidden {
@@ -470,6 +477,7 @@ impl Workspace {
             pane.update(cx, |p, _| p.dual = dual);
         }
         if !self.dual {
+            self.stop_sync(cx);
             self.focus_pane(0, window, cx);
         }
         self.persist(cx);
@@ -1205,6 +1213,18 @@ impl Workspace {
                     )
                     .child(
                         Self::icon_button(
+                            "sync-toggle",
+                            "folder-sync",
+                            "Sync browsing",
+                            self.sync.is_some(),
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.toggle_sync(&ToggleSyncBrowsing, w, cx)
+                        })),
+                    )
+                    .child(
+                        Self::icon_button(
                             "pane-toggle",
                             "pane-toggle",
                             "Toggle dual pane",
@@ -1629,17 +1649,22 @@ impl Workspace {
             )
     }
 
-    fn render_status(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn status_text(&self, cx: &App) -> String {
         let pane = self.active_pane().read(cx);
         let (n, bytes) = pane.marked_summary();
         let (total, total_bytes) = pane.totals();
-        let left = if let Some(notice) = &pane.notice {
+        if let Some(notice) = &pane.notice {
             notice.to_string()
         } else if n > 0 {
             format!("{n} of {total} selected ({})", fmt_size(Some(bytes)))
         } else {
             format!("{total} items \u{2014} {}", fmt_size(Some(total_bytes)))
-        };
+        }
+    }
+
+    fn render_status(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let left = self.status_text(cx);
+        let pane = self.active_pane().read(cx);
         let path = pane.path.display().to_string();
         div()
             .flex()
@@ -1817,6 +1842,7 @@ impl Workspace {
             .on_action(cx.listener(Self::open_in_editor))
             .on_action(cx.listener(Self::set_editor))
             .on_action(cx.listener(Self::swap_panes))
+            .on_action(cx.listener(Self::toggle_sync))
             .on_action(cx.listener(Self::cut_items))
             .on_action(cx.listener(Self::copy_items))
             .on_action(cx.listener(Self::paste_items))
