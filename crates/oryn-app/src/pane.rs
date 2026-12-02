@@ -660,6 +660,10 @@ impl FilePane {
         archive_view(&self.path)
     }
 
+    pub fn pinnable(path: &Path) -> bool {
+        !archive_view(path) && mount::parse(path).is_none()
+    }
+
     pub fn in_remote(&self) -> bool {
         mount::parse(&self.path).is_some()
     }

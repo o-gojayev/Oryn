@@ -348,3 +348,69 @@ fn each_pane_keeps_its_own_pinned_tabs(cx: &mut TestAppContext) {
     let right = cx.update(|cx| ws.read(cx).tab_paths(1, cx));
     assert_eq!(right, [t.b.clone(), t.b.clone()]);
 }
+
+#[gpui_kit::test]
+fn pinning_while_a_folder_loads_pins_where_the_tab_is_going(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let t = tree();
+    let (window, ws) = open(cx, &t.a, &t.b);
+    let release = crate::pane::hold_listing(&t.f[1]);
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .update(cx, |p, cx| p.navigate(t.f[1].clone(), cx))
+    });
+    send(cx, window, PinTab);
+    assert_eq!(homes(cx, &ws), [t.f[1].clone()]);
+    assert_eq!(saved().left, [t.f[1].clone()]);
+    let _ = release.send(());
+    settle(cx, &ws, 0);
+    assert_eq!(pane_path(cx, &ws, 0), t.f[1]);
+}
+
+#[gpui_kit::test]
+fn back_to_pinned_folder_replaces_a_navigation_still_loading(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let t = tree();
+    let (window, ws) = open(cx, &t.a, &t.b);
+    navigate_pane(cx, &ws, 0, t.f[0].clone());
+    send(cx, window, PinTab);
+    let release = crate::pane::hold_listing(&t.f[1]);
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .update(cx, |p, cx| p.navigate(t.f[1].clone(), cx))
+    });
+    send(cx, window, BackToPinnedFolder);
+    let _ = release.send(());
+    settle(cx, &ws, 0);
+    assert_eq!(pane_path(cx, &ws, 0), t.f[0]);
+}
+
+#[gpui_kit::test]
+fn folders_inside_archives_and_on_servers_cannot_be_pinned(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let t = tree();
+    make_zip(&t.a.join("bundle.zip"));
+    let (window, ws) = open(cx, &t.a, &t.b);
+    navigate_pane(cx, &ws, 0, t.a.join("bundle.zip").join("docs"));
+    send(cx, window, PinTab);
+    assert!(homes(cx, &ws).is_empty());
+    assert_eq!(
+        notice_of(cx, &ws, 0).as_deref(),
+        Some("Only folders on this computer can be pinned.")
+    );
+
+    navigate_pane(cx, &ws, 0, t.a.clone());
+    cx.update(|cx| {
+        ws.read(cx).pane_at(0).update(cx, |p, cx| {
+            p.navigate(
+                oryn_core::services::remote::mount::remote_path("gone", "/"),
+                cx,
+            )
+        })
+    });
+    send(cx, window, PinTab);
+    assert!(homes(cx, &ws).is_empty());
+    assert!(saved().left.is_empty());
+}

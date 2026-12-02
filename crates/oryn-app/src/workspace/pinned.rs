@@ -2,6 +2,7 @@ use gpui_kit::*;
 
 use super::Workspace;
 use crate::actions::*;
+use crate::pane::FilePane;
 use oryn_core::pinned_tabs::{PinnedTabs, nearest_existing};
 
 impl Workspace {
@@ -43,8 +44,13 @@ impl Workspace {
         if self.is_pinned(side, ix, cx) {
             return;
         }
+        let home = self.tabs[side][ix].read(cx).destination().to_path_buf();
+        if !FilePane::pinnable(&home) {
+            self.notify_active("Only folders on this computer can be pinned.".into(), cx);
+            return;
+        }
         let to = self.pinned_count(side, cx);
-        self.tabs[side][ix].update(cx, |p, _| p.pinned = Some(p.path.clone()));
+        self.tabs[side][ix].update(cx, |p, _| p.pinned = Some(home));
         self.move_tab(side, ix, to);
         self.save_pinned(cx);
         self.focus_pane(side, window, cx);
@@ -72,7 +78,7 @@ impl Workspace {
         let pane = self.active_pane().clone();
         let home = pane.read(cx).pinned.clone();
         match home {
-            Some(home) if home != pane.read(cx).path => {
+            Some(home) if home != pane.read(cx).destination() => {
                 pane.update(cx, |p, cx| p.navigate(home, cx));
             }
             Some(_) => {}
