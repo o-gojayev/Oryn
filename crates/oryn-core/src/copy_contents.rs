@@ -53,7 +53,9 @@ pub fn plan(paths: &[PathBuf]) -> Plan {
         }
         if image_format(path).is_some() {
             images += 1;
-        } else if !matches!(kind_of(path), Kind::Text | Kind::Markdown | Kind::Code(_)) {
+        } else if extension(path) != "svg"
+            && !matches!(kind_of(path), Kind::Text | Kind::Markdown | Kind::Code(_))
+        {
             return refuse(format!(
                 "\u{201c}{}\u{201d} is not text or an image.",
                 name_of(path)
@@ -219,6 +221,14 @@ mod tests {
             plan(&[p]),
             refused("\u{201c}blob.bin\u{201d} is not text or an image.")
         );
+    }
+
+    #[test]
+    fn an_svg_file_is_copied_as_text() {
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("logo.SVG");
+        fs::write(&p, "<svg>\n</svg>\n").unwrap();
+        assert_eq!(plan(&[p]), text("<svg>\n</svg>\n", 2));
     }
 
     #[test]

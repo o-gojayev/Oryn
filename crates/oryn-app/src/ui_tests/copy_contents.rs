@@ -173,3 +173,15 @@ fn the_context_menu_offers_copy_contents_on_files_only(cx: &mut TestAppContext) 
     send(cx, window, crate::actions::OpenContextMenu);
     assert!(!cx.update(|cx| ws.read(cx).menu_has("Copy Contents")));
 }
+
+#[gpui_kit::test]
+fn an_svg_file_lands_on_the_clipboard_as_text(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("logo.svg"), "<svg>\n</svg>\n").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "logo.svg");
+    run_command(cx, window, "Copy Contents");
+    assert_eq!(clipboard_text(cx).as_deref(), Some("<svg>\n</svg>\n"));
+    assert_eq!(pane_notice(cx, &ws).as_deref(), Some("Copied 2 lines"));
+}

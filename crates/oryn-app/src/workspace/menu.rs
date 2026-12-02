@@ -61,6 +61,23 @@ fn danger(
     }
 }
 
+enum Copied {
+    Text { text: String, lines: usize },
+    Image { image: Image, size: (u32, u32) },
+    Notice(String),
+}
+
+fn prepare_copy(paths: &[PathBuf]) -> Copied {
+    match copy_plan(paths) {
+        Plan::Text { text, lines } => Copied::Text { text, lines },
+        Plan::Image { path, format } => match read_image(&path, format) {
+            Ok((image, size)) => Copied::Image { image, size },
+            Err(e) => Copied::Notice(format!("Could not read the image: {e}")),
+        },
+        Plan::Refuse(message) => Copied::Notice(message),
+    }
+}
+
 fn read_image(path: &std::path::Path, format: Format) -> std::io::Result<(Image, (u32, u32))> {
     let bytes = std::fs::read(path)?;
     let size = image::image_dimensions(path).map_err(std::io::Error::other)?;
@@ -614,24 +631,35 @@ impl Workspace {
         if pane.in_archive() || pane.in_remote() {
             return self.report("Copy Contents works on files in local folders.".into(), cx);
         }
-        let notice = match copy_plan(&pane.targets()) {
-            Plan::Text { text, lines } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-                match lines {
-                    1 => "Copied 1 line".to_string(),
-                    n => format!("Copied {n} lines"),
-                }
-            }
-            Plan::Image { path, format } => match read_image(&path, format) {
-                Ok((image, (w, h))) => {
-                    cx.write_to_clipboard(ClipboardItem::new_image(&image));
-                    format!("Copied image {w}\u{d7}{h}")
-                }
-                Err(e) => format!("Could not read the image: {e}"),
-            },
-            Plan::Refuse(message) => message,
-        };
-        self.report(notice, cx);
+        let paths = pane.targets();
+        let target = self.active_pane().clone();
+        cx.spawn(async move |this, cx| {
+            let outcome = cx
+                .background_executor()
+                .spawn(async move { prepare_copy(&paths) })
+                .await;
+            let _ = this.update(cx, |_, cx| {
+                let notice = match outcome {
+                    Copied::Text { text, lines } => {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        match lines {
+                            1 => "Copied 1 line".to_string(),
+                            n => format!("Copied {n} lines"),
+                        }
+                    }
+                    Copied::Image {
+                        image,
+                        size: (w, h),
+                    } => {
+                        cx.write_to_clipboard(ClipboardItem::new_image(&image));
+                        format!("Copied image {w}\u{d7}{h}")
+                    }
+                    Copied::Notice(message) => message,
+                };
+                target.update(cx, |p, cx| p.report(notice, cx));
+            });
+        })
+        .detach();
     }
 
     #[cfg(test)]
