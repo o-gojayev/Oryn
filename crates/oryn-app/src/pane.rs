@@ -3208,8 +3208,9 @@ impl FilePane {
             .size_full()
             .into_any_element()
         };
-        div()
+        let wrap = div()
             .id(("column-wrap", ci))
+            .debug_selector(|| format!("column-{ci}"))
             .role(Role::List)
             .aria_label(SharedString::from(
                 col.path
@@ -3224,8 +3225,11 @@ impl FilePane {
             .border_r_1()
             .border_color(p.divider)
             .when(active && ci == self.col_ix, |d| d.bg(white_alpha(0.015)))
-            .child(body)
-            .into_any_element()
+            .child(body);
+        file_drop_target(wrap, col.path.clone(), cx, |pane, paths, dir, _, cx| {
+            pane.emit_drop(paths, dir, cx)
+        })
+        .into_any_element()
     }
 
     fn render_inspector(&self, dir: &Path, row: &Row, p: &Palette) -> AnyElement {

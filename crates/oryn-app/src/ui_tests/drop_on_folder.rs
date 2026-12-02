@@ -328,3 +328,27 @@ fn a_drag_that_left_the_window_and_came_back_lands_in_the_folder_under_the_point
     assert_eq!(names_in(&a.join("docs")), ["notes.txt"]);
     assert_eq!(names_in(&a), ["docs", "notes.txt", "x.txt"]);
 }
+
+#[gpui_kit::test]
+fn a_file_dropped_on_the_empty_space_of_a_column_lands_in_the_folder_of_that_column(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b, _c) = setup();
+    let (window, ws) = open(cx, &a, &b);
+    columns_with_docs_open(cx, window, &ws);
+    let below = |cx: &mut TestAppContext, ci: usize| {
+        let sel = leak(format!("column-{ci}"));
+        let col = bounds_of(cx, window, sel);
+        Point::new(col.center().x, col.bottom() - px(40.0))
+    };
+    let first = below(cx, 0);
+    drop_at(cx, window, first, &[b.join("other.txt")]);
+    finish(cx, &ws);
+    assert_eq!(names_in(&a), ["docs", "notes.txt", "other.txt", "x.txt"]);
+    assert!(names_in(&a.join("docs")).is_empty());
+    let second = below(cx, 1);
+    drop_at(cx, window, second, &[b.join("second.txt")]);
+    finish(cx, &ws);
+    assert_eq!(names_in(&a.join("docs")), ["second.txt"]);
+}
