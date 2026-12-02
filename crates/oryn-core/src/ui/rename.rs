@@ -1,5 +1,7 @@
 use regex::Regex;
 
+use crate::open_in::explain;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CaseTransform {
     #[default]
@@ -255,7 +257,8 @@ pub fn apply_plan(dir: &std::path::Path, planned: &[Planned]) -> Result<usize, S
             for (tmp, old) in staged.iter().rev() {
                 let _ = std::fs::rename(dir.join(tmp), dir.join(old));
             }
-            return Err(format!("{}: {e}", p.old));
+            let text = format!("{}: {e}", p.old);
+            return Err(explain(&[dir.join(&p.old).as_path()], &text));
         }
         staged.push((tmp, p.old.clone()));
     }
@@ -266,7 +269,13 @@ pub fn apply_plan(dir: &std::path::Path, planned: &[Planned]) -> Result<usize, S
             Ok(()) => done += 1,
             Err(e) => {
                 let _ = std::fs::rename(dir.join(tmp), dir.join(old));
-                first_error.get_or_insert(format!("{}: {e}", p.old));
+                first_error.get_or_insert_with(|| {
+                    let text = format!("{}: {e}", p.old);
+                    explain(
+                        &[dir.join(&p.old).as_path(), dir.join(&p.new).as_path()],
+                        &text,
+                    )
+                });
             }
         }
     }

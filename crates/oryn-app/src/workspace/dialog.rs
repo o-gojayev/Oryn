@@ -758,7 +758,12 @@ impl Workspace {
                                 &src.to_string_lossy(),
                                 &dst.to_string_lossy(),
                             )
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| {
+                                oryn_core::open_in::explain(
+                                    &[src.as_path(), dst.as_path()],
+                                    &e.to_string(),
+                                )
+                            })
                         };
                     match result {
                         Ok(()) => {

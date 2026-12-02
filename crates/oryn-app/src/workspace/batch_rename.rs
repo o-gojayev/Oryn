@@ -529,3 +529,13 @@ impl Workspace {
         )
     }
 }
+
+#[cfg(test)]
+impl Workspace {
+    pub fn batch_error_for_test(&self) -> Option<String> {
+        self.batch
+            .as_ref()
+            .and_then(|b| b.error.as_ref())
+            .map(|e| e.to_string())
+    }
+}

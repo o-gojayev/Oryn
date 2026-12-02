@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::format::plural;
+use crate::open_in::explain;
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_size::path_size;
 use crate::services::fs_transfer::sink::ProgressSink;
@@ -379,9 +380,13 @@ pub fn retry(
 fn record_failures(report: &mut BatchReport, src: &Path, name: &str, failures: Vec<FileFailure>) {
     for failure in failures {
         let inside = failure.src.strip_prefix(src).unwrap_or(&failure.src);
+        let error = explain(
+            &[failure.src.as_path(), failure.dst.as_path()],
+            &failure.error,
+        );
         report.failed.push((
             Path::new(name).join(inside).to_string_lossy().into_owned(),
-            failure.error,
+            error,
         ));
         report.retry.push(RetryItem {
             src: failure.src,
@@ -453,7 +458,7 @@ fn run_steps(
                 }
                 delete_path(&src.to_string_lossy(), kind == BatchKind::Trash, None)
                     .map(|_| None)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| explain(&[src], &e.to_string()))
             }
         };
         match result {
@@ -465,9 +470,10 @@ fn run_steps(
                     break;
                 }
                 if !out.ok {
-                    report
-                        .failed
-                        .push((name, out.error.unwrap_or_else(|| "failed".into())));
+                    let paths: Vec<&Path> =
+                        std::iter::once(src).chain(moved_to.as_deref()).collect();
+                    let error = explain(&paths, &out.error.unwrap_or_else(|| "failed".into()));
+                    report.failed.push((name, error));
                     report.retry.extend(moved_to.map(|dst| RetryItem {
                         src: src.to_path_buf(),
                         dst,
