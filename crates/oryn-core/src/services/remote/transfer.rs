@@ -384,59 +384,49 @@ fn name_of(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
+    use std::cell::RefCell;
+
+    fn record<'a>(log: &'a RefCell<Vec<&'static str>>, what: &'static str) -> impl FnOnce() + 'a {
+        move || log.borrow_mut().push(what)
+    }
+
+    fn run(
+        had_target: bool,
+        placed: Result<(), String>,
+    ) -> (Result<(), String>, Vec<&'static str>) {
+        let log = RefCell::new(Vec::new());
+        let out = settle(
+            had_target,
+            placed,
+            record(&log, "drop"),
+            record(&log, "restore"),
+        );
+        (out, log.into_inner())
+    }
 
     #[test]
     fn a_replace_that_lands_drops_the_old_copy() {
-        let dropped = Cell::new(0);
-        let restored = Cell::new(0);
-        let out = settle(
-            true,
-            Ok(()),
-            || dropped.set(dropped.get() + 1),
-            || restored.set(restored.get() + 1),
-        );
-        assert_eq!(out, Ok(()));
-        assert_eq!((dropped.get(), restored.get()), (1, 0));
+        assert_eq!(run(true, Ok(())), (Ok(()), vec!["drop"]));
     }
 
     #[test]
     fn a_first_upload_that_lands_has_no_backup_to_handle() {
-        let touched = Cell::new(0);
-        let out = settle(
-            false,
-            Ok(()),
-            || touched.set(touched.get() + 1),
-            || touched.set(touched.get() + 1),
-        );
-        assert_eq!(out, Ok(()));
-        assert_eq!(touched.get(), 0);
+        assert_eq!(run(false, Ok(())), (Ok(()), vec![]));
     }
 
     #[test]
     fn a_failed_replace_puts_the_old_copy_back_and_reports_why() {
-        let dropped = Cell::new(0);
-        let restored = Cell::new(0);
-        let out = settle(
-            true,
-            Err("rename refused".into()),
-            || dropped.set(dropped.get() + 1),
-            || restored.set(restored.get() + 1),
+        assert_eq!(
+            run(true, Err("rename refused".into())),
+            (Err("rename refused".to_string()), vec!["restore"])
         );
-        assert_eq!(out, Err("rename refused".to_string()));
-        assert_eq!((dropped.get(), restored.get()), (0, 1));
     }
 
     #[test]
     fn a_failed_first_upload_has_nothing_to_restore() {
-        let touched = Cell::new(0);
-        let out = settle(
-            false,
-            Err("rename refused".into()),
-            || touched.set(touched.get() + 1),
-            || touched.set(touched.get() + 1),
+        assert_eq!(
+            run(false, Err("rename refused".into())),
+            (Err("rename refused".to_string()), vec![])
         );
-        assert_eq!(out, Err("rename refused".to_string()));
-        assert_eq!(touched.get(), 0);
     }
 }
