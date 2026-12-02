@@ -256,10 +256,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_picker(false, window, cx);
-        if let Some(p) = &self.palette {
-            p.input
-                .update(cx, |s, cx| s.set_value(query.to_string(), window, cx));
-        }
+        let input = self
+            .palette
+            .as_ref()
+            .expect("the picker just opened")
+            .input
+            .clone();
+        input.update(cx, |s, cx| s.set_value(query.to_string(), window, cx));
     }
 
     fn open_picker(&mut self, jump: bool, window: &mut Window, cx: &mut Context<Self>) {
