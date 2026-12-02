@@ -6,7 +6,6 @@ use oryn_core::batch::BatchKind;
 use oryn_core::recent::{Reason, RecentKind};
 
 use super::Workspace;
-use super::dialog::{Choice, Dialog};
 use crate::actions::*;
 use crate::icons::icon;
 use crate::pane::{FilePane, PaneEvent, ViewMode};
@@ -308,17 +307,7 @@ impl Workspace {
                     BatchKind::Copy
                 };
                 let value = dir.to_string_lossy().into_owned();
-                self.open_dialog(
-                    Dialog::Transfer {
-                        kind,
-                        sources,
-                        conflicts: None,
-                    },
-                    &value,
-                    window,
-                    cx,
-                );
-                self.choose(Choice::Confirm, window, cx);
+                self.begin_transfer(kind, sources, value, true, window, cx);
             }
         }
     }

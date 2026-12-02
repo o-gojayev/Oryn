@@ -703,16 +703,7 @@ impl Workspace {
             return;
         };
         let dest = self.other_dir(cx).to_string_lossy().into_owned();
-        self.open_dialog(
-            Dialog::Transfer {
-                kind,
-                sources,
-                conflicts: None,
-            },
-            &dest,
-            window,
-            cx,
-        );
+        self.begin_transfer(kind, sources, dest, false, window, cx);
     }
 
     pub(super) fn copy_to_other(
