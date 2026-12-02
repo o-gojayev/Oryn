@@ -2916,6 +2916,7 @@ impl FilePane {
                 let dir = self.path.join(row.name.as_ref());
                 let armed = self.spring_target() == Some(dir.as_path());
                 let watch = dir.clone();
+                let into = dir.clone();
                 d.drag_over::<DragItem>(|s, _, _, cx| {
                     let p = palette(cx);
                     s.bg(with_alpha(p.accent, 0.35))
@@ -2926,15 +2927,12 @@ impl FilePane {
                         this.spring_move(&watch, inside, cx);
                     },
                 ))
-                .on_drop(cx.listener({
-                    let dir = dir.clone();
-                    move |this, item: &DragItem, _, cx| {
-                        cx.stop_propagation();
-                        this.drop_into(dir.clone(), item, cx);
-                    }
+                .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
+                    cx.stop_propagation();
+                    this.drop_into(dir.clone(), item, cx);
                 }))
                 .on_drop(cx.listener(move |this, ext: &ExternalPaths, _, cx| {
-                    this.drop_files(ext, Some(dir.clone()), cx);
+                    this.drop_files(ext, Some(into.clone()), cx);
                 }))
                 .when(armed, |d| d.child(spring_pulse(&row.name, p.accent)))
             })
@@ -3381,6 +3379,7 @@ impl FilePane {
                 let dir = self.path.join(row.name.as_ref());
                 let armed = self.spring_target() == Some(dir.as_path());
                 let watch = dir.clone();
+                let into = dir.clone();
                 d.drag_over::<DragItem>(|s, _, _, cx| {
                     let p = palette(cx);
                     s.bg(with_alpha(p.accent, 0.35))
@@ -3391,15 +3390,12 @@ impl FilePane {
                         this.spring_move(&watch, inside, cx);
                     },
                 ))
-                .on_drop(cx.listener({
-                    let dir = dir.clone();
-                    move |this, item: &DragItem, _, cx| {
-                        cx.stop_propagation();
-                        this.drop_into(dir.clone(), item, cx);
-                    }
+                .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
+                    cx.stop_propagation();
+                    this.drop_into(dir.clone(), item, cx);
                 }))
                 .on_drop(cx.listener(move |this, ext: &ExternalPaths, _, cx| {
-                    this.drop_files(ext, Some(dir.clone()), cx);
+                    this.drop_files(ext, Some(into.clone()), cx);
                 }))
                 .when(armed, |d| d.child(spring_pulse(&row.name, p.accent)))
             })
