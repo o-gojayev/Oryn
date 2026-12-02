@@ -178,3 +178,22 @@ fn tab_in_quick_view_still_switches_to_hex(cx: &mut TestAppContext) {
     keys(cx, window, "tab");
     assert!(cx.update(|cx| view.read(cx).is_hex()));
 }
+
+#[gpui_kit::test]
+fn tab_in_a_confirm_dialog_keeps_escape_closing_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::DeletePermanently);
+    assert!(overlays(cx, &ws).contains(&"dialog"));
+    let start = cx.update(|cx| ws.read(cx).active_for_test());
+
+    keys(cx, window, "tab");
+    keys(cx, window, "tab");
+    send(cx, window, crate::actions::CancelPrompt);
+
+    assert!(!overlays(cx, &ws).contains(&"dialog"));
+    assert!(a.join("notes.txt").is_file());
+    assert_eq!(cx.update(|cx| ws.read(cx).active_for_test()), start);
+}
