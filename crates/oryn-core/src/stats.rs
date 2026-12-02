@@ -67,7 +67,11 @@ fn volume_of(d: &Disk) -> Volume {
 }
 
 pub fn list_volumes() -> Vec<Volume> {
-    match Disks::new_with_refreshed_list() {
+    volumes_or_none(Disks::new_with_refreshed_list())
+}
+
+fn volumes_or_none<E>(disks: Result<Disks, E>) -> Vec<Volume> {
+    match disks {
         Ok(disks) => real_volumes(disks.iter().map(volume_of).collect()),
         Err(_) => Vec::new(),
     }
@@ -292,6 +296,11 @@ mod tests {
     #[test]
     fn list_volumes_reads_at_least_one_disk() {
         assert!(!list_volumes().is_empty());
+    }
+
+    #[test]
+    fn a_failed_disk_list_gives_no_volumes() {
+        assert!(volumes_or_none::<&str>(Err("no disk list")).is_empty());
     }
 
     #[test]

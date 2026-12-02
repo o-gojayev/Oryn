@@ -336,19 +336,38 @@ pub fn commit(sftp: &ssh2::Sftp, part: &str, remote: &str) -> Result<(), String>
         sftp.rename(Path::new(remote), Path::new(&backup), None)
             .map_err(|e| e.to_string())?;
     }
-    match sftp.rename(Path::new(part), Path::new(remote), None) {
-        Ok(()) => {
-            if had_target {
-                let _ = sftp.unlink(Path::new(&backup));
-            }
+    let placed = sftp
+        .rename(Path::new(part), Path::new(remote), None)
+        .map_err(|e| e.to_string());
+    settle(
+        had_target,
+        placed,
+        || {
+            let _ = sftp.unlink(Path::new(&backup));
+        },
+        || {
+            let _ = sftp.rename(Path::new(&backup), Path::new(remote), None);
+        },
+    )
+}
+
+fn settle(
+    had_target: bool,
+    placed: Result<(), String>,
+    drop_backup: impl FnOnce(),
+    restore_backup: impl FnOnce(),
+) -> Result<(), String> {
+    match (had_target, placed) {
+        (true, Ok(())) => {
+            drop_backup();
             Ok(())
         }
-        Err(err) => {
-            if had_target {
-                let _ = sftp.rename(Path::new(&backup), Path::new(remote), None);
-            }
-            Err(err.to_string())
+        (false, Ok(())) => Ok(()),
+        (true, Err(err)) => {
+            restore_backup();
+            Err(err)
         }
+        (false, Err(err)) => Err(err),
     }
 }
 
@@ -360,4 +379,54 @@ fn name_of(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn record<'a>(log: &'a RefCell<Vec<&'static str>>, what: &'static str) -> impl FnOnce() + 'a {
+        move || log.borrow_mut().push(what)
+    }
+
+    fn run(
+        had_target: bool,
+        placed: Result<(), String>,
+    ) -> (Result<(), String>, Vec<&'static str>) {
+        let log = RefCell::new(Vec::new());
+        let out = settle(
+            had_target,
+            placed,
+            record(&log, "drop"),
+            record(&log, "restore"),
+        );
+        (out, log.into_inner())
+    }
+
+    #[test]
+    fn a_replace_that_lands_drops_the_old_copy() {
+        assert_eq!(run(true, Ok(())), (Ok(()), vec!["drop"]));
+    }
+
+    #[test]
+    fn a_first_upload_that_lands_has_no_backup_to_handle() {
+        assert_eq!(run(false, Ok(())), (Ok(()), vec![]));
+    }
+
+    #[test]
+    fn a_failed_replace_puts_the_old_copy_back_and_reports_why() {
+        assert_eq!(
+            run(true, Err("rename refused".into())),
+            (Err("rename refused".to_string()), vec!["restore"])
+        );
+    }
+
+    #[test]
+    fn a_failed_first_upload_has_nothing_to_restore() {
+        assert_eq!(
+            run(false, Err("rename refused".into())),
+            (Err("rename refused".to_string()), vec![])
+        );
+    }
 }

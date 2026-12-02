@@ -745,4 +745,32 @@ mod tests {
             .timestamp();
         assert_eq!(ymd(noon), "2000-02-29");
     }
+
+    #[test]
+    fn a_path_without_a_file_name_is_not_a_file() {
+        assert_eq!(file_log(Path::new("/"), 5).unwrap_err(), "Not a file.");
+        assert_eq!(blame(Path::new("/")).unwrap_err(), "Not a file.");
+    }
+
+    #[test]
+    fn show_file_at_reads_the_file_in_place_when_the_commit_names_no_path() {
+        let tmp = history_repo();
+        let r = tmp.path();
+        fs::write(r.join("a.txt"), "one\n").unwrap();
+        commit_all(r, "first");
+        fs::write(r.join("a.txt"), "two\n").unwrap();
+        commit_all(r, "second");
+
+        let file = r.join("a.txt");
+        let log = file_log(&file, 10).unwrap();
+        let plain = show_file_at(&file, &log[0]).unwrap();
+        let unnamed = FileCommit {
+            path: String::new(),
+            ..log[0].clone()
+        };
+        assert_eq!(show_file_at(&file, &unnamed).unwrap(), plain);
+        assert!(plain
+            .iter()
+            .any(|l| l.kind == LineKind::Added && l.text == "two"));
+    }
 }

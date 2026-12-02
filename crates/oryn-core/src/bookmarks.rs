@@ -241,4 +241,9 @@ mod tests {
             "{ not json"
         );
     }
+
+    #[test]
+    fn a_root_path_is_refused_when_saving_the_list() {
+        assert!(Bookmarks::default().save_to(Path::new("/")).is_err());
+    }
 }

@@ -305,4 +305,9 @@ mod tests {
             "{ not json"
         );
     }
+
+    #[test]
+    fn a_root_path_is_refused_when_saving_the_tag_names() {
+        assert!(TagDefs::default().save_to(Path::new("/")).is_err());
+    }
 }
