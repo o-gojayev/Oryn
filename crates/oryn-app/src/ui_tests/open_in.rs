@@ -1,7 +1,7 @@
 use super::*;
-use oryn_core::open_in::set_lookup;
+use oryn_core::open_in::{Need, set_lookup};
 
-fn word(_paths: &[&Path]) -> Vec<String> {
+fn word(_path: &Path, _need: Need) -> Vec<String> {
     vec!["Microsoft Word".to_string()]
 }
 
@@ -20,9 +20,35 @@ impl Drop for Held {
     }
 }
 
+fn set_batch_rule(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    find: &str,
+    replace: &str,
+) {
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.set_batch_rule_for_test(find, replace, false, w, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+fn batch_new_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    cx.update(|cx| ws.read(cx).batch_new_names_for_test(cx))
+}
+
 fn type_over(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str) {
     VisualTestContext::from_window(window, cx).simulate_input(text);
     cx.run_until_parked();
+}
+
+#[cfg(unix)]
+fn set_mode(dir: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 fn only_file(a: &Path, name: &str) {
@@ -93,8 +119,9 @@ fn a_delete_that_fails_names_the_program_holding_the_file(cx: &mut TestAppContex
     );
 }
 
+#[cfg(unix)]
 #[gpui_kit::test]
-fn a_rename_that_fails_names_the_program_holding_the_file(cx: &mut TestAppContext) {
+fn a_rename_the_system_refuses_names_the_program_holding_the_file(cx: &mut TestAppContext) {
     let _serial = serial();
     let _held = Held::on();
     let (_tmp, a, b) = dirs();
@@ -102,9 +129,10 @@ fn a_rename_that_fails_names_the_program_holding_the_file(cx: &mut TestAppContex
     let (window, ws) = open(cx, &a, &b);
     cursor_to(cx, &ws, "report.docx");
     send(cx, window, crate::actions::RenameItem);
-    std::fs::remove_file(a.join("report.docx")).unwrap();
+    set_mode(&a, 0o555);
     type_over(cx, window, "summary");
     click(cx, window, "dialog-Rename");
+    set_mode(&a, 0o755);
 
     let error = dialog_error(cx, &ws).expect("the rename failure is shown");
     assert!(
@@ -139,7 +167,8 @@ fn a_batch_rename_that_fails_names_the_program_holding_the_file(cx: &mut TestApp
     let (window, ws) = open(cx, &a, &b);
     cursor_to(cx, &ws, "a1.txt");
     send(cx, window, crate::actions::MultiRename);
-    type_over(cx, window, "1");
+    set_batch_rule(cx, window, &ws, "1", "");
+    assert_eq!(batch_new_names(cx, &ws), ["a.txt"]);
     std::fs::remove_file(a.join("a1.txt")).unwrap();
     click(cx, window, "batch-apply");
     cx.run_until_parked();
@@ -150,5 +179,24 @@ fn a_batch_rename_that_fails_names_the_program_holding_the_file(cx: &mut TestApp
     assert!(
         error.ends_with("a1.txt is open in Microsoft Word."),
         "{error}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_rename_refused_because_the_name_is_taken_keeps_its_text(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _held = Held::on();
+    let (_tmp, a, b) = dirs();
+    only_file(&a, "report.docx");
+    std::fs::write(a.join("summary.docx"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "report.docx");
+    send(cx, window, crate::actions::RenameItem);
+    type_over(cx, window, "summary");
+    click(cx, window, "dialog-Rename");
+
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some("\u{201c}summary.docx\u{201d} already exists.")
     );
 }

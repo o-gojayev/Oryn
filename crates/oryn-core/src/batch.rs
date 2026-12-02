@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::format::plural;
-use crate::open_in::explain;
+use crate::open_in::{explain, Budget, Need};
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_size::path_size;
 use crate::services::fs_transfer::sink::ProgressSink;
@@ -378,12 +378,31 @@ pub fn retry(
     run_steps(kind, &steps, policy, progress)
 }
 
-fn record_failures(report: &mut BatchReport, src: &Path, name: &str, failures: Vec<FileFailure>) {
+fn source_need(kind: BatchKind) -> Need {
+    if kind == BatchKind::Copy {
+        Need::Read
+    } else {
+        Need::Change
+    }
+}
+
+fn record_failures(
+    report: &mut BatchReport,
+    src: &Path,
+    name: &str,
+    failures: Vec<FileFailure>,
+    src_need: Need,
+    budget: &Budget,
+) {
     for failure in failures {
         let inside = failure.src.strip_prefix(src).unwrap_or(&failure.src);
         let error = explain(
-            &[failure.src.as_path(), failure.dst.as_path()],
+            &[
+                (failure.src.as_path(), src_need),
+                (failure.dst.as_path(), Need::Change),
+            ],
             &failure.error,
+            budget,
         );
         report.failed.push((
             Path::new(name).join(inside).to_string_lossy().into_owned(),
@@ -441,6 +460,7 @@ fn run_steps(
         .total
         .store(sizes.iter().sum::<u64>().max(1), Ordering::Relaxed);
     let mut report = BatchReport::default();
+    let budget = Budget::start();
     for ((step, files), summary) in steps.iter().zip(sizes).zip(&summaries) {
         let (src, dest_dir) = (step.src, step.dir);
         let summary_bytes = summary.bytes;
@@ -491,22 +511,33 @@ fn run_steps(
                 }
                 delete_path(&src.to_string_lossy(), kind == BatchKind::Trash, None)
                     .map(|_| None)
-                    .map_err(|e| explain(&[src], &e.to_string()))
+                    .map_err(|e| explain(&[(src, Need::Change)], &e.to_string(), &budget))
             }
         };
         moved_landings(&landings, &mut report);
         match result {
             Ok(Some(mut out)) => {
                 let clean = out.failures.is_empty();
-                record_failures(&mut report, src, &name, std::mem::take(&mut out.failures));
+                record_failures(
+                    &mut report,
+                    src,
+                    &name,
+                    std::mem::take(&mut out.failures),
+                    source_need(kind),
+                    &budget,
+                );
                 if out.cancelled == Some(true) {
                     report.cancelled = true;
                     break;
                 }
                 if !out.ok {
-                    let paths: Vec<&Path> =
-                        std::iter::once(src).chain(moved_to.as_deref()).collect();
-                    let error = explain(&paths, &out.error.unwrap_or_else(|| "failed".into()));
+                    let mut paths = vec![(src, source_need(kind))];
+                    paths.extend(moved_to.as_deref().map(|dst| (dst, Need::Change)));
+                    let error = explain(
+                        &paths,
+                        &out.error.unwrap_or_else(|| "failed".into()),
+                        &budget,
+                    );
                     report.failed.push((name, error));
                     report.retry.extend(moved_to.map(|dst| RetryItem {
                         src: src.to_path_buf(),
