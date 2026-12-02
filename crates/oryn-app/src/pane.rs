@@ -212,6 +212,10 @@ fn read_listing(path: PathBuf, cx: &App) -> impl Future<Output = Result<Vec<Row>
     }
 }
 
+pub(crate) fn is_folder(path: &Path) -> bool {
+    read_rows(path).is_ok()
+}
+
 fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
     if archive_view(path) {
         use oryn_core::vfs::{VfsRouter, VirtualFileSystem};
@@ -346,6 +350,7 @@ pub struct FilePane {
     pub error: Option<SharedString>,
     pub load_time: Duration,
     pub dual: bool,
+    pub sync_side: Option<usize>,
     pub view: ViewMode,
     pub default_view: ViewMode,
     pub notice: Option<SharedString>,
@@ -400,6 +405,7 @@ impl FilePane {
             error: None,
             load_time: Duration::ZERO,
             dual: true,
+            sync_side: None,
             view: ViewMode::List,
             default_view: ViewMode::List,
             notice: None,
@@ -2337,6 +2343,7 @@ impl Render for FilePane {
             .on_action(cx.listener(|this, _: &GoParent, _, cx| this.go_parent(cx)))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.go_back(cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.go_forward(cx)))
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -2353,5 +2360,23 @@ impl Render for FilePane {
                 d.child(self.render_header(&p, cx))
             })
             .child(body)
+            .when_some(self.sync_side, |d, side| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top(px(5.0))
+                        .right(px(12.0))
+                        .debug_selector(move || format!("sync-badge-{side}"))
+                        .px(px(7.0))
+                        .py(px(1.0))
+                        .rounded(px(8.0))
+                        .bg(p.accent_soft)
+                        .border_1()
+                        .border_color(with_alpha(p.accent, 0.4))
+                        .text_size(px(10.5))
+                        .text_color(p.text_strong)
+                        .child("Synced"),
+                )
+            })
     }
 }

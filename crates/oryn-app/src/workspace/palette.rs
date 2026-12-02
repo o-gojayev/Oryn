@@ -76,6 +76,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("files", "Dual or Single Pane", "Ctrl+\\", || {
         Box::new(TogglePanes)
     }),
+    ("folder-sync", "Sync Browsing", "", || {
+        Box::new(ToggleSyncBrowsing)
+    }),
     ("files", "Show or Hide Sidebar", "Ctrl+B", || {
         Box::new(ToggleSidebar)
     }),
