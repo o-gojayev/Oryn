@@ -74,28 +74,48 @@ pub fn plan(paths: &[PathBuf]) -> Plan {
     join_texts(paths)
 }
 
-fn read_within(path: &Path, budget: u64) -> std::io::Result<Option<String>> {
-    let mut file = std::fs::File::open(path)?;
-    let len = file.metadata()?.len();
-    if len > budget {
-        return Ok(None);
+enum Probe {
+    Text(String),
+    TooLarge,
+    NotText,
+}
+
+fn read_within(path: &Path, budget: u64) -> std::io::Result<Probe> {
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > budget {
+        return Ok(Probe::TooLarge);
     }
-    let mut bytes = Vec::with_capacity(len as usize);
-    file.read_to_end(&mut bytes)?;
-    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+    let mut bytes = Vec::new();
+    file.take(budget.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > budget {
+        return Ok(Probe::TooLarge);
+    }
+    if bytes.contains(&0) {
+        return Ok(Probe::NotText);
+    }
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => Probe::Text(text),
+        Err(_) => Probe::NotText,
+    })
 }
 
 fn join_texts(paths: &[PathBuf]) -> Plan {
-    let mut used = 0;
+    let mut left = MAX_TEXT_BYTES;
     let mut parts = Vec::new();
     for path in paths {
         let name = name_of(path);
-        match read_within(path, MAX_TEXT_BYTES - used) {
-            Ok(Some(text)) => {
-                used += text.len() as u64;
+        match read_within(path, left) {
+            Ok(Probe::Text(text)) => {
+                left = left.saturating_sub(text.len() as u64);
                 parts.push((name, text));
             }
-            Ok(None) => return refuse(format!("\u{201c}{name}\u{201d} is larger than 10 MB.")),
+            Ok(Probe::TooLarge) => {
+                return refuse(format!("\u{201c}{name}\u{201d} is larger than 10 MB."));
+            }
+            Ok(Probe::NotText) => {
+                return refuse(format!("\u{201c}{name}\u{201d} is not text or an image."));
+            }
             Err(e) => return refuse(format!("Could not read \u{201c}{name}\u{201d}: {e}")),
         }
     }
@@ -172,17 +192,13 @@ mod tests {
     fn text_over_ten_megabytes_is_refused() {
         let dir = tempdir().unwrap();
         let big = dir.path().join("big.txt");
-        let f = fs::File::create(&big).unwrap();
-        f.set_len(MAX_TEXT_BYTES + 1).unwrap();
+        fs::write(&big, vec![b'x'; MAX_TEXT_BYTES as usize + 1]).unwrap();
         assert_eq!(
             plan(std::slice::from_ref(&big)),
             refused("\u{201c}big.txt\u{201d} is larger than 10 MB.")
         );
         let ok = dir.path().join("ok.txt");
-        fs::File::create(&ok)
-            .unwrap()
-            .set_len(MAX_TEXT_BYTES)
-            .unwrap();
+        fs::write(&ok, vec![b'x'; MAX_TEXT_BYTES as usize]).unwrap();
         assert!(matches!(plan(&[ok]), Plan::Text { .. }));
     }
 
@@ -192,15 +208,61 @@ mod tests {
         let a = dir.path().join("a.txt");
         let b = dir.path().join("b.txt");
         for p in [&a, &b] {
-            fs::File::create(p)
-                .unwrap()
-                .set_len(MAX_TEXT_BYTES / 2 + 1)
-                .unwrap();
+            fs::write(p, vec![b'x'; MAX_TEXT_BYTES as usize / 2 + 1]).unwrap();
         }
         assert_eq!(
             plan(&[a, b]),
             refused("\u{201c}b.txt\u{201d} is larger than 10 MB.")
         );
+    }
+
+    #[test]
+    fn a_text_extension_with_binary_bytes_is_refused() {
+        let dir = tempdir().unwrap();
+        for bytes in [
+            vec![0u8, 1, 2, 255, 0],
+            vec![b'a', 0xff, b'b'],
+            vec![b'a', 0, b'b'],
+        ] {
+            let p = dir.path().join("fake.txt");
+            fs::write(&p, &bytes).unwrap();
+            assert_eq!(
+                plan(&[p]),
+                refused("\u{201c}fake.txt\u{201d} is not text or an image.")
+            );
+        }
+    }
+
+    #[test]
+    fn utf8_text_with_non_ascii_characters_is_kept() {
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("a.md");
+        fs::write(&p, "caf\u{e9} \u{4e2d}\n").unwrap();
+        assert_eq!(plan(&[p]), text("caf\u{e9} \u{4e2d}\n", 1));
+    }
+
+    #[test]
+    fn two_files_just_over_the_limit_together_are_refused_at_the_second() {
+        let dir = tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        let b = dir.path().join("b.txt");
+        fs::write(&a, vec![b'x'; MAX_TEXT_BYTES as usize - 3]).unwrap();
+        fs::write(&b, b"1234").unwrap();
+        assert_eq!(
+            plan(&[a.clone(), b.clone()]),
+            refused("\u{201c}b.txt\u{201d} is larger than 10 MB.")
+        );
+        fs::write(&b, b"123").unwrap();
+        assert!(matches!(plan(&[a, b]), Plan::Text { .. }));
+    }
+
+    #[test]
+    fn a_file_that_grows_past_its_size_is_cut_by_the_bounded_read() {
+        let dir = tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        fs::write(&p, "abcdef").unwrap();
+        assert!(matches!(read_within(&p, 5).unwrap(), Probe::TooLarge));
+        assert!(matches!(read_within(&p, 6).unwrap(), Probe::Text(t) if t == "abcdef"));
     }
 
     #[test]

@@ -78,9 +78,16 @@ fn prepare_copy(paths: &[PathBuf]) -> Copied {
     }
 }
 
+fn image_size(bytes: &[u8]) -> std::io::Result<(u32, u32)> {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()?
+        .into_dimensions()
+        .map_err(std::io::Error::other)
+}
+
 fn read_image(path: &std::path::Path, format: Format) -> std::io::Result<(Image, (u32, u32))> {
     let bytes = std::fs::read(path)?;
-    let size = image::image_dimensions(path).map_err(std::io::Error::other)?;
+    let size = image_size(&bytes)?;
     let format = match format {
         Format::Png => ImageFormat::Png,
         Format::Jpeg => ImageFormat::Jpeg,
@@ -792,5 +799,38 @@ impl Workspace {
                 ))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod copy_image_tests {
+    use super::{image_size, read_image};
+    use oryn_core::copy_contents::Format;
+
+    fn png(width: u32, height: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        image::RgbaImage::new(width, height)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn size_comes_from_the_bytes_in_memory() {
+        assert_eq!(image_size(&png(3, 2)).unwrap(), (3, 2));
+    }
+
+    #[test]
+    fn size_of_garbage_is_an_error() {
+        assert!(image_size(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn read_image_reports_the_size_of_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        std::fs::write(&path, png(4, 5)).unwrap();
+        let (_, size) = read_image(&path, Format::Png).unwrap();
+        assert_eq!(size, (4, 5));
     }
 }
