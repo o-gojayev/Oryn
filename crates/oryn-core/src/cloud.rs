@@ -39,12 +39,14 @@ pub fn mac_state(flags: u32, in_cloud_root: bool) -> CloudState {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub fn from_bits(bits: u32, in_cloud_root: bool) -> CloudState {
-    if cfg!(target_os = "macos") {
-        mac_state(bits, in_cloud_root)
-    } else {
-        windows_state(bits)
-    }
+    mac_state(bits, in_cloud_root)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn from_bits(bits: u32, _in_cloud_root: bool) -> CloudState {
+    windows_state(bits)
 }
 
 pub fn under_cloud_root(path: &Path, home: &Path) -> bool {
@@ -138,15 +140,20 @@ mod tests {
         assert_eq!(mac_state(0, false), CloudState::Local);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn from_bits_follows_the_platform_bit_set() {
-        if cfg!(target_os = "macos") {
-            assert_eq!(from_bits(MAC_DATALESS, false), CloudState::Placeholder);
-            assert_eq!(from_bits(0, true), CloudState::Synced);
-        } else {
-            assert_eq!(from_bits(WIN_OFFLINE, false), CloudState::Placeholder);
-            assert_eq!(from_bits(WIN_PINNED, true), CloudState::Synced);
-        }
+    fn from_bits_uses_the_mac_flags_and_cloud_root() {
+        assert_eq!(from_bits(MAC_DATALESS, false), CloudState::Placeholder);
+        assert_eq!(from_bits(0, true), CloudState::Synced);
+        assert_eq!(from_bits(0, false), CloudState::Local);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn from_bits_uses_the_windows_attributes_and_ignores_the_cloud_root() {
+        assert_eq!(from_bits(WIN_OFFLINE, false), CloudState::Placeholder);
+        assert_eq!(from_bits(WIN_PINNED, true), CloudState::Synced);
+        assert_eq!(from_bits(0, true), CloudState::Local);
         assert_eq!(from_bits(0, false), CloudState::Local);
     }
 

@@ -87,14 +87,14 @@ impl ChecksumTool {
                 let n = items.lock().len();
                 for i in 0..n {
                     let path = items.lock()[i].path.clone();
-                    let res = if not_downloaded(&path) {
-                        Err("Not downloaded".to_string())
-                    } else {
-                        match hash_file(&path, &done, &cancel) {
-                            Ok(Some(s)) => Ok(s),
-                            Ok(None) => return,
-                            Err(e) => Err(e.to_string()),
-                        }
+                    if not_downloaded(&path) {
+                        items.lock()[i].sums = Some(Err("Not downloaded".to_string()));
+                        continue;
+                    }
+                    let res = match hash_file(&path, &done, &cancel) {
+                        Ok(Some(s)) => Ok(s),
+                        Ok(None) => return,
+                        Err(e) => Err(e.to_string()),
                     };
                     items.lock()[i].sums = Some(res);
                 }

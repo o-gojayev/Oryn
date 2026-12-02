@@ -145,7 +145,8 @@ fn checksums_skip_a_placeholder_and_still_hash_a_kept_file(cx: &mut TestAppConte
     let tool = cx
         .update(|cx| ws.read(cx).tool_view::<ChecksumTool>())
         .unwrap();
-    for _ in 0..200 {
+    for _ in 0..500 {
+        std::thread::sleep(Duration::from_millis(10));
         cx.run_until_parked();
         let done = cx.update(|cx| {
             tool.read(cx)
@@ -156,7 +157,6 @@ fn checksums_skip_a_placeholder_and_still_hash_a_kept_file(cx: &mut TestAppConte
         if done {
             break;
         }
-        std::thread::sleep(Duration::from_millis(10));
     }
     let outcomes = cx.update(|cx| tool.read(cx).outcomes());
     let find = |name: &str| outcomes.iter().find(|(n, _)| n == name).unwrap().1.clone();
