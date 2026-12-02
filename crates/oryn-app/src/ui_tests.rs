@@ -3688,6 +3688,15 @@ fn the_progress_line_shows_the_file_bytes_speed_and_time_left(cx: &mut TestAppCo
         bounds_of(cx, window, selector);
     }
 
+    oryn_core::services::fs_transfer::sink::ProgressSink::emit(
+        &*progress,
+        serde_json::json!({"type": "verify", "path": "movie.mkv"}),
+    );
+    assert_eq!(job_view(cx, &ws).title, "Verifying");
+    oryn_core::services::fs_transfer::sink::ProgressSink::emit(
+        &*progress,
+        serde_json::json!({"type": "verified"}),
+    );
     progress.pause();
     let paused = job_view(cx, &ws);
     assert_eq!((paused.speed, paused.eta), (None, None));
@@ -3850,4 +3859,19 @@ fn without_verify_a_corrupted_copy_is_not_noticed(cx: &mut TestAppContext) {
         std::fs::read_to_string(b.join("tree/x.txt")).unwrap(),
         "corrupted"
     );
+}
+
+#[gpui_kit::test]
+fn cancel_stops_a_job_that_is_waiting_to_start(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    let release = crate::workspace::hold_next_job();
+    start_copy(cx, window, &ws, "notes.txt");
+    click(cx, window, "job-cancel");
+    assert!(job_progress(cx, &ws).is_cancelled());
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(!b.join("notes.txt").exists());
+    assert_eq!(failed_lines(cx, &ws), None);
 }

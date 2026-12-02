@@ -1417,4 +1417,23 @@ mod tests {
         p.emit(serde_json::json!({"type": "verified"}));
         assert!(!p.is_verifying());
     }
+
+    #[test]
+    fn a_cancel_in_the_middle_of_a_folder_ends_the_batch_as_cancelled() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt", "c.txt"]);
+        let p = Arc::new(Progress::default());
+        let hook = p.clone();
+        p.on_copied(move |_| hook.cancel());
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &p,
+        );
+        assert!(report.cancelled);
+        assert_eq!(report.done, 0);
+        assert!(report.failed.is_empty());
+        assert_eq!(fs::read_dir(dst.join("folder")).unwrap().count(), 1);
+    }
 }

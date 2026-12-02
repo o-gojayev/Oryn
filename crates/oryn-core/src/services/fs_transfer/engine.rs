@@ -171,10 +171,7 @@ impl<'a> CopyEngine<'a> {
         }
 
         fs::create_dir_all(dst)?;
-        let names = fs::read_dir(src)?
-            .map(|entry| entry.map(|e| e.file_name()))
-            .collect::<Result<Vec<_>, _>>()?;
-        for name in names {
+        for name in child_names(src)? {
             let (from, to) = (src.join(&name), dst.join(&name));
             match self.copy_tree(&from, &to) {
                 Err(CopyError::Failed(error)) => self.failures.push(FileFailure {
@@ -404,6 +401,12 @@ fn preserve_metadata(src_meta: &fs::Metadata, dst: &Path) {
     let _ = fs::set_permissions(dst, src_meta.permissions());
     let mtime = filetime::FileTime::from_last_modification_time(src_meta);
     let _ = filetime::set_file_mtime(dst, mtime);
+}
+
+fn child_names(dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
+    fs::read_dir(dir)?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect()
 }
 
 fn remove_existing(dst: &Path) -> std::io::Result<()> {
