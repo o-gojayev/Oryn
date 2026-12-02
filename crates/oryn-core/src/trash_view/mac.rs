@@ -49,9 +49,8 @@ fn load() -> BTreeMap<String, Origin> {
 }
 
 fn save(map: &BTreeMap<String, Origin>) {
-    if let (Some(path), Ok(text)) = (store_path(), serde_json::to_string(map)) {
-        let _ = fs::write(path, text);
-    }
+    let text = serde_json::to_string(map).unwrap_or_default();
+    let _ = store_path().map(|path| fs::write(path, text));
 }
 
 fn now() -> i64 {

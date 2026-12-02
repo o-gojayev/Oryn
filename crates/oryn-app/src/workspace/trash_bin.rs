@@ -81,9 +81,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.close_prompt(window, cx);
-        if let Some(tool) = self.trash_tool_entity() {
-            tool.update(cx, |t, cx| t.busy(cx));
-        }
+        self.trash_tool_entity()
+            .map(|tool| tool.update(cx, |t, cx| t.busy(cx)))
+            .unwrap_or_default();
         let task = cx.background_spawn(async move { work() });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
