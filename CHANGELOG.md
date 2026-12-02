@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.14] - 2026-12-02
+
 ### Added
 - Pinned tabs. Right-click a tab and choose Pin Tab (also in the command palette) to move it to the left, where it shows only the folder icon and a short name and has no close button. Close Tab, the new Close Other Tabs and the new Close Tabs to the Right skip pinned tabs, and Unpin Tab makes a tab normal again. Pinned tabs and their folders come back after a restart in the same order, on each side. A pinned folder that no longer exists opens the nearest parent that does, with a notice. A pinned tab can go to other folders, and Back to Pinned Folder returns to its home.
 - Open folders by hovering while dragging. Hold a drag over a folder row, a grid tile or a path segment for about 0.7 seconds and that folder opens in the same pane, and the drag goes on, so you can keep going deeper and drop there. The folder pulses while it is about to open, and moving away before the delay cancels it. Escape cancels the drag and returns the pane to the folder where the opening started. After a drop the pane stays in the folder where the items landed. Settings has a switch, Open folders while dragging, and a delay of Short (0.4 s), Normal (0.7 s) or Long (1.2 s). Dropping a file on a folder or on the empty space of the pane it came from no longer crashes.
