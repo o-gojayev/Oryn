@@ -145,19 +145,17 @@ fn checksums_skip_a_placeholder_and_still_hash_a_kept_file(cx: &mut TestAppConte
     let tool = cx
         .update(|cx| ws.read(cx).tool_view::<ChecksumTool>())
         .unwrap();
-    for _ in 0..500 {
+    let finished = (0..500).any(|_| {
         std::thread::sleep(Duration::from_millis(10));
         cx.run_until_parked();
-        let done = cx.update(|cx| {
+        cx.update(|cx| {
             tool.read(cx)
                 .outcomes()
                 .iter()
                 .all(|(_, outcome)| outcome.is_some())
-        });
-        if done {
-            break;
-        }
-    }
+        })
+    });
+    assert!(finished);
     let outcomes = cx.update(|cx| tool.read(cx).outcomes());
     let find = |name: &str| outcomes.iter().find(|(n, _)| n == name).unwrap().1.clone();
     assert_eq!(find("cloud.bin"), Some(Err("Not downloaded".to_string())));
