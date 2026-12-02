@@ -16,14 +16,13 @@ fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) ->
     v.debug_bounds(sel).is_some()
 }
 
-fn linked_pair() -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
+fn pair() -> Option<(tempfile::TempDir, PathBuf, PathBuf)> {
     let (tmp, a, b) = dirs();
-    if !can_link(tmp.path()) {
-        return None;
-    }
-    std::fs::create_dir(a.join("folder")).unwrap();
-    std::fs::write(a.join("folder").join("inner.txt"), "in").unwrap();
-    Some((tmp, a, b))
+    can_link(tmp.path()).then(|| {
+        std::fs::create_dir(a.join("folder")).unwrap();
+        std::fs::write(a.join("folder").join("inner.txt"), "in").unwrap();
+        (tmp, a, b)
+    })
 }
 
 fn make_link_of(
@@ -50,9 +49,7 @@ fn other_pane_has(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &str) -
 #[gpui_kit::test]
 fn make_link_puts_links_to_a_file_and_a_folder_in_the_other_pane(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &b);
 
     make_link_of(cx, window, &ws, "notes.txt");
@@ -79,9 +76,7 @@ fn make_link_puts_links_to_a_file_and_a_folder_in_the_other_pane(cx: &mut TestAp
 #[gpui_kit::test]
 fn a_second_link_to_the_same_item_gets_a_number(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &b);
 
     make_link_of(cx, window, &ws, "notes.txt");
@@ -97,9 +92,7 @@ fn a_second_link_to_the_same_item_gets_a_number(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn several_marked_items_get_one_link_each(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::MarkAll);
     run_command(cx, window, "Make Link");
@@ -112,9 +105,7 @@ fn several_marked_items_get_one_link_each(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn when_both_panes_show_one_folder_the_link_lands_next_to_the_item(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, _b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, _b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &a);
     make_link_of(cx, window, &ws, "notes.txt");
     assert_eq!(
@@ -127,9 +118,7 @@ fn when_both_panes_show_one_folder_the_link_lands_next_to_the_item(cx: &mut Test
 #[gpui_kit::test]
 fn links_show_a_badge_in_the_list_the_grid_and_columns(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &b);
     make_link_of(cx, window, &ws, "notes.txt");
     send(cx, window, crate::actions::SwitchPane);
@@ -149,9 +138,7 @@ fn links_show_a_badge_in_the_list_the_grid_and_columns(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn show_link_target_lands_on_the_original(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &b);
     make_link_of(cx, window, &ws, "notes.txt");
     send(cx, window, crate::actions::SwitchPane);
@@ -166,9 +153,7 @@ fn show_link_target_lands_on_the_original(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_link_whose_target_was_deleted_shows_broken_and_says_so(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &b);
     make_link_of(cx, window, &ws, "notes.txt");
     std::fs::remove_file(a.join("notes.txt")).unwrap();
@@ -205,9 +190,7 @@ fn show_link_target_on_a_plain_file_says_it_is_not_a_link(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn properties_lists_where_a_link_points(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &b);
     make_link_of(cx, window, &ws, "notes.txt");
     send(cx, window, crate::actions::SwitchPane);
@@ -233,9 +216,7 @@ fn properties_lists_where_a_link_points(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn undo_removes_the_link_and_keeps_the_target(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &b);
     make_link_of(cx, window, &ws, "folder");
     make_link_of(cx, window, &ws, "notes.txt");
@@ -257,9 +238,7 @@ fn undo_removes_the_link_and_keeps_the_target(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_link_that_cannot_be_made_is_reported(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &b);
     std::fs::remove_dir(&b).unwrap();
     make_link_of(cx, window, &ws, "notes.txt");
@@ -288,9 +267,7 @@ fn a_link_cannot_be_made_inside_an_archive(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_context_menu_offers_make_link_and_show_link_target_only_on_links(cx: &mut TestAppContext) {
     let _serial = serial();
-    let Some((_tmp, a, b)) = linked_pair() else {
-        return;
-    };
+    let Some((_t, a, b)) = pair() else { return };
     let (window, ws) = open(cx, &a, &b);
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, crate::actions::OpenContextMenu);
@@ -304,4 +281,42 @@ fn the_context_menu_offers_make_link_and_show_link_target_only_on_links(cx: &mut
     send(cx, window, crate::actions::OpenContextMenu);
     click(cx, window, "menu-Show Link Target");
     assert_eq!(pane_path(cx, &ws, 1), a);
+}
+
+#[gpui_kit::test]
+fn columns_view_offers_show_link_target_on_a_link(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let Some((_t, a, b)) = pair() else { return };
+    let (window, ws) = open(cx, &a, &b);
+    make_link_of(cx, window, &ws, "notes.txt");
+    send(cx, window, crate::actions::SwitchPane);
+    send(cx, window, crate::actions::ViewColumns);
+    click(cx, window, "col-0-notes link.txt");
+    send(cx, window, crate::actions::OpenContextMenu);
+    assert!(cx.update(|cx| ws.read(cx).menu_has("Show Link Target")));
+}
+
+#[gpui_kit::test]
+fn nothing_happens_without_an_item_and_an_archive_refuses_a_link(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = b.join("bundle.zip");
+    make_zip(&zip);
+    let (window, ws) = open(cx, &zip, &a);
+    run_command(cx, window, "Make Link");
+    assert_eq!(
+        notice_of(cx, &ws, 0).as_deref(),
+        Some("This is inside an archive, so it can't be changed. Extract it first.")
+    );
+
+    let empty = a.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let (window, ws) = open(cx, &empty, &a);
+    for label in ["Make Link", "Show Link Target"] {
+        run_command(cx, window, label);
+        assert_eq!(
+            notice_of(cx, &ws, 0).as_deref(),
+            Some("Select a file or folder first.")
+        );
+    }
 }

@@ -827,9 +827,7 @@ mod tests {
         fs::write(dir.join("inside"), "x").unwrap();
         fs::write(&file, "x").unwrap();
         let (ld, lf) = (t.path().join("d link"), t.path().join("f link.txt"));
-        if make_link(&dir, &ld).is_err() {
-            return;
-        }
+        let Ok(()) = make_link(&dir, &ld) else { return };
         make_link(&file, &lf).unwrap();
         let mut j = Journal::default();
         j.record(

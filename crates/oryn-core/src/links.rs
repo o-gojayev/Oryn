@@ -97,12 +97,12 @@ mod tests {
         false
     }
 
-    fn linkable(dir: &Path) -> bool {
-        let probe = dir.join("probe-target");
-        fs::write(&probe, "x").unwrap();
-        let ok = make_link(&probe, &dir.join("probe-link")).is_ok();
-        let _ = fs::remove_file(dir.join("probe-link"));
-        ok
+    fn linkable() -> Option<tempfile::TempDir> {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("probe-target");
+        fs::write(&target, "x").unwrap();
+        make_link(&target, &tmp.path().join("probe-link")).ok()?;
+        Some(tmp)
     }
 
     #[test]
@@ -141,14 +141,12 @@ mod tests {
     fn lexical_folds_dots_and_climbs_past_the_start() {
         assert_eq!(lexical(Path::new("a/b/../c/./d")), PathBuf::from("a/c/d"));
         assert_eq!(lexical(Path::new("../x")), PathBuf::from("../x"));
+        assert_eq!(lexical(Path::new("./x")), PathBuf::from("x"));
     }
 
     #[test]
     fn a_file_and_a_folder_link_point_at_their_originals() {
-        let tmp = tempdir().unwrap();
-        if !linkable(tmp.path()) {
-            return;
-        }
+        let Some(tmp) = linkable() else { return };
         let file = tmp.path().join("f.txt");
         let dir = tmp.path().join("d");
         fs::write(&file, "x").unwrap();
@@ -168,10 +166,7 @@ mod tests {
 
     #[test]
     fn a_link_to_a_deleted_target_is_broken() {
-        let tmp = tempdir().unwrap();
-        if !linkable(tmp.path()) {
-            return;
-        }
+        let Some(tmp) = linkable() else { return };
         let file = tmp.path().join("f.txt");
         fs::write(&file, "x").unwrap();
         let link = tmp.path().join("l");
@@ -183,10 +178,7 @@ mod tests {
 
     #[test]
     fn a_relative_target_is_read_from_the_folder_of_the_link() {
-        let tmp = tempdir().unwrap();
-        if !linkable(tmp.path()) {
-            return;
-        }
+        let Some(tmp) = linkable() else { return };
         let (a, b) = (tmp.path().join("a"), tmp.path().join("b"));
         fs::create_dir(&a).unwrap();
         fs::create_dir(&b).unwrap();
@@ -198,10 +190,7 @@ mod tests {
 
     #[test]
     fn removing_a_link_keeps_the_target() {
-        let tmp = tempdir().unwrap();
-        if !linkable(tmp.path()) {
-            return;
-        }
+        let Some(tmp) = linkable() else { return };
         let dir = tmp.path().join("d");
         fs::create_dir(&dir).unwrap();
         fs::write(dir.join("keep"), "x").unwrap();

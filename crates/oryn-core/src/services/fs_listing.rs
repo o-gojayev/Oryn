@@ -288,9 +288,8 @@ mod tests {
         fs::write(&file, b"x").unwrap();
         fs::write(&gone, b"x").unwrap();
         fs::create_dir(root.join("d")).unwrap();
-        if crate::links::make_link(&file, &root.join("good")).is_err() {
-            return;
-        }
+        let good = crate::links::make_link(&file, &root.join("good"));
+        let true = good.is_ok() else { return };
         crate::links::make_link(&gone, &root.join("bad")).unwrap();
         crate::links::make_link(&root.join("d"), &root.join("dir link")).unwrap();
         fs::remove_file(&gone).unwrap();
