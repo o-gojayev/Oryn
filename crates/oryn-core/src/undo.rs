@@ -124,7 +124,7 @@ fn remove(path: &Path, use_trash: bool) -> Result<(), String> {
 }
 
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn strip_verbatim(path: PathBuf) -> PathBuf {
+pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
