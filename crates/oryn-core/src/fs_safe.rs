@@ -1,8 +1,10 @@
 use anyhow::{anyhow, Context, Result};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions};
+use filetime::FileTime;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 pub struct SafeRoot {
     dir: Dir,
@@ -104,6 +106,24 @@ impl SafeRoot {
 
     pub fn resolved_path(&self, rel: &Path) -> Result<PathBuf> {
         Ok(self.root.join(sanitize_rel(rel)?))
+    }
+
+    pub fn set_modified(&self, rel: &Path, modified: SystemTime) -> Result<()> {
+        let safe = sanitize_rel(rel)?;
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(windows)]
+        opts.write(true);
+        let file = self
+            .dir
+            .open_with(&safe, &opts)
+            .with_context(|| format!("Failed to open {} in sandbox", safe.display()))?;
+        filetime::set_file_handle_times(
+            &file.into_std(),
+            None,
+            Some(FileTime::from_system_time(modified)),
+        )
+        .context("Failed to set the date of an entry in the sandbox")
     }
 }
 
@@ -252,6 +272,48 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o755);
+    }
+
+    #[test]
+    fn set_modified_sets_the_date_of_a_file_and_a_folder() {
+        let (tmp, safe) = root();
+        fs::create_dir_all(tmp.path().join("root/dir")).unwrap();
+        fs::write(tmp.path().join("root/file.txt"), "x").unwrap();
+        let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_625_134_200);
+
+        safe.set_modified(Path::new("file.txt"), when).unwrap();
+        safe.set_modified(Path::new("dir"), when).unwrap();
+
+        let modified = |name: &str| {
+            fs::metadata(tmp.path().join("root").join(name))
+                .unwrap()
+                .modified()
+                .unwrap()
+        };
+        assert_eq!(modified("file.txt"), when);
+        assert_eq!(modified("dir"), when);
+    }
+
+    #[test]
+    fn set_modified_fails_for_a_missing_path() {
+        let (_tmp, safe) = root();
+        assert!(safe
+            .set_modified(Path::new("missing.txt"), SystemTime::now())
+            .is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_modified_does_not_follow_a_link_out_of_the_root() {
+        let (tmp, safe) = root();
+        let outside = tmp.path().join("outside.txt");
+        fs::write(&outside, "x").unwrap();
+        let before = fs::metadata(&outside).unwrap().modified().unwrap();
+        std::os::unix::fs::symlink("../outside.txt", tmp.path().join("root/link.txt")).unwrap();
+
+        let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+        assert!(safe.set_modified(Path::new("link.txt"), when).is_err());
+        assert_eq!(fs::metadata(&outside).unwrap().modified().unwrap(), before);
     }
 
     #[test]
