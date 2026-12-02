@@ -2,7 +2,10 @@ use super::*;
 use oryn_core::path_format::{PathFormat, format};
 use oryn_core::tools::launch::Os;
 
+#[cfg(unix)]
 const AWKWARD: &str = "caf\u{e9} \u{fc}n\u{ef} 'it' \"q\".txt";
+#[cfg(windows)]
+const AWKWARD: &str = "caf\u{e9} \u{fc}n\u{ef} 'it' $q.txt";
 
 fn clipboard(cx: &mut TestAppContext) -> String {
     cx.read_from_clipboard()
@@ -54,7 +57,7 @@ fn the_simple_formats_copy_literal_text(cx: &mut TestAppContext) {
     run_command(cx, window, "Copy Path: Name");
     assert_eq!(clipboard(cx), AWKWARD);
     run_command(cx, window, "Copy Path: Name Without Extension");
-    assert_eq!(clipboard(cx), "caf\u{e9} \u{fc}n\u{ef} 'it' \"q\"");
+    assert_eq!(clipboard(cx), AWKWARD.strip_suffix(".txt").unwrap());
     run_command(cx, window, "Copy Path: Parent Folder");
     assert_eq!(clipboard(cx), a.to_string_lossy());
     run_command(cx, window, "Copy Path: Path Relative to the Other Pane");

@@ -57,6 +57,7 @@ use dialog::Dialog;
 use jobs::Job;
 #[cfg(test)]
 pub use jobs::{JobView, hold_next_job};
+use oryn_core::closed_tabs::ClosedTabs;
 #[cfg(test)]
 pub(crate) use shelf::offered_files;
 
@@ -80,6 +81,7 @@ pub struct Workspace {
     terminal: Option<Entity<TerminalView>>,
     show_terminal: bool,
     shelf: oryn_core::shelf::Shelf,
+    closed: ClosedTabs,
     show_shelf: bool,
     search: Entity<InputState>,
     dialog_input: Entity<InputState>,
@@ -223,11 +225,7 @@ impl Workspace {
     pub fn new(left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
         crate::scale::apply(settings.ui_scale, window);
-        let view = match settings.view.as_str() {
-            "grid" => ViewMode::Grid,
-            "columns" => ViewMode::Columns,
-            _ => ViewMode::List,
-        };
+        let view = ViewMode::from_name(&settings.view);
         ViewStore::install(cx);
         crate::size_store::SizeStore::install(cx);
         let l = Self::spawn_pane(left, settings.dual, window, cx);
@@ -294,6 +292,7 @@ impl Workspace {
             terminal: None,
             show_terminal: false,
             shelf: oryn_core::shelf::Shelf::load(),
+            closed: ClosedTabs::load(),
             show_shelf: false,
             search,
             dialog_input,
@@ -405,9 +404,13 @@ impl Workspace {
         self.pane(self.active)
     }
 
-    fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        let side = self.active;
-        let path = self.active_pane().read(cx).path.clone();
+    fn build_tab(
+        &mut self,
+        side: usize,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<FilePane> {
         let pane = Self::spawn_pane(path, self.dual, window, cx);
         let view = self.view;
         let hidden = self.settings.show_hidden;
@@ -424,8 +427,35 @@ impl Workspace {
                 p.refresh(None, cx);
             }
         });
+        pane
+    }
+
+    fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.active;
+        let path = self.active_pane().read(cx).path.clone();
+        let pane = self.build_tab(side, path, window, cx);
         self.tabs[side].push(pane);
         self.tab_ix[side] = self.tabs[side].len() - 1;
+        self.focus_pane(side, window, cx);
+    }
+
+    fn reopen_closed_tab(
+        &mut self,
+        _: &ReopenClosedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let side = self.active;
+        let Some(tab) = self.closed.pop(side as u8) else {
+            return;
+        };
+        self.closed.save();
+        let path = ClosedTabs::nearest_existing(&tab.path);
+        let pane = self.build_tab(side, path.clone(), window, cx);
+        pane.update(cx, |p, cx| p.restore_closed(&tab, path, cx));
+        let at = tab.index.min(self.tabs[side].len());
+        self.tabs[side].insert(at, pane);
+        self.tab_ix[side] = at;
         self.focus_pane(side, window, cx);
     }
 
@@ -467,7 +497,10 @@ impl Workspace {
         if self.tabs[side].len() <= 1 || ix >= self.tabs[side].len() {
             return;
         }
-        self.tabs[side].remove(ix);
+        let pane = self.tabs[side].remove(ix);
+        let closed = pane.read(cx).closed_snapshot(side as u8, ix);
+        self.closed.push(closed);
+        self.closed.save();
         let current = self.tab_ix[side];
         if current > ix || current >= self.tabs[side].len() {
             self.tab_ix[side] = current.saturating_sub(1);
@@ -593,12 +626,7 @@ impl Workspace {
 
     pub(super) fn persist(&mut self, cx: &mut Context<Self>) {
         let s = &mut self.settings;
-        s.view = match self.view {
-            ViewMode::List => "list",
-            ViewMode::Grid => "grid",
-            ViewMode::Columns => "columns",
-        }
-        .into();
+        s.view = self.view.name().into();
         s.dual = self.dual;
         s.sidebar = self.sidebar;
         s.tray = cx.try_global::<OrynTheme>().map(|t| t.tray).unwrap_or(0);
@@ -1861,6 +1889,7 @@ impl Workspace {
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(Self::toggle_shelf))
             .on_action(cx.listener(Self::eject_drive))
             .on_action(cx.listener(Self::add_to_shelf))
