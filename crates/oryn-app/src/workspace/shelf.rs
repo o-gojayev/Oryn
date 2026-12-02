@@ -164,7 +164,7 @@ impl Workspace {
                     s.bg(with_alpha(palette(cx).accent, 0.12))
                 })
                 .on_drop(cx.listener(|this, item: &DragItem, _, cx| {
-                    this.shelf_add(item.paths(cx), cx);
+                    this.shelf_add(item.paths(), cx);
                 }))
                 .on_drop(cx.listener(|this, ext: &ExternalPaths, _, cx| {
                     this.shelf_add(ext.paths().to_vec(), cx);
