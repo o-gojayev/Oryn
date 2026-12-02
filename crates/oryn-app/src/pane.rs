@@ -17,6 +17,7 @@ use oryn_core::flat::{self, FlatFile};
 use oryn_core::folder_views::{DEFAULT_ICON, FolderView, step_icon};
 use oryn_core::format::{fmt_count, fmt_size, list_date_text, rfc3339_millis, row_date_text};
 use oryn_core::history;
+use oryn_core::links::LinkState;
 use oryn_core::services::remote::mount;
 pub use oryn_core::ui::arrange::ViewMode;
 use oryn_core::ui::arrange::{
@@ -81,6 +82,7 @@ fn flat_row(file: FlatFile) -> Row {
         stamp: 0,
         incomplete: false,
         cloud: CloudState::Local,
+        link: LinkState::None,
     }
 }
 
@@ -111,6 +113,7 @@ pub struct Row {
     pub stamp: i128,
     pub incomplete: bool,
     pub cloud: CloudState,
+    pub link: LinkState,
 }
 
 impl ArrangeEntry for Row {
@@ -336,6 +339,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
                 incomplete: false,
                 mtime: it.mtime,
                 cloud: CloudState::Local,
+                link: LinkState::None,
             })
             .collect());
     }
@@ -351,6 +355,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
             incomplete: false,
             mtime: it.mtime,
             cloud: it.cloud,
+            link: it.link,
         })
         .collect())
 }
@@ -450,6 +455,32 @@ fn cloud_badge(row: &Row, p: &Palette) -> Option<AnyElement> {
                 .child(icon("check", 13.0, hex(0x34c759)))
                 .into_any_element(),
         ),
+    }
+}
+
+fn link_badge(row: &Row, p: &Palette) -> Option<AnyElement> {
+    let name = row.name.clone();
+    match row.link {
+        LinkState::None => None,
+        LinkState::Ok => Some(
+            div()
+                .debug_selector(move || format!("link-badge-{name}"))
+                .child(icon("corner-up-right", 13.0, p.text_secondary))
+                .into_any_element(),
+        ),
+        LinkState::Broken => Some(
+            div()
+                .debug_selector(move || format!("link-broken-{name}"))
+                .child(icon("corner-up-right", 13.0, hex(0xff453a)))
+                .into_any_element(),
+        ),
+    }
+}
+
+fn dimmed(color: Hsla, row: &Row) -> Hsla {
+    match row.link {
+        LinkState::Broken => with_alpha(color, 0.45),
+        _ => color,
     }
 }
 
@@ -1034,6 +1065,7 @@ impl FilePane {
                         stamp: 0,
                         incomplete: false,
                         cloud: CloudState::Local,
+                        link: LinkState::None,
                     });
                 }
                 rows.extend(items);
@@ -1529,6 +1561,18 @@ impl FilePane {
             .get(self.cursor)
             .filter(|r| !r.is_parent)
             .map(|r| (r.name.to_string(), r.is_dir))
+    }
+
+    pub fn cursor_link(&self) -> LinkState {
+        if self.view == ViewMode::Columns
+            && let Some(col) = self.columns.get(self.col_ix)
+        {
+            return col.selected().map_or(LinkState::None, |r| r.link);
+        }
+        self.rows
+            .get(self.cursor)
+            .filter(|r| !r.is_parent)
+            .map_or(LinkState::None, |r| r.link)
     }
 
     fn marks(&self) -> (&[Row], &Selection) {
@@ -2436,6 +2480,14 @@ impl FilePane {
                     .child(badge)
                     .into_any_element()
             }))
+            .children(link_badge(row, p).map(|badge| {
+                div()
+                    .absolute()
+                    .top(px(6.0))
+                    .left(px(6.0))
+                    .child(badge)
+                    .into_any_element()
+            }))
             .child(thumbnail(
                 &row.name,
                 row.is_dir || row.is_parent,
@@ -2454,7 +2506,7 @@ impl FilePane {
                     .text_center()
                     .text_size(px(11.0))
                     .line_height(px(14.3))
-                    .text_color(if marked { p.text_strong } else { p.text })
+                    .text_color(dimmed(if marked { p.text_strong } else { p.text }, row))
                     .child(row.name.clone()),
             )
     }
@@ -2601,14 +2653,18 @@ impl FilePane {
                     .min_w_0()
                     .truncate()
                     .text_size(px(12.5))
-                    .text_color(if strong || selected {
-                        p.text_strong
-                    } else {
-                        p.text
-                    })
+                    .text_color(dimmed(
+                        if strong || selected {
+                            p.text_strong
+                        } else {
+                            p.text
+                        },
+                        row,
+                    ))
                     .child(row.name.clone()),
             )
             .children(cloud_badge(row, p))
+            .children(link_badge(row, p))
             .when(row.is_dir, |d| {
                 d.child(
                     div()
@@ -2866,7 +2922,7 @@ impl FilePane {
                     .items_center()
                     .gap(px(8.0))
                     .text_size(px(13.0))
-                    .text_color(name_color)
+                    .text_color(dimmed(name_color, row))
                     .child(file_icon(&row.name, row.is_dir, false, p))
                     .child(
                         div()
@@ -2874,6 +2930,7 @@ impl FilePane {
                             .child(SharedString::from(leaf(&row.name).to_string())),
                     )
                     .children(cloud_badge(row, p))
+                    .children(link_badge(row, p))
                     .children(self.tags.get(row.name.as_ref()).map(|t| tag_dots(t, cx)))
                     .children(self.git.get(row.name.as_ref()).map(|m| git_badge(*m))),
             )

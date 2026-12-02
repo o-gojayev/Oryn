@@ -33,6 +33,7 @@ mod history_list;
 mod home;
 mod instant;
 mod jobs;
+mod links;
 mod menu;
 pub(crate) mod palette;
 mod paste_file;
@@ -1965,6 +1966,8 @@ impl Workspace {
             .on_action(cx.listener(Self::copy_to_other))
             .on_action(cx.listener(Self::move_to_other))
             .on_action(cx.listener(Self::duplicate_items))
+            .on_action(cx.listener(Self::make_link))
+            .on_action(cx.listener(Self::show_link_target))
             .on_action(cx.listener(Self::compress_zip))
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::new_folder))
