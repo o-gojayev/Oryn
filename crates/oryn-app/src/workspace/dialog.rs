@@ -567,6 +567,14 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn select_stem(&mut self, name: &str, cx: &mut Context<Self>) {
+        let stem = Path::new(name)
+            .file_stem()
+            .map_or(name.len(), |stem| stem.len());
+        self.dialog_input
+            .update(cx, |s, cx| s.set_selected_range(0..stem, cx));
+    }
+
     pub(super) fn begin_transfer(
         &mut self,
         kind: BatchKind,
@@ -829,6 +837,7 @@ impl Workspace {
                             return self.close_prompt(window, cx);
                         };
                         let suggestion = rename_suggestion(&dest, &source);
+                        let is_dir = source.is_dir();
                         self.open_dialog(
                             Dialog::TransferRename {
                                 kind,
@@ -840,6 +849,9 @@ impl Workspace {
                             window,
                             cx,
                         );
+                        if !is_dir {
+                            self.select_stem(&suggestion, cx);
+                        }
                         return;
                     }
                     Choice::Confirm | Choice::Browse | Choice::Recent(_) => {

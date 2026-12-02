@@ -5430,6 +5430,7 @@ mod media_columns;
 mod paste_file;
 mod pinned_tabs;
 mod queue;
+mod rename_stem;
 mod saved_searches;
 mod scale_zoom;
 mod shelf;

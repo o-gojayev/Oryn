@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - The terminal panel stayed empty and ignored typing on Windows, because PowerShell waits for the terminal to answer a cursor position request before it shows a prompt. The terminal now answers those requests, so the prompt appears on Windows, and programs on macOS and Linux that ask for the cursor position get an answer too.
 - The Sync browsing button in the title bar showed an empty square, and some commands had no icon: File History, Empty Folders and System Stats in the tools list, and Open With, Open in Editor, Set Editor, Add Bookmark, Paste as File, Eject and Flat View in menus and the command palette. They now show their icons on every system.
+- Renaming a file selects only its name, so a new name no longer replaces the extension. The same holds for a pasted file and for a copy under a new name. Folder names and names such as `.env` stay fully selected.
 - Long descriptions in Settings were cut off at the right edge. They now wrap to the next line.
 - Disk Space wrote "1 files" for a folder with one file. It now says "1 file".
 - The first two rows of the grid view sat closer together than the rows below them. All rows now have the same spacing.
