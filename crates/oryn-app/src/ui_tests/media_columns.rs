@@ -51,14 +51,12 @@ fn pane_do<R>(
 }
 
 fn settled(cx: &mut TestAppContext, ws: &Entity<Workspace>) {
-    for _ in 0..1000 {
-        cx.run_until_parked();
-        if cx.update(|cx| ws.read(cx).pane_at(0).read(cx).media_pending()) == 0 {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("the media values never arrived");
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).pane_at(0).read(cx).media_pending()),
+        0,
+        "the media values never arrived"
+    );
 }
 
 fn cell(
@@ -309,6 +307,9 @@ fn the_list_stays_usable_while_values_are_still_being_read(cx: &mut TestAppConte
     pane_do(cx, &ws, |p, cx| {
         p.set_media_column(MediaColumn::Dimensions, true, cx);
         assert!(p.media_pending() > 0);
+        let waiting = p.media_pending();
+        p.set_media_column(MediaColumn::Dimensions, true, cx);
+        assert_eq!(p.media_pending(), waiting);
         assert_eq!(p.rows.len(), 8);
         assert_eq!(p.media_cell("mid.png", MediaColumn::Dimensions), "");
         p.sort_by(SortField::Size, cx);
@@ -369,4 +370,18 @@ fn archives_are_never_read_for_media_values(cx: &mut TestAppContext) {
     settled(cx, &ws);
     assert_eq!(reads(), start);
     assert_eq!(dims(cx, &ws, "top.txt"), "");
+}
+
+#[gpui_kit::test]
+fn values_that_arrive_while_sorted_by_dimensions_move_their_rows(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = media_folder();
+    let (_window, ws) = open(cx, &a, &b);
+    pane_do(cx, &ws, |p, cx| {
+        p.sort_by(SortField::Dimensions, cx);
+        assert_eq!(p.rows[1].name.as_ref(), "broken.png");
+        assert!(p.media_pending() > 0);
+    });
+    settled(cx, &ws);
+    assert_eq!(order(cx, &ws)[..3], ["tiny.png", "mid.png", "wide.png"]);
 }

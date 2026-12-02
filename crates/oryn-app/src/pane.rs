@@ -1707,8 +1707,10 @@ impl FilePane {
     pub fn sort_by(&mut self, field: SortField, cx: &mut Context<Self>) {
         self.order = self.order.toggled(field);
         self.remember_folder_view(cx);
+        self.apply_cached_media(cx);
         let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
         self.apply_filter(current.as_deref(), cx);
+        self.read_media_missing(cx);
         cx.notify();
     }
 

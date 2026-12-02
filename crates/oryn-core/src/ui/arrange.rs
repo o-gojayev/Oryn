@@ -372,6 +372,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn entries_without_media_facts_tie_on_dimensions_and_length() {
+        let items = [It("b.txt", false, 1, 1), It("a.txt", false, 2, 2)];
+        assert_eq!((items[0].pixels(), items[0].length_ms()), (None, None));
+        for field in [SortField::Dimensions, SortField::Length] {
+            let order = SortOrder {
+                field,
+                ascending: true,
+            };
+            let sorted = arrange(&items, "", order, FoldersOnTop::Always, &[]);
+            assert_eq!(names(&items, sorted), ["a.txt", "b.txt"]);
+        }
+    }
+
     struct Media(&'static str, Option<u64>, Option<u64>);
 
     impl ArrangeEntry for Media {
@@ -397,6 +411,8 @@ mod tests {
 
     fn media_order(items: &[Media], field: SortField, ascending: bool) -> Vec<&'static str> {
         let order = SortOrder { field, ascending };
+        let plain = &items[0];
+        assert!(!plain.is_dir() && plain.size() == 0 && plain.mtime_ms() == 0);
         arrange(items, "", order, FoldersOnTop::Always, &[])
             .into_iter()
             .map(|i| items[i].0)
