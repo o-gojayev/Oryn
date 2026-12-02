@@ -4,20 +4,33 @@ use std::path::Path;
 
 use crate::services::ServiceResult;
 
-pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) -> ServiceResult<()> {
-    let mut cleaned = full_path.trim();
-    let is_root = cleaned == "/"
-        || cleaned.eq_ignore_ascii_case("\\")
-        || (cleaned.len() == 2 && cleaned.as_bytes()[1] == b':')
-        || (cleaned.len() == 3
-            && cleaned.as_bytes()[1] == b':'
-            && (cleaned.ends_with('\\') || cleaned.ends_with('/')));
-    if !is_root {
-        cleaned = cleaned.trim_end_matches(['/', '\\']);
+pub fn delete_target(full_path: &str) -> ServiceResult<&str> {
+    if full_path.trim().is_empty() {
+        anyhow::bail!("Refusing to delete an empty path");
     }
+    #[cfg(windows)]
+    let text = full_path.trim();
+    #[cfg(not(windows))]
+    let text = full_path;
+    let is_root = text == "/"
+        || text.eq_ignore_ascii_case("\\")
+        || (text.len() == 2 && text.as_bytes()[1] == b':')
+        || (text.len() == 3
+            && text.as_bytes()[1] == b':'
+            && (text.ends_with('\\') || text.ends_with('/')));
+    let cleaned = if is_root {
+        text
+    } else {
+        text.trim_end_matches(std::path::is_separator)
+    };
     if cleaned.is_empty() {
         anyhow::bail!("Refusing to delete an empty path");
     }
+    Ok(cleaned)
+}
+
+pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) -> ServiceResult<()> {
+    let cleaned = delete_target(full_path)?;
 
     let path = Path::new(cleaned);
     if use_trash {
@@ -30,6 +43,9 @@ pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) ->
             anyhow::bail!("Failed to move to trash: item is still present at original path");
         }
     } else {
+        if let Err(e) = path.symlink_metadata() {
+            anyhow::bail!("Failed to delete {cleaned}: {e}");
+        }
         remove_exact(path)?;
     }
 
@@ -251,5 +267,86 @@ mod tests {
     #[test]
     fn refuses_empty_path() {
         assert!(delete_path("   ", false, None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permanent_delete_of_a_name_with_a_trailing_space_keeps_its_sibling() {
+        let dir = tempdir().unwrap();
+        let plain = dir.path().join("report");
+        let spaced = dir.path().join("report ");
+        fs::write(&plain, "a").unwrap();
+        fs::write(&spaced, "b").unwrap();
+        delete_path(spaced.to_str().unwrap(), false, None).unwrap();
+        assert!(plain.exists());
+        assert!(!spaced.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn permanent_delete_of_a_name_ending_in_backslash_keeps_the_stem() {
+        let dir = tempdir().unwrap();
+        let stem = dir.path().join("foo");
+        let backslash = dir.path().join("foo\\");
+        fs::write(&stem, "a").unwrap();
+        fs::write(&backslash, "b").unwrap();
+        delete_path(backslash.to_str().unwrap(), false, None).unwrap();
+        assert!(stem.exists());
+        assert!(!backslash.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slash_after_a_backslash_name_removes_only_the_slash() {
+        let dir = tempdir().unwrap();
+        let stem = dir.path().join("foo");
+        let backslash = dir.path().join("foo\\");
+        fs::write(&stem, "a").unwrap();
+        fs::write(&backslash, "b").unwrap();
+        delete_path(&format!("{}/", backslash.to_str().unwrap()), false, None).unwrap();
+        assert!(stem.exists());
+        assert!(!backslash.exists());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn delete_target_keeps_a_trailing_space_and_a_trailing_backslash() {
+        assert_eq!(delete_target("/tmp/report ").unwrap(), "/tmp/report ");
+        assert_eq!(delete_target("/tmp/foo\\").unwrap(), "/tmp/foo\\");
+        assert_eq!(delete_target("/tmp/foo\\/").unwrap(), "/tmp/foo\\");
+        assert_eq!(delete_target("/tmp/dir/").unwrap(), "/tmp/dir");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn delete_target_still_trims_trailing_spaces_and_separators_on_windows() {
+        assert_eq!(delete_target("C:\\x\\report ").unwrap(), "C:\\x\\report");
+        assert_eq!(delete_target("C:\\x\\foo\\").unwrap(), "C:\\x\\foo");
+    }
+
+    #[test]
+    fn delete_target_refuses_blank_and_separator_only_paths() {
+        assert!(delete_target("   ").is_err());
+        assert!(delete_target("//").is_err());
+        assert!(delete_target("").is_err());
+    }
+
+    #[test]
+    fn permanent_delete_of_a_missing_item_is_an_error() {
+        let dir = tempdir().unwrap();
+        let gone = dir.path().join("gone.txt");
+        assert!(delete_path(gone.to_str().unwrap(), false, None).is_err());
+    }
+
+    #[test]
+    fn audit_log_records_the_path_as_it_was_given() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("logged.txt");
+        let log = dir.path().join("audit.log");
+        fs::write(&file, "x").unwrap();
+        let given = format!("{}/", file.to_str().unwrap());
+        delete_path(&given, false, Some(&log)).unwrap();
+        let text = fs::read_to_string(&log).unwrap();
+        assert!(text.ends_with(&format!("\t{given}\n")), "{text}");
     }
 }
