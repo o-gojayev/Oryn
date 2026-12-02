@@ -268,13 +268,23 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(side) = (0..2).find(|s| self.pane(*s) == pane) {
+        let side = (0..2).find(|s| self.pane(*s) == pane);
+        if let (Some(side), PaneEvent::Opened(path)) = (side, event)
+            && self.mirrored.as_ref() == Some(&(side, path.clone()))
+        {
+            self.mirrored = None;
+            return;
+        }
+        if let Some(side) = side {
             self.active = side;
         }
         match event {
             PaneEvent::Opened(path) => {
                 self.remember_path(path, RecentKind::Folder, Reason::Opened);
-                self.count_open(path.clone())
+                self.count_open(path.clone());
+                if let Some(side) = side {
+                    self.mirror(side, path, cx);
+                }
             }
             PaneEvent::OpenedFile(path) => {
                 self.remember_path(path, RecentKind::File, Reason::Opened)

@@ -82,6 +82,7 @@ actions!(
         CancelPrompt,
         SwitchPane,
         TogglePanes,
+        ToggleSyncBrowsing,
         ToggleSidebar,
         ToggleTerminal,
         FocusSearch,

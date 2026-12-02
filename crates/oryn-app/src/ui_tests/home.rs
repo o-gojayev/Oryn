@@ -1,7 +1,8 @@
 use super::*;
 use crate::tools::home::{HomeTool, Section};
 use oryn_core::format::fmt_size;
-use oryn_core::stats::{Os, Volume, volume_label};
+use oryn_core::stats::{Volume, volume_label};
+use oryn_core::tools::launch::Os;
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
