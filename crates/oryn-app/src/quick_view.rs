@@ -42,6 +42,7 @@ enum Body {
     Video(Entity<VideoPanel>),
     Pdf(Entity<PdfPanel>),
     Media,
+    NotDownloaded,
     Error(String),
 }
 
@@ -158,7 +159,10 @@ impl QuickView {
             },
             Err(e) => Body::Error(e.to_string()),
         };
+        let placeholder =
+            oryn_core::cloud::listing_state(&path) == oryn_core::cloud::CloudState::Placeholder;
         self.body = match self.kind {
+            _ if placeholder => Body::NotDownloaded,
             Kind::Image => Body::Image,
             Kind::Code(lang) => text(Some(lang)),
             Kind::Text => text(None),
@@ -562,6 +566,11 @@ impl QuickView {
     }
 
     #[cfg(test)]
+    pub fn not_downloaded(&self) -> bool {
+        matches!(self.body, Body::NotDownloaded)
+    }
+
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         match &self.body {
             Body::Error(e) => Some(e),
@@ -839,7 +848,7 @@ impl Render for QuickView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let can_hex = !matches!(self.body, Body::Image) && self.size > 0;
+        let can_hex = !matches!(self.body, Body::Image | Body::NotDownloaded) && self.size > 0;
         let editing = self.editor.is_some();
         let body = if let Some(editor) = &self.editor {
             Textarea::new(editor)
@@ -881,6 +890,17 @@ impl Render for QuickView {
                 Body::Video(panel) => panel.clone().into_any_element(),
                 Body::Pdf(panel) => panel.clone().into_any_element(),
                 Body::Media => self.render_media(&p),
+                Body::NotDownloaded => div()
+                    .debug_selector(|| "quick-view-cloud".to_string())
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.0))
+                    .text_color(p.text_muted)
+                    .child(icon("cloud", 16.0, p.text_muted))
+                    .child("Not downloaded")
+                    .into_any_element(),
                 Body::Error(e) => div()
                     .size_full()
                     .flex()

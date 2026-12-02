@@ -47,6 +47,13 @@ pub enum Dialog {
         dest: PathBuf,
         source: PathBuf,
     },
+    Download {
+        kind: BatchKind,
+        sources: Vec<PathBuf>,
+        dest: String,
+        dropped: bool,
+        bytes: u64,
+    },
     Delete {
         sources: Vec<PathBuf>,
         permanent: bool,
@@ -202,7 +209,7 @@ fn count(n: usize) -> String {
 }
 
 impl Dialog {
-    fn title(&self) -> String {
+    pub(super) fn title(&self) -> String {
         match self {
             Dialog::Mask { selecting: true } => "Select by mask".into(),
             Dialog::Mask { selecting: false } => "Deselect by mask".into(),
@@ -230,6 +237,9 @@ impl Dialog {
                 },
                 count(sources.len())
             ),
+            Dialog::Download { bytes, .. } => {
+                format!("Download {} from the cloud?", fmt_size(Some(*bytes)))
+            }
             Dialog::Delete {
                 sources,
                 permanent: false,
@@ -269,6 +279,7 @@ impl Dialog {
             Dialog::Rename { .. } => "rename",
             Dialog::Transfer { .. } => "transfer",
             Dialog::TransferRename { .. } => "transfer-rename",
+            Dialog::Download { .. } => "download",
             Dialog::Delete { .. } => "delete",
             Dialog::GoTo => "goto",
             Dialog::Info { .. } => "info",
@@ -314,6 +325,10 @@ impl Dialog {
                 format!("Type a new name for this item in {}.", dest.display())
             }
             Dialog::Transfer { sources, .. } => format!("{} to this folder:", names(sources)),
+            Dialog::Download { sources, .. } => format!(
+                "{} includes files that are stored only in the cloud.",
+                names(sources)
+            ),
             Dialog::Delete {
                 sources,
                 permanent: false,
@@ -361,6 +376,7 @@ impl Dialog {
         !matches!(
             self,
             Dialog::Delete { .. }
+                | Dialog::Download { .. }
                 | Dialog::Info { .. }
                 | Dialog::Update { .. }
                 | Dialog::Transfer {
@@ -432,6 +448,7 @@ impl Dialog {
                 Choice::Confirm,
                 Tone::Primary,
             )],
+            Dialog::Download { .. } => vec![("Download".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Delete {
                 permanent: false, ..
             } => vec![("Move to Trash".into(), Choice::Confirm, Tone::Danger)],
@@ -493,6 +510,49 @@ impl Workspace {
             window.focus(&self.dialog_focus, cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn begin_transfer(
+        &mut self,
+        kind: BatchKind,
+        sources: Vec<PathBuf>,
+        dest: String,
+        dropped: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bytes = oryn_core::cloud::download_bytes(&sources);
+        if bytes == 0 {
+            return self.start_transfer(kind, sources, dest, dropped, window, cx);
+        }
+        let dialog = Dialog::Download {
+            kind,
+            sources,
+            dest,
+            dropped,
+            bytes,
+        };
+        self.open_dialog(dialog, "", window, cx);
+    }
+
+    fn start_transfer(
+        &mut self,
+        kind: BatchKind,
+        sources: Vec<PathBuf>,
+        dest: String,
+        dropped: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dialog = Dialog::Transfer {
+            kind,
+            sources,
+            conflicts: None,
+        };
+        self.open_dialog(dialog, &dest, window, cx);
+        if dropped {
+            self.choose(Choice::Confirm, window, cx);
+        }
     }
 
     pub(super) fn open_mask(
@@ -809,6 +869,13 @@ impl Workspace {
             Dialog::Update { release, stage } => {
                 self.choose_update(release, stage, choice, window, cx)
             }
+            Dialog::Download {
+                kind,
+                sources,
+                dest,
+                dropped,
+                ..
+            } => self.start_transfer(kind, sources, dest, dropped, window, cx),
             Dialog::Delete { sources, permanent } => {
                 self.close_prompt(window, cx);
                 let kind = if permanent {

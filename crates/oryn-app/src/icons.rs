@@ -108,6 +108,7 @@ gpui_kit::assets::icon_assets!(
         ArrowUpDown,
         SquareTerminal,
         Check,
+        Cloud,
         Music,
         Play,
         Pause

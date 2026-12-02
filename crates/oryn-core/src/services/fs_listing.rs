@@ -2,6 +2,7 @@ use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+use crate::cloud::{self, CloudState};
 use crate::services::ServiceResult;
 
 #[derive(Debug, Clone)]
@@ -10,6 +11,7 @@ pub struct ListItem {
     pub is_dir: bool,
     pub size: Option<u64>,
     pub mtime: String,
+    pub cloud: CloudState,
 }
 
 pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
@@ -62,12 +64,18 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
             effective_meta.map(|m| m.len())
         };
 
+        let cloud = match (&link_meta, is_dir) {
+            (Some(m), false) => cloud::state_of(&entry.path(), m),
+            _ => CloudState::Local,
+        };
+
         if is_dir {
             dirs.push(ListItem {
                 name,
                 is_dir: true,
                 size,
                 mtime,
+                cloud,
             });
         } else {
             files.push(ListItem {
@@ -75,6 +83,7 @@ pub fn list_dir(path: &Path) -> ServiceResult<Vec<ListItem>> {
                 is_dir: false,
                 size,
                 mtime,
+                cloud,
             });
         }
     }
@@ -102,12 +111,17 @@ pub fn list_flat_branch(root: &Path, max_items: usize) -> ServiceResult<Vec<List
             let meta = entry.metadata().ok();
             let mtime = meta.as_ref().map(filetime_to_iso).unwrap_or_default();
             let size = meta.as_ref().map(|m| m.len());
+            let cloud = meta
+                .as_ref()
+                .map(|m| cloud::state_of(path, m))
+                .unwrap_or_default();
 
             files.push(ListItem {
                 name,
                 is_dir: false,
                 size,
                 mtime,
+                cloud,
             });
 
             if files.len() >= max_items {
@@ -151,6 +165,42 @@ mod tests {
         assert_eq!(items[2].size, Some(1));
         assert_eq!(items[3].size, Some(2));
         assert_eq!(items[0].size, None, "dirs report no size");
+    }
+
+    #[test]
+    fn listing_carries_the_cloud_state_of_files_only() {
+        use crate::cloud::{simulate, CloudState};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("folder")).unwrap();
+        fs::write(root.join("cloud.bin"), b"c").unwrap();
+        fs::write(root.join("plain.bin"), b"p").unwrap();
+        simulate(&root.join("cloud.bin"), Some(CloudState::Placeholder));
+        simulate(&root.join("folder"), Some(CloudState::Placeholder));
+
+        let states = |items: Vec<super::ListItem>| {
+            items
+                .into_iter()
+                .map(|i| (i.name, i.cloud))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            states(list_dir(root).unwrap()),
+            vec![
+                ("folder".to_string(), CloudState::Local),
+                ("cloud.bin".to_string(), CloudState::Placeholder),
+                ("plain.bin".to_string(), CloudState::Local),
+            ]
+        );
+        assert_eq!(
+            states(super::list_flat_branch(root, 10).unwrap()),
+            vec![
+                ("cloud.bin".to_string(), CloudState::Placeholder),
+                ("plain.bin".to_string(), CloudState::Local),
+            ]
+        );
+        simulate(&root.join("cloud.bin"), None);
+        simulate(&root.join("folder"), None);
     }
 
     #[test]
