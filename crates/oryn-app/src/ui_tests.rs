@@ -29,6 +29,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         "tag_defs.json",
         "folder_views.json",
         "recent.json",
+        "shelf.json",
         "frecency.json",
     ] {
         let _ = std::fs::remove_file(data.join(name));
@@ -5380,3 +5381,4 @@ mod home;
 mod jump;
 mod queue;
 mod scale_zoom;
+mod shelf;

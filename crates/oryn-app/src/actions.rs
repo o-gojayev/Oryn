@@ -85,6 +85,10 @@ actions!(
         ToggleSyncBrowsing,
         ToggleSidebar,
         ToggleTerminal,
+        ToggleShelf,
+        AddToShelf,
+        CopyShelfHere,
+        MoveShelfHere,
         FocusSearch,
         CycleTray,
         NewTab,
@@ -242,11 +246,12 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(sec("c"), CopyItems, Some("FilePane")),
         KeyBinding::new(sec("v"), PasteItems, Some("FilePane")),
         KeyBinding::new(sec("l"), GoToPath, None),
+        KeyBinding::new(sec("shift-e"), ToggleShelf, None),
         KeyBinding::new(sec("j"), JumpToFolder, None),
     ]);
 }
 
-fn sec(rest: &str) -> &'static str {
+pub(crate) fn sec(rest: &str) -> &'static str {
     let prefix = if cfg!(target_os = "macos") {
         "cmd"
     } else {
