@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.14] - 2026-12-02
+
 ### Added
 - Open folders by hovering while dragging. Hold a drag over a folder row, a grid tile or a path segment for about 0.7 seconds and that folder opens in the same pane, and the drag goes on, so you can keep going deeper and drop there. The folder pulses while it is about to open, and moving away before the delay cancels it. Escape cancels the drag and returns the pane to the folder where the opening started. After a drop the pane stays in the folder where the items landed. Settings has a switch, Open folders while dragging, and a delay of Short (0.4 s), Normal (0.7 s) or Long (1.2 s). Dropping a file on a folder or on the empty space of the pane it came from no longer crashes.
 - Saved searches. The Search panel has a Save Search button that stores the search under a name: the folder, the name and text fields, the Match case, Regex and Hidden files switches, and the size and modified filters. Saved searches list in the sidebar under Searches. Clicking one opens the search panel with its fields filled in and runs it again, so the results are live. Right-click one to Rename it, Edit it (the panel opens filled in and does not run) or Remove it. Date filters stay relative: "7d" always means the last 7 days from the moment you run it. Saved searches are kept in `saved_searches.json` in the data folder and are there after a restart.
