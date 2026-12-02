@@ -1852,11 +1852,10 @@ impl FilePane {
                                 return;
                             }
                             let up = ev.delta.pixel_delta(window.line_height()).y.as_f32();
-                            if let Some(zoom) = zoom.upgrade() {
-                                zoom.update(cx, |pane, cx| {
-                                    pane.zoom(if up > 0.0 { 1 } else { -1 }, cx)
-                                });
-                            }
+                            zoom.update(cx, |pane, cx| {
+                                pane.zoom(if up > 0.0 { 1 } else { -1 }, cx)
+                            })
+                            .ok();
                             cx.stop_propagation();
                         });
                     },

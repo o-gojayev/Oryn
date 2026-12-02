@@ -9,20 +9,26 @@ fn width_of(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str)
     bounds_of(cx, window, sel).size.width.as_f32()
 }
 
-fn zoom_in_key() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "cmd-="
-    } else {
-        "ctrl-="
-    }
+fn zoom_in_key() -> String {
+    format!(
+        "{}-=",
+        if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    )
 }
 
-fn zoom_out_key() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "cmd--"
-    } else {
-        "ctrl--"
-    }
+fn zoom_out_key() -> String {
+    format!(
+        "{}--",
+        if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    )
 }
 
 fn wheel(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str, y: f32, ctrl: bool) {
@@ -88,7 +94,7 @@ fn the_grid_zooms_with_the_keys_and_stops_at_both_ends(cx: &mut TestAppContext) 
     photos(&a);
     let (window, ws) = open(cx, &a, &b);
 
-    keys(cx, window, zoom_in_key());
+    keys(cx, window, &zoom_in_key());
     assert_eq!(icon_of(cx, &ws), 64, "no zoom in the list view");
 
     send(cx, window, crate::actions::ViewGrid);
@@ -102,14 +108,14 @@ fn the_grid_zooms_with_the_keys_and_stops_at_both_ends(cx: &mut TestAppContext) 
         (256, 312.0),
         (256, 312.0),
     ] {
-        keys(cx, window, zoom_in_key());
+        keys(cx, window, &zoom_in_key());
         assert_eq!(icon_of(cx, &ws), icon);
         assert_eq!(height_of(cx, window, "row-one.txt"), tile);
     }
     assert!(width_of(cx, window, "row-one.txt") > narrow);
 
     for icon in [192, 128, 96, 64, 48, 32, 32] {
-        keys(cx, window, zoom_out_key());
+        keys(cx, window, &zoom_out_key());
         assert_eq!(icon_of(cx, &ws), icon);
     }
     assert_eq!(height_of(cx, window, "row-one.txt"), 32.0 + 56.0);
@@ -143,14 +149,14 @@ fn the_icon_size_is_remembered_per_folder(cx: &mut TestAppContext) {
     std::fs::create_dir(&other).unwrap();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::ViewGrid);
-    keys(cx, window, zoom_in_key());
-    keys(cx, window, zoom_in_key());
+    keys(cx, window, &zoom_in_key());
+    keys(cx, window, &zoom_in_key());
     assert_eq!(icon_of(cx, &ws), 128);
 
     navigate_pane(cx, &ws, 0, other.clone());
     send(cx, window, crate::actions::ViewGrid);
     assert_eq!(icon_of(cx, &ws), 64);
-    keys(cx, window, zoom_out_key());
+    keys(cx, window, &zoom_out_key());
     assert_eq!(icon_of(cx, &ws), 48);
 
     navigate_pane(cx, &ws, 0, a.clone());
