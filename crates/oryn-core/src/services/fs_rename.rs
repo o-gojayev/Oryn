@@ -27,7 +27,7 @@ pub fn rename(src: &str, dst: &str) -> ServiceResult<()> {
     let src_path = Path::new(src_clean);
     let dst_path = Path::new(dst_clean);
 
-    if !src_path.exists() {
+    if src_path.symlink_metadata().is_err() {
         bail!("Source file does not exist: {src}");
     }
 
@@ -89,8 +89,81 @@ pub fn rename(src: &str, dst: &str) -> ServiceResult<()> {
         bail!("File name cannot end with a period or space on Windows");
     }
 
+    if name_taken(src_path, dst_path) {
+        bail!("\u{201c}{dst_name}\u{201d} already exists.");
+    }
+
     fs::rename(src_path, dst_path).with_context(|| format!("Failed to rename {src} to {dst}"))?;
     Ok(())
+}
+
+fn name_taken(src: &Path, dst: &Path) -> bool {
+    if src == dst {
+        return false;
+    }
+    let old = src.file_name();
+    let dir = dst.parent().unwrap_or(Path::new(""));
+    let others: Vec<PathBuf> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .filter(|name| Some(name.as_os_str()) != old)
+        .map(|name| dir.join(name))
+        .collect();
+    if others
+        .iter()
+        .any(|path| path.file_name() == dst.file_name())
+    {
+        return true;
+    }
+    if dst.symlink_metadata().is_err() {
+        return false;
+    }
+    !same_entry(src, dst) || others.iter().any(|path| same_entry(path, dst))
+}
+
+#[cfg(unix)]
+fn same_entry(src: &Path, dst: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    src.symlink_metadata()
+        .ok()
+        .zip(dst.symlink_metadata().ok())
+        .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
+}
+
+#[cfg(windows)]
+fn same_entry(src: &Path, dst: &Path) -> bool {
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+
+    fn identity(path: &Path) -> Option<(u32, u64)> {
+        let file = OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+            .ok()?;
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Some((info.dwVolumeSerialNumber, index))
+    }
+
+    match (identity(src), identity(dst)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn same_entry(_src: &Path, _dst: &Path) -> bool {
+    false
 }
 
 #[cfg(test)]
@@ -145,5 +218,161 @@ mod tests {
 
         let trailing_dot = dir.path().join("name.");
         assert!(rename(file.to_str().unwrap(), trailing_dot.to_str().unwrap()).is_err());
+    }
+
+    fn listed(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_name_taken_by_another_file_is_refused_and_both_stay() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        let other = dir.path().join("taken.txt");
+        fs::write(&file, "hello").unwrap();
+        fs::write(&other, "other").unwrap();
+
+        let err = rename(file.to_str().unwrap(), other.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), "\u{201c}taken.txt\u{201d} already exists.");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+    }
+
+    #[test]
+    fn a_case_only_rename_refuses_another_file_on_a_case_sensitive_disk() {
+        let dir = tempdir().unwrap();
+        let lower = dir.path().join("shout.txt");
+        let upper = dir.path().join("SHOUT.txt");
+        fs::write(&lower, "lower").unwrap();
+        fs::write(&upper, "upper").unwrap();
+        if fs::read_to_string(&lower).unwrap() != "lower" {
+            return;
+        }
+
+        let err = rename(lower.to_str().unwrap(), upper.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), "\u{201c}SHOUT.txt\u{201d} already exists.");
+        assert_eq!(fs::read_to_string(&lower).unwrap(), "lower");
+        assert_eq!(fs::read_to_string(&upper).unwrap(), "upper");
+    }
+
+    #[test]
+    fn a_case_only_rename_works_in_any_alphabet() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("\u{e4}rger.txt");
+        let upper = dir.path().join("\u{c4}rger.txt");
+        fs::write(&file, "hello").unwrap();
+
+        rename(file.to_str().unwrap(), upper.to_str().unwrap()).unwrap();
+        assert_eq!(listed(dir.path()), ["\u{c4}rger.txt"]);
+        assert_eq!(fs::read_to_string(&upper).unwrap(), "hello");
+    }
+
+    #[test]
+    fn renaming_to_the_same_name_changes_nothing() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "hello").unwrap();
+
+        rename(file.to_str().unwrap(), file.to_str().unwrap()).unwrap();
+        assert_eq!(listed(dir.path()), ["notes.txt"]);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
+    }
+
+    #[test]
+    fn a_case_only_name_of_another_file_is_refused_on_a_disk_that_ignores_case() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        let other = dir.path().join("taken.txt");
+        let upper = dir.path().join("TAKEN.txt");
+        fs::write(&file, "hello").unwrap();
+        fs::write(&other, "other").unwrap();
+        if !upper.exists() {
+            return;
+        }
+
+        let err = rename(file.to_str().unwrap(), upper.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), "\u{201c}TAKEN.txt\u{201d} already exists.");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+    }
+
+    #[test]
+    fn a_case_only_name_that_is_a_hard_link_of_the_source_is_refused_on_a_disk_that_ignores_case() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        let link = dir.path().join("b.txt");
+        let upper = dir.path().join("B.TXT");
+        fs::write(&file, "hello").unwrap();
+        fs::hard_link(&file, &link).unwrap();
+        if !upper.exists() {
+            return;
+        }
+
+        let err = rename(file.to_str().unwrap(), upper.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), "\u{201c}B.TXT\u{201d} already exists.");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
+        assert_eq!(fs::read_to_string(&link).unwrap(), "hello");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_taken_name_in_a_folder_that_cannot_be_listed_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        let other = dir.path().join("taken.txt");
+        fs::write(&file, "hello").unwrap();
+        fs::write(&other, "other").unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
+        let result = rename(file.to_str().unwrap(), other.to_str().unwrap());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "\u{201c}taken.txt\u{201d} already exists."
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
+        assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn renaming_a_link_whose_target_is_gone_works() {
+        let dir = tempdir().unwrap();
+        let link = dir.path().join("gone link");
+        let target = dir.path().join("missing.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        let renamed = dir.path().join("renamed link");
+        rename(link.to_str().unwrap(), renamed.to_str().unwrap()).unwrap();
+        assert_eq!(listed(dir.path()), ["renamed link"]);
+        assert_eq!(fs::read_link(&renamed).unwrap(), target);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_name_that_differs_only_in_unicode_form_from_another_file_is_refused() {
+        let dir = tempdir().unwrap();
+        let decomposed = dir.path().join("e\u{301}.txt");
+        let composed = dir.path().join("\u{e9}.txt");
+        let file = dir.path().join("x.txt");
+        fs::write(&decomposed, "other").unwrap();
+        if !composed.exists() {
+            return;
+        }
+        fs::write(&file, "hello").unwrap();
+
+        let err = rename(file.to_str().unwrap(), composed.to_str().unwrap()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "\u{201c}\u{e9}.txt\u{201d} already exists."
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
+        assert_eq!(fs::read_to_string(&decomposed).unwrap(), "other");
     }
 }
