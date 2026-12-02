@@ -730,34 +730,33 @@ mod tests {
         let _serial = serial();
         let _home = HomeGuard::new();
         let tmp = tempfile::tempdir().unwrap();
-        let Some(server) = test_server(tmp.path()) else {
-            return;
-        };
-        let served = tmp.path().join("served");
-        std::fs::create_dir_all(&served).unwrap();
-        std::fs::write(served.join("hello.txt"), "hello server").unwrap();
-        let id = mount_server(&server);
-        let src = mount::remote_path(&id, &served.join("hello.txt").to_string_lossy());
-        let dest = tmp.path().join("out");
-        std::fs::create_dir(&dest).unwrap();
-        std::fs::set_permissions(&served, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let report = copy_out_job(
-            BatchKind::Move,
-            &[src],
-            &dest,
-            OverwritePolicy::Overwrite,
-            &[],
-            &Progress::default(),
-        );
-        std::fs::set_permissions(&served, std::fs::Permissions::from_mode(0o755)).unwrap();
-        mount::unmount(&id);
-        assert_eq!(report.done, 1);
-        assert_eq!(report.failed.len(), 1);
-        assert_eq!(report.failed[0].0, "hello.txt");
-        assert_eq!(
-            std::fs::read_to_string(dest.join("hello.txt")).unwrap(),
-            "hello server"
-        );
+        let _ = test_server(tmp.path()).map(|server| {
+            let served = tmp.path().join("served");
+            std::fs::create_dir_all(&served).unwrap();
+            std::fs::write(served.join("hello.txt"), "hello server").unwrap();
+            let id = mount_server(&server);
+            let src = mount::remote_path(&id, &served.join("hello.txt").to_string_lossy());
+            let dest = tmp.path().join("out");
+            std::fs::create_dir(&dest).unwrap();
+            std::fs::set_permissions(&served, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let report = copy_out_job(
+                BatchKind::Move,
+                &[src],
+                &dest,
+                OverwritePolicy::Overwrite,
+                &[],
+                &Progress::default(),
+            );
+            std::fs::set_permissions(&served, std::fs::Permissions::from_mode(0o755)).unwrap();
+            mount::unmount(&id);
+            assert_eq!(report.done, 1);
+            assert_eq!(report.failed.len(), 1);
+            assert_eq!(report.failed[0].0, "hello.txt");
+            assert_eq!(
+                std::fs::read_to_string(dest.join("hello.txt")).unwrap(),
+                "hello server"
+            );
+        });
     }
 
     #[cfg(unix)]
@@ -767,33 +766,32 @@ mod tests {
         let _serial = serial();
         let _home = HomeGuard::new();
         let tmp = tempfile::tempdir().unwrap();
-        let Some(server) = test_server(tmp.path()) else {
-            return;
-        };
-        let served = tmp.path().join("served");
-        std::fs::create_dir_all(&served).unwrap();
-        let local = tmp.path().join("local");
-        std::fs::create_dir_all(&local).unwrap();
-        std::fs::write(local.join("cut.txt"), "cut bytes").unwrap();
-        let id = mount_server(&server);
-        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let report = upload_job(
-            BatchKind::Move,
-            &id,
-            &served.to_string_lossy(),
-            &[local.join("cut.txt")],
-            OverwritePolicy::Overwrite,
-            &[],
-            &Progress::default(),
-        );
-        std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).unwrap();
-        mount::unmount(&id);
-        assert_eq!(report.failed.len(), 1);
-        assert_eq!(report.failed[0].0, "cut.txt");
-        assert_eq!(
-            std::fs::read_to_string(served.join("cut.txt")).unwrap(),
-            "cut bytes"
-        );
+        let _ = test_server(tmp.path()).map(|server| {
+            let served = tmp.path().join("served");
+            std::fs::create_dir_all(&served).unwrap();
+            let local = tmp.path().join("local");
+            std::fs::create_dir_all(&local).unwrap();
+            std::fs::write(local.join("cut.txt"), "cut bytes").unwrap();
+            let id = mount_server(&server);
+            std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let report = upload_job(
+                BatchKind::Move,
+                &id,
+                &served.to_string_lossy(),
+                &[local.join("cut.txt")],
+                OverwritePolicy::Overwrite,
+                &[],
+                &Progress::default(),
+            );
+            std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).unwrap();
+            mount::unmount(&id);
+            assert_eq!(report.failed.len(), 1);
+            assert_eq!(report.failed[0].0, "cut.txt");
+            assert_eq!(
+                std::fs::read_to_string(served.join("cut.txt")).unwrap(),
+                "cut bytes"
+            );
+        });
     }
 
     #[gpui_kit::test]
