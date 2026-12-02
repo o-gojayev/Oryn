@@ -8,6 +8,7 @@ use oryn_core::ui::arrange::SortField;
 
 use super::Workspace;
 use super::dialog::{Choice, Dialog};
+use super::paste_file::paths_text;
 use crate::actions::*;
 use crate::tools::ToolKind;
 
@@ -501,12 +502,7 @@ impl Workspace {
         if kind == BatchKind::Move && self.read_only(cx) {
             return;
         }
-        let text = targets
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect::<Vec<_>>()
-            .join("\n");
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.write_to_clipboard(ClipboardItem::new_string(paths_text(&targets)));
         let n = targets.len();
         let what = if n == 1 {
             "1 item".to_string()
@@ -535,18 +531,13 @@ impl Workspace {
         self.stash(BatchKind::Copy, cx);
     }
 
-    pub(super) fn paste_items(
+    pub(super) fn paste_files(
         &mut self,
-        _: &PasteItems,
+        kind: BatchKind,
+        sources: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.archive_refused(cx) {
-            return;
-        }
-        let Some((kind, sources)) = self.clipboard.clone() else {
-            return self.report("Cut or copy something first.".into(), cx);
-        };
         let dir = self.active_pane().read(cx).op_dir();
         let sources: Vec<PathBuf> = sources
             .into_iter()
