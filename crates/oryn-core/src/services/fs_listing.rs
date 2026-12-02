@@ -153,7 +153,7 @@ pub fn modified_nanos(st: &fs::Metadata) -> i128 {
         })
 }
 
-fn filetime_to_iso(st: &fs::Metadata) -> String {
+pub(crate) fn filetime_to_iso(st: &fs::Metadata) -> String {
     let t = st.modified().unwrap_or(UNIX_EPOCH);
     let secs = t.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     chrono::DateTime::from_timestamp(secs, 0)
