@@ -35,6 +35,7 @@ pub mod search;
 pub mod services;
 pub mod settings;
 pub mod shelf;
+pub mod spring;
 pub mod stats;
 pub mod thumbs;
 pub mod tools;

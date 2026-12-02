@@ -5394,3 +5394,4 @@ mod paste_file;
 mod queue;
 mod scale_zoom;
 mod shelf;
+mod spring_folders;

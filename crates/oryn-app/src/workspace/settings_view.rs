@@ -4,6 +4,7 @@ use gpui_kit::*;
 use crate::scale::px;
 
 use oryn_core::settings::UI_SCALES;
+use oryn_core::spring::Delay;
 use oryn_core::ui::arrange::FoldersOnTop;
 
 use super::Workspace;
@@ -21,10 +22,11 @@ enum Toggle {
     Sidebar,
     StartOnHome,
     FolderSizes,
+    Spring,
     CheckUpdates,
 }
 
-const TOGGLES: [(Toggle, &str, &str, &str); 9] = [
+const TOGGLES: [(Toggle, &str, &str, &str); 10] = [
     (
         Toggle::ShowHidden,
         "settings-hidden",
@@ -74,6 +76,12 @@ const TOGGLES: [(Toggle, &str, &str, &str); 9] = [
         "Fill the Size column for folders in the background whenever a folder opens.",
     ),
     (
+        Toggle::Spring,
+        "settings-spring",
+        "Open folders while dragging",
+        "Hold a drag over a folder, a tile or a path segment to open it in the same pane.",
+    ),
+    (
         Toggle::CheckUpdates,
         "settings-updates",
         "Check for updates",
@@ -109,6 +117,7 @@ impl Workspace {
             Toggle::Sidebar => self.sidebar,
             Toggle::StartOnHome => self.settings.start_on_home,
             Toggle::FolderSizes => self.settings.auto_folder_sizes,
+            Toggle::Spring => self.settings.spring_loading,
             Toggle::CheckUpdates => self.settings.check_updates,
         }
     }
@@ -142,6 +151,10 @@ impl Workspace {
                 for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
                     pane.update(cx, |p, cx| p.set_auto_sizes(on, cx));
                 }
+            }
+            Toggle::Spring => {
+                let on = !self.settings.spring_loading;
+                self.set_spring(on, self.settings.spring_delay, cx);
             }
             Toggle::CheckUpdates => {
                 self.settings.check_updates = !self.settings.check_updates;
@@ -316,6 +329,30 @@ impl Workspace {
                 .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
                 .on_click(cx.listener(move |this, _, w, cx| this.pick_scale(percent, w, cx)))
                 .child(format!("{percent}%"))
+        });
+        let delays = Delay::ALL.into_iter().map(|delay| {
+            let on = self.settings.spring_delay == delay;
+            let label = delay.label();
+            div()
+                .id(SharedString::from(format!("spring-delay-{label}")))
+                .debug_selector(move || format!("spring-delay-{label}"))
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_selected(on)
+                .flex_1()
+                .flex()
+                .justify_center()
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .text_color(if on { p.on_accent } else { p.text })
+                .when(on, |d| d.bg(p.accent))
+                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_spring(this.settings.spring_loading, delay, cx)
+                }))
+                .child(label)
         });
         let toggles = TOGGLES
             .iter()
@@ -497,6 +534,23 @@ impl Workspace {
                         )
                         .child(section("Behaviour"))
                         .children(toggles)
+                        .child(
+                            div()
+                                .mt(px(4.0))
+                                .flex()
+                                .p(px(2.0))
+                                .gap(px(2.0))
+                                .rounded(px(8.0))
+                                .bg(white_alpha(0.06))
+                                .children(delays),
+                        )
+                        .child(
+                            div()
+                                .mt(px(6.0))
+                                .text_size(px(11.5))
+                                .text_color(p.text_muted)
+                                .child("How long to hold a drag over a folder before it opens: 0.4, 0.7 or 1.2 seconds."),
+                        )
                         .child(editor_row),
                         )
                         .child(
