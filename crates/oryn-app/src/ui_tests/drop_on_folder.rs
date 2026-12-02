@@ -289,8 +289,52 @@ fn a_file_dropped_on_a_bookmark_of_a_file_goes_nowhere(cx: &mut TestAppContext) 
     let (window, ws) = open(cx, &a, &b);
     drop_on(cx, window, "bookmark-0", &[b.join("other.txt")]);
     finish(cx, &ws);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "hello"
+    );
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_kind()), None);
     assert!(names_in(&c).is_empty());
     assert_eq!(names_in(&a), ["docs", "notes.txt", "x.txt"]);
+    assert_eq!(names_in(&b), ["other.txt", "second.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_file_dropped_on_a_bookmark_of_a_folder_made_from_a_row_lands_in_that_folder(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b, _c) = setup();
+    save_bookmarks(&[("Docs", &a, Some("docs"))]);
+    let (window, ws) = open(cx, &a, &b);
+    drop_on(cx, window, "bookmark-0", &[b.join("other.txt")]);
+    finish(cx, &ws);
+    assert_eq!(names_in(&a.join("docs")), ["other.txt"]);
+    assert_eq!(names_in(&a), ["docs", "notes.txt", "x.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_file_dropped_on_a_favourite_whose_folder_is_gone_creates_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b, c) = setup();
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 0, c.clone());
+    click(cx, window, "favorites-add");
+    navigate_pane(cx, &ws, 0, a.clone());
+    let ix = favorites(cx, &ws).iter().position(|p| p == &c).unwrap();
+    std::fs::remove_dir(&c).unwrap();
+    frame(cx, window);
+    drop_on(
+        cx,
+        window,
+        leak(format!("fav-{ix}")),
+        &[b.join("other.txt")],
+    );
+    finish(cx, &ws);
+    assert!(!c.exists());
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_kind()), None);
+    assert_eq!(names_in(&a), ["docs", "notes.txt", "x.txt"]);
+    assert_eq!(names_in(&b), ["other.txt", "second.txt"]);
 }
 
 #[gpui_kit::test]

@@ -766,6 +766,14 @@ impl Workspace {
             })
     }
 
+    fn folder_drop(item: Stateful<Div>, dir: PathBuf, cx: &mut Context<Self>) -> Stateful<Div> {
+        if dir.is_dir() {
+            file_drop_target(item, dir, cx, Self::drop_paths)
+        } else {
+            item
+        }
+    }
+
     fn sidebar_item(
         id: impl Into<ElementId>,
         label: SharedString,
@@ -842,7 +850,7 @@ impl Workspace {
                             .child(icon("eject", 13.0, p.text_muted)),
                     )
                 });
-                let row = file_drop_target(row, v.mount.clone(), cx, Self::drop_paths);
+                let row = Self::folder_drop(row, v.mount.clone(), cx);
                 let space = DiskSpace {
                     total: v.total,
                     free: v.free,
@@ -926,7 +934,7 @@ impl Workspace {
                         }))
                         .child("\u{00d7}"),
                 );
-                file_drop_target(item, path.clone(), cx, Self::drop_paths).into_any_element()
+                Self::folder_drop(item, path.clone(), cx).into_any_element()
             })
             .collect();
         let bookmark_hint = if cfg!(target_os = "macos") {
@@ -998,7 +1006,7 @@ impl Workspace {
                         }))
                         .child("\u{00d7}"),
                 );
-                file_drop_target(item, b.target(), cx, Self::drop_paths).into_any_element()
+                Self::folder_drop(item, b.target(), cx).into_any_element()
             })
             .collect();
         let searches: Vec<AnyElement> = self
