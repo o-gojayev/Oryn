@@ -67,13 +67,7 @@ pub(crate) fn open_with_watch(
         }
         std::env::set_var("ORYN_DATA_DIR", data);
     }
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::actions::bind_keys(cx);
-        cx.set_global(crate::theme::TagStyles(
-            oryn_core::tools::tag_defs::TagDefs::load(),
-        ));
-    });
+    cx.update(|cx| crate::install_globals(cx, 0));
     let (left, right) = (left.to_path_buf(), right.to_path_buf());
     let handle = cx.update(|cx| {
         let bounds = Bounds {
@@ -4042,4 +4036,23 @@ fn the_settings_editor_row_shows_a_saved_editor(cx: &mut TestAppContext) {
 
 pub(crate) fn saved_editor() -> String {
     oryn_core::settings::Settings::load_from(&oryn_core::settings::Settings::path().unwrap()).editor
+}
+
+#[gpui_kit::test]
+fn open_loads_the_tag_definitions_from_the_data_dir(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let mut defs = oryn_core::tools::tag_defs::TagDefs::default();
+    defs.add("Urgent", 0xff0000).unwrap();
+    defs.save();
+    let (_tmp, a, b) = dirs();
+    let _ = open(cx, &a, &b);
+    let names: Vec<String> = cx.update(|cx| {
+        cx.global::<crate::theme::TagStyles>()
+            .0
+            .list
+            .iter()
+            .map(|t| t.name.clone())
+            .collect()
+    });
+    assert!(names.contains(&"Urgent".to_string()));
 }
