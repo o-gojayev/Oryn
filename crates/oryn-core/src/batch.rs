@@ -221,6 +221,7 @@ pub fn run_renamed(
         progress.set_current(&name);
         let before = progress.done.load(Ordering::Relaxed);
         let mut moved_to: Option<PathBuf> = None;
+        let mut replaced = false;
         let mut trashed: Option<Change> = None;
         let result: Result<Option<TransferOut>, String> = match (kind, dest_dir) {
             (BatchKind::Copy | BatchKind::Move, Some(dir)) => {
@@ -232,6 +233,7 @@ pub fn run_renamed(
                 if dst.starts_with(src) {
                     Err("can't put a folder inside itself".into())
                 } else {
+                    replaced = dst.symlink_metadata().is_ok();
                     moved_to = Some(dst.clone());
                     if kind == BatchKind::Copy {
                         Ok(Some(copy(progress, src, &dst, policy)))
@@ -272,7 +274,7 @@ pub fn run_renamed(
                 if out.src_kept != Some(true) {
                     report.done += 1;
                 }
-                if out.skipped.unwrap_or(0) == 0 && out.src_kept != Some(true) {
+                if out.skipped.unwrap_or(0) == 0 && out.src_kept != Some(true) && !replaced {
                     report
                         .changes
                         .extend(landed(kind, src, moved_to.as_deref()));
@@ -437,6 +439,33 @@ mod tests {
         assert!(report
             .summary(BatchKind::Move)
             .contains("Skipped 1 existing"));
+    }
+
+    #[test]
+    fn a_transfer_that_replaced_a_file_is_not_recorded_for_undo() {
+        let (_tmp, src, dst) = tree();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        for kind in [BatchKind::Copy, BatchKind::Move] {
+            fs::write(src.join("a.txt"), "new").unwrap();
+            let report = run(
+                kind,
+                &[src.join("a.txt")],
+                Some(&dst),
+                OverwritePolicy::Overwrite,
+                &Progress::default(),
+            );
+            assert_eq!(report.done, 1);
+            assert!(report.changes.is_empty());
+            assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "new");
+        }
+        let fresh = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(fresh.changes.len(), 1);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use walkdir::WalkDir;
 
@@ -38,8 +38,9 @@ pub fn stamp(path: &Path) -> Option<u64> {
     Some(hasher.finish())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn now_secs() -> i64 {
-    let secs = SystemTime::now()
+    let secs = std::time::SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
     secs - 2
@@ -62,13 +63,21 @@ fn expect_stamp(path: &Path, want: u64) -> Result<(), String> {
 }
 
 fn expect_free(path: &Path) -> Result<(), String> {
-    if path.symlink_metadata().is_err() {
-        return Ok(());
+    check_free(path, path.symlink_metadata().map(drop))
+}
+
+fn check_free(path: &Path, found: std::io::Result<()>) -> Result<(), String> {
+    match found {
+        Ok(()) => Err(format!(
+            "\u{201c}{}\u{201d} is in the way. Nothing was changed.",
+            name_of(path)
+        )),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!(
+            "Could not check \u{201c}{}\u{201d}: {e}. Nothing was changed.",
+            name_of(path)
+        )),
     }
-    Err(format!(
-        "\u{201c}{}\u{201d} is in the way. Nothing was changed.",
-        name_of(path)
-    ))
 }
 
 fn stamp_now(path: &Path) -> Result<u64, String> {
@@ -82,13 +91,19 @@ fn engine(out: TransferOut) -> Result<(), String> {
     }
 }
 
+fn same_name_ignoring_case(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
 fn move_to(from: &Path, to: &Path) -> Result<(), String> {
-    engine(move_path(
-        &Progress::default(),
-        from,
-        to,
-        OverwritePolicy::Skip,
-    ))
+    if same_name_ignoring_case(from, to) {
+        return fs::rename(from, to).map_err(|e| e.to_string());
+    }
+    let out = move_path(&Progress::default(), from, to, OverwritePolicy::Skip);
+    if out.src_kept == Some(true) {
+        return Err(format!("\u{201c}{}\u{201d} is in the way.", name_of(to)));
+    }
+    engine(out)
 }
 
 fn copy_to(src: &Path, dst: &Path) -> Result<(), String> {
@@ -107,21 +122,8 @@ fn not_in_trash(path: &Path) -> String {
     )
 }
 
-#[cfg(target_os = "macos")]
-fn trash_present(_path: &Path, _since: i64) -> Result<(), String> {
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn trash_restore(path: &Path, _since: i64) -> Result<(), String> {
-    Err(format!(
-        "Undo of Move to Trash is not supported on macOS yet. Restore \u{201c}{}\u{201d} from the Trash by hand. Nothing was changed.",
-        name_of(path)
-    ))
-}
-
 #[cfg(not(target_os = "macos"))]
-fn find_in_trash(path: &Path, since: i64) -> Result<trash::os_limited::TrashItem, String> {
+fn find_in_trash(path: &Path, since: i64) -> Result<trash::TrashItem, String> {
     trash::os_limited::list()
         .map_err(|e| e.to_string())?
         .into_iter()
@@ -159,6 +161,7 @@ pub enum Change {
         folder: bool,
         stamp: u64,
     },
+    #[cfg(not(target_os = "macos"))]
     Trashed {
         path: PathBuf,
         stamp: u64,
@@ -196,6 +199,12 @@ impl Change {
         })
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn trashed(_path: &Path) -> Option<Change> {
+        None
+    }
+
+    #[cfg(not(target_os = "macos"))]
     pub fn trashed(path: &Path) -> Option<Change> {
         let stamp = stamp(path)?;
         Some(Change::Trashed {
@@ -209,13 +218,14 @@ impl Change {
         match self {
             Change::Moved { from, to, stamp } => {
                 expect_stamp(to, *stamp)?;
-                if from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase() {
+                if same_name_ignoring_case(from, to) {
                     return Ok(());
                 }
                 expect_free(from)
             }
             Change::Copied { dst, dst_stamp, .. } => expect_stamp(dst, *dst_stamp),
             Change::Created { path, stamp, .. } => expect_stamp(path, *stamp),
+            #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, since, .. } => {
                 expect_free(path)?;
                 trash_present(path, *since)
@@ -231,6 +241,7 @@ impl Change {
             }
             Change::Copied { dst, .. } => remove(dst, false)?,
             Change::Created { path, .. } => remove(path, false)?,
+            #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, since, .. } => trash_restore(path, *since)?,
         }
         Ok(())
@@ -249,6 +260,7 @@ impl Change {
                 expect_free(dst)
             }
             Change::Created { path, .. } => expect_free(path),
+            #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, stamp, .. } => expect_stamp(path, *stamp),
         }
     }
@@ -280,6 +292,7 @@ impl Change {
                 }
                 *stamp = stamp_now(path)?;
             }
+            #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, since, .. } => {
                 *since = now_secs();
                 remove(path, true)?;
@@ -287,6 +300,34 @@ impl Change {
         }
         Ok(())
     }
+}
+
+fn apply(changes: &mut [Change], undo: bool) -> Result<(), String> {
+    let order: Vec<usize> = if undo {
+        (0..changes.len()).rev().collect()
+    } else {
+        (0..changes.len()).collect()
+    };
+    type Step = fn(&mut Change) -> Result<(), String>;
+    let (act, back): (Step, Step) = if undo {
+        (Change::undo_act, Change::redo_act)
+    } else {
+        (Change::redo_act, Change::undo_act)
+    };
+    for (n, &i) in order.iter().enumerate() {
+        if let Err(e) = act(&mut changes[i]) {
+            let failed: Vec<String> = order[..n]
+                .iter()
+                .rev()
+                .filter_map(|&j| back(&mut changes[j]).err())
+                .collect();
+            return Err(match failed.is_empty() {
+                true => e,
+                false => format!("{e} Putting things back also failed: {}", failed.join(" ")),
+            });
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
@@ -328,12 +369,7 @@ impl Journal {
         let last = self.done.last().ok_or("Nothing to undo.")?;
         last.changes.iter().try_for_each(Change::undo_check)?;
         let mut entry = self.done.pop().ok_or("Nothing to undo.")?;
-        match entry
-            .changes
-            .iter_mut()
-            .rev()
-            .try_for_each(Change::undo_act)
-        {
+        match apply(&mut entry.changes, true) {
             Ok(()) => {
                 let text = format!("Undid {}.", entry.label);
                 self.undone.push(entry);
@@ -350,7 +386,7 @@ impl Journal {
         let last = self.undone.last().ok_or("Nothing to redo.")?;
         last.changes.iter().try_for_each(Change::redo_check)?;
         let mut entry = self.undone.pop().ok_or("Nothing to redo.")?;
-        match entry.changes.iter_mut().try_for_each(Change::redo_act) {
+        match apply(&mut entry.changes, false) {
             Ok(()) => {
                 let text = format!("Redid {}.", entry.label);
                 self.done.push(entry);
@@ -401,6 +437,121 @@ mod tests {
         );
         j.undo().unwrap();
         assert_eq!(fs::read_to_string(&a).unwrap(), "c");
+        let names: Vec<_> = fs::read_dir(t.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["case.txt".to_string()]);
+    }
+
+    #[test]
+    fn a_move_back_never_replaces_a_name_that_appeared_meanwhile() {
+        let t = tmp();
+        let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
+        fs::write(&a, "newcomer").unwrap();
+        fs::write(&b, "moved").unwrap();
+        let err = move_to(&b, &a).unwrap_err();
+        assert!(err.contains("a.txt") && err.contains("in the way"), "{err}");
+        assert_eq!(fs::read_to_string(&a).unwrap(), "newcomer");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "moved");
+    }
+
+    #[test]
+    fn only_a_missing_path_counts_as_free() {
+        let p = Path::new("x.txt");
+        assert!(check_free(p, Err(std::io::ErrorKind::NotFound.into())).is_ok());
+        assert!(check_free(p, Ok(())).unwrap_err().contains("in the way"));
+        let err = check_free(p, Err(std::io::ErrorKind::PermissionDenied.into())).unwrap_err();
+        assert!(
+            err.contains("Could not check") && err.contains("x.txt"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_failed_step_puts_back_what_the_entry_already_did_on_undo() {
+        let t = tmp();
+        let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
+        fs::write(&b, "one").unwrap();
+        let bad = Change::moved(&t.path().join("gone/x.txt"), &b).unwrap();
+        let good = Change::Moved {
+            from: a.clone(),
+            to: b.clone(),
+            stamp: stamp(&b).unwrap(),
+        };
+        let c = t.path().join("c.txt");
+        fs::write(&c, "two").unwrap();
+        let good_two = Change::Moved {
+            from: t.path().join("c-old.txt"),
+            to: c.clone(),
+            stamp: stamp(&c).unwrap(),
+        };
+        let mut j = Journal::default();
+        j.record("Move of 2 items", vec![bad, good_two, good]);
+        assert!(j.undo().is_err());
+        assert_eq!(fs::read_to_string(&b).unwrap(), "one");
+        assert_eq!(fs::read_to_string(&c).unwrap(), "two");
+        assert!(!a.exists() && !t.path().join("c-old.txt").exists());
+        assert_eq!(j.undo_label(), Some("Move of 2 items"));
+    }
+
+    #[test]
+    fn a_failed_step_puts_back_what_the_entry_already_did_on_redo() {
+        let t = tmp();
+        let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
+        fs::write(&a, "one").unwrap();
+        let sub = t.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        let (c, d) = (t.path().join("c.txt"), sub.join("d.txt"));
+        fs::write(&c, "two").unwrap();
+        fs::rename(&a, &b).unwrap();
+        fs::rename(&c, &d).unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "Move of 2 items",
+            vec![
+                Change::moved(&a, &b).unwrap(),
+                Change::moved(&c, &d).unwrap(),
+            ],
+        );
+        j.undo().unwrap();
+        fs::remove_dir(&sub).unwrap();
+        fs::write(&sub, "a file, not a folder").unwrap();
+        assert!(j.redo().is_err());
+        assert_eq!(fs::read_to_string(&a).unwrap(), "one");
+        assert_eq!(fs::read_to_string(&c).unwrap(), "two");
+        assert!(!b.exists());
+        assert_eq!(j.redo_label(), Some("Move of 2 items"));
+    }
+
+    #[test]
+    fn both_errors_are_reported_when_putting_things_back_fails_too() {
+        let t = tmp();
+        let (gone_src, dst) = (t.path().join("gone.txt"), t.path().join("copy.txt"));
+        fs::write(&dst, "copy").unwrap();
+        let b = t.path().join("b.txt");
+        fs::write(&b, "one").unwrap();
+        let first = Change::moved(&t.path().join("nowhere/x.txt"), &b).unwrap();
+        let second = Change::Copied {
+            src: gone_src,
+            dst: dst.clone(),
+            src_stamp: 0,
+            dst_stamp: stamp(&dst).unwrap(),
+        };
+        let mut j = Journal::default();
+        j.record("Mixed", vec![first, second]);
+        let err = j.undo().unwrap_err();
+        assert!(err.contains("Putting things back also failed"), "{err}");
+        assert_eq!(j.undo_label(), Some("Mixed"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_move_to_trash_is_not_recorded_on_macos() {
+        let t = tmp();
+        let file = t.path().join("f.txt");
+        fs::write(&file, "x").unwrap();
+        assert_eq!(Change::trashed(&file), None);
     }
 
     #[test]
@@ -569,6 +720,7 @@ mod tests {
         fs::remove_file(&file).unwrap();
     }
 
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn undo_of_a_trashed_item_that_is_not_in_the_trash_says_so() {
         let t = tmp();
