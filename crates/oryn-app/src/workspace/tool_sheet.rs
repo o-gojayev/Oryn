@@ -110,6 +110,10 @@ impl Workspace {
                 let e = cx.new(|cx| duplicates::DuplicatesTool::new(&ctx, window, cx));
                 self.host(kind, e, window, cx)
             }
+            ToolKind::EmptyFolders => {
+                let e = cx.new(|cx| empty_folders::EmptyFoldersTool::new(&ctx, cx));
+                self.host(kind, e, window, cx)
+            }
             ToolKind::Checksum => {
                 let e = cx.new(|cx| checksum::ChecksumTool::new(&ctx, window, cx));
                 self.host(kind, e, window, cx)
@@ -213,6 +217,9 @@ impl Workspace {
             ToolEvent::TrashRestore(entries) => self.ask_restore(entries.clone(), window, cx),
             ToolEvent::TrashPurge(entries, all) => {
                 self.ask_purge(entries.clone(), *all, window, cx)
+            }
+            ToolEvent::Undoable(label, changes) => {
+                self.record_changes(label.clone(), changes.clone())
             }
             ToolEvent::Changed => {
                 self.reload_profiles();

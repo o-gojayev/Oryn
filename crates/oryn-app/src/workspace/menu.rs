@@ -149,6 +149,12 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 "",
                 OpenInTerminal,
             ));
+            v.push(item(
+                "folder-x",
+                "Find Empty Folders\u{2026}",
+                "",
+                ShowEmptyFolders,
+            ));
         }
         if !m.inside_archive {
             v.push(item("files", "Add to Shelf", "", AddToShelf));
@@ -369,6 +375,12 @@ fn more_entries(m: &MoreCtx) -> Vec<Entry> {
         Entry::Separator,
         item("chart-pie", "Disk Space\u{2026}", "", ShowDiskSpace),
         item("files", "Find Duplicates\u{2026}", "", ShowDuplicates),
+        item(
+            "folder-x",
+            "Find Empty Folders\u{2026}",
+            "",
+            ShowEmptyFolders,
+        ),
         item("arrow-left-right", "Swap Panes", "Ctrl+U", SwapPanes),
         item("folder-open", "Go to Folder\u{2026}", "Ctrl+L", GoToPath),
     ]

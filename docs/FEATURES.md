@@ -41,6 +41,7 @@ Press F3 or Ctrl+Y. Arrow keys step through the folder.
 - **Git** (Ctrl+Shift+G): status, stage, unstage, discard, commit, diff, branches, pull and push.
 - **Compare folders** (Ctrl+Shift+D) and sync them in either direction or mirror them.
 - **Duplicates** (Ctrl+Shift+U) finds identical files by content and moves extras to the Trash.
+- **Empty Folders** (Find Empty Folders in the command palette) lists folders with nothing in them, including folders that hold only empty folders, and moves the ticked ones to the Trash with one Undo.
 - **Checksums** (Ctrl+Shift+K): SHA-256 and SHA-512, with a field to paste an expected value.
 - **Disk space** (Ctrl+Shift+S) shows what takes up room in a folder.
 - **Tags**: colour-tag files and list everything with a tag.

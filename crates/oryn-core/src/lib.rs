@@ -10,6 +10,7 @@ pub mod compare;
 pub mod copy_contents;
 pub mod disk_space;
 pub mod eject;
+pub mod empty_folders;
 pub mod events;
 pub mod favorites;
 pub mod file_types;

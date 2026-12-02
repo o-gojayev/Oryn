@@ -85,6 +85,7 @@ actions!(
         ShowFileHistory,
         ShowCompare,
         ShowDuplicates,
+        ShowEmptyFolders,
         ShowChecksums,
         ShowDiskSpace,
         ShowStats,

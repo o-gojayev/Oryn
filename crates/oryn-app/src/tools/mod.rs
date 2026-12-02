@@ -14,6 +14,7 @@ pub mod checksum;
 pub mod compare;
 pub mod disk;
 pub mod duplicates;
+pub mod empty_folders;
 pub mod file_history;
 pub mod git;
 pub mod home;
@@ -32,6 +33,7 @@ pub enum ToolKind {
     FileHistory,
     Compare,
     Duplicates,
+    EmptyFolders,
     Checksum,
     Disk,
     Tags,
@@ -42,7 +44,7 @@ pub enum ToolKind {
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 13] = [
+    pub const ALL: [ToolKind; 14] = [
         ToolKind::Home,
         ToolKind::Trash,
         ToolKind::Search,
@@ -51,6 +53,7 @@ impl ToolKind {
         ToolKind::FileHistory,
         ToolKind::Compare,
         ToolKind::Duplicates,
+        ToolKind::EmptyFolders,
         ToolKind::Checksum,
         ToolKind::Disk,
         ToolKind::Tags,
@@ -66,6 +69,7 @@ impl ToolKind {
             ToolKind::FileHistory => "File History",
             ToolKind::Compare => "Compare and Sync",
             ToolKind::Duplicates => "Duplicates",
+            ToolKind::EmptyFolders => "Empty Folders",
             ToolKind::Checksum => "Checksums",
             ToolKind::Disk => "Disk Space",
             ToolKind::Tags => "Tags",
@@ -84,6 +88,7 @@ impl ToolKind {
             ToolKind::FileHistory => "file-clock",
             ToolKind::Compare => "git-compare",
             ToolKind::Duplicates => "files",
+            ToolKind::EmptyFolders => "folder-x",
             ToolKind::Checksum => "hash",
             ToolKind::Disk => "chart-pie",
             ToolKind::Tags => "tag",
@@ -111,6 +116,7 @@ pub enum ToolEvent {
     ClearRecent,
     SaveSearch(oryn_core::saved_searches::SavedSearch),
     Changed,
+    Undoable(String, Vec<oryn_core::undo::Change>),
     TrashRestore(Vec<oryn_core::trash_view::TrashEntry>),
     TrashPurge(Vec<oryn_core::trash_view::TrashEntry>, bool),
 }

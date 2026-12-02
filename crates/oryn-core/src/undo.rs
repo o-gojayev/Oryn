@@ -84,6 +84,25 @@ fn check_free(path: &Path, found: std::io::Result<()>) -> Result<(), String> {
     }
 }
 
+fn open_dir(path: &Path) -> Result<fs::ReadDir, String> {
+    fs::read_dir(path).map_err(|e| {
+        format!(
+            "Could not check \u{201c}{}\u{201d}: {e}. Nothing was changed.",
+            name_of(path)
+        )
+    })
+}
+
+fn remove_if_hollow(path: &Path) -> Result<(), String> {
+    if open_dir(path)?.next().is_some() {
+        return Err(format!(
+            "\u{201c}{}\u{201d} is no longer empty, so it stays.",
+            name_of(path)
+        ));
+    }
+    remove(path, true)
+}
+
 fn stamp_now(path: &Path) -> Result<u64, String> {
     stamp(path).ok_or_else(|| format!("\u{201c}{}\u{201d} is missing.", name_of(path)))
 }
@@ -214,6 +233,9 @@ pub enum Change {
         stamp: u64,
         since: i64,
     },
+    EmptyFolder {
+        path: PathBuf,
+    },
 }
 
 impl Change {
@@ -256,6 +278,12 @@ impl Change {
         })
     }
 
+    pub fn emptied(path: &Path) -> Change {
+        Change::EmptyFolder {
+            path: path.to_path_buf(),
+        }
+    }
+
     #[cfg(target_os = "macos")]
     pub fn trashed(_path: &Path) -> Option<Change> {
         None
@@ -293,6 +321,7 @@ impl Change {
                 expect_free(path)?;
                 trash_present(path, *since)
             }
+            Change::EmptyFolder { path } => expect_free(path),
         }
     }
 
@@ -312,6 +341,9 @@ impl Change {
             Change::Linked { link, .. } => remove_link(link).map_err(|e| e.to_string())?,
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, since, .. } => trash_restore(path, *since)?,
+            Change::EmptyFolder { path } => {
+                fs::create_dir_all(&*path).map_err(|e| e.to_string())?
+            }
         }
         Ok(())
     }
@@ -341,6 +373,7 @@ impl Change {
             Change::Linked { link, .. } => expect_free(link),
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, stamp, .. } => expect_stamp(path, *stamp),
+            Change::EmptyFolder { path } => open_dir(path).map(drop),
         }
     }
 
@@ -389,6 +422,7 @@ impl Change {
                 *since = now_secs();
                 remove(path, true)?;
             }
+            Change::EmptyFolder { path } => remove_if_hollow(path)?,
         }
         Ok(())
     }
@@ -973,5 +1007,59 @@ mod tests {
         assert_eq!(name_of(Path::new("/")), "/");
         assert!(!listed(Path::new("/")));
         assert!(listed(&file));
+    }
+
+    #[test]
+    fn emptied_folders_come_back_on_undo_and_go_again_on_redo() {
+        let t = tmp();
+        let (outer, inner) = (
+            t.path().join("oryn-undo-outer"),
+            t.path().join("oryn-undo-outer/inner"),
+        );
+        fs::create_dir_all(&inner).unwrap();
+        let mut j = Journal::default();
+        let changes = vec![Change::emptied(&inner), Change::emptied(&outer)];
+        crate::empty_folders::trash(&[outer.clone(), inner.clone()], true);
+        assert!(!outer.exists());
+        j.record("Trash of 2 empty folders", changes);
+        j.undo().unwrap();
+        assert!(inner.is_dir());
+        j.redo().unwrap();
+        assert!(!outer.exists());
+        j.undo().unwrap();
+        assert!(inner.is_dir());
+    }
+
+    #[test]
+    fn undo_of_an_emptied_folder_stops_when_the_name_is_taken() {
+        let t = tmp();
+        let dir = t.path().join("taken");
+        fs::write(&dir, "file").unwrap();
+        let mut j = Journal::default();
+        j.record("Trash", vec![Change::emptied(&dir)]);
+        assert!(j.undo().unwrap_err().contains("in the way"));
+    }
+
+    #[test]
+    fn redo_of_an_emptied_folder_stops_when_it_gained_a_file() {
+        let t = tmp();
+        let dir = t.path().join("oryn-undo-busy");
+        let mut j = Journal::default();
+        j.record("Trash", vec![Change::emptied(&dir)]);
+        j.undo().unwrap();
+        fs::write(dir.join("new.txt"), "x").unwrap();
+        assert!(j.redo().unwrap_err().contains("no longer empty"));
+        assert!(dir.join("new.txt").is_file());
+    }
+
+    #[test]
+    fn redo_of_an_emptied_folder_stops_when_it_is_gone() {
+        let t = tmp();
+        let dir = t.path().join("oryn-undo-gone");
+        let mut j = Journal::default();
+        j.record("Trash", vec![Change::emptied(&dir)]);
+        j.undo().unwrap();
+        fs::remove_dir(&dir).unwrap();
+        assert!(j.redo().unwrap_err().contains("Could not check"));
     }
 }
