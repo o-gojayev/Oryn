@@ -212,6 +212,7 @@ pub(super) struct MoreCtx {
     pub sort: SortField,
     pub hidden: bool,
     pub favorite: bool,
+    pub flat: bool,
 }
 
 fn more_entries(m: &MoreCtx) -> Vec<Entry> {
@@ -241,6 +242,7 @@ fn more_entries(m: &MoreCtx) -> Vec<Entry> {
             "",
             CalculateFolderSizes,
         ),
+        item(mark(m.flat, "folder-tree"), "Flat View", "", ToggleFlatView),
         Entry::Separator,
         item(
             mark(m.sort == SortField::Name, "arrow-up-down"),
@@ -446,6 +448,7 @@ impl Workspace {
             sort: pane.order.field,
             hidden: self.settings.show_hidden,
             favorite: self.favorites.contains(&pane.path),
+            flat: pane.is_flat(),
         };
         self.show_menu(position, more_entries(&ctx), window, cx);
     }
