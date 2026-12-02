@@ -36,6 +36,10 @@ impl Drop for Stubbed {
     }
 }
 
+fn label(mount: &Path) -> String {
+    oryn_core::stats::volume_label(&usb(mount, true, false), Os::current())
+}
+
 fn usb(mount: &Path, removable: bool, network: bool) -> Volume {
     Volume {
         name: "USB".into(),
@@ -141,7 +145,8 @@ fn a_running_copy_to_the_drive_makes_eject_refuse(cx: &mut TestAppContext) {
     assert_eq!(
         status(cx, &ws),
         format!(
-            "Can't eject USB: {}; {} is using it.",
+            "Can't eject {}: {}; {} is using it.",
+            label(&mount),
             line("notes.txt"),
             line("second.txt")
         )
@@ -170,7 +175,8 @@ fn a_copy_from_the_drive_makes_eject_refuse(cx: &mut TestAppContext) {
     assert_eq!(
         status(cx, &ws),
         format!(
-            "Can't eject USB: Copying big.txt to {} is using it.",
+            "Can't eject {}: Copying big.txt to {} is using it.",
+            label(&mount),
             b.display()
         )
     );
@@ -194,7 +200,10 @@ fn an_os_failure_is_shown_and_the_drive_stays(cx: &mut TestAppContext) {
 
     assert_eq!(
         status(cx, &ws),
-        "Can't eject USB: Resource busy: file.txt is open"
+        format!(
+            "Can't eject {}: Resource busy: file.txt is open",
+            label(&mount)
+        )
     );
     assert!(!stubbed.ran().is_empty());
     assert_eq!(volumes(cx, &ws).len(), 1);
