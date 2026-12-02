@@ -242,39 +242,57 @@ pub fn plan(names: &[String], opts: &MultiRename, day: Day, others: &[String]) -
         .collect()
 }
 
+struct Staged {
+    tmp: String,
+    old: String,
+    new: String,
+}
+
+fn give_back(dir: &std::path::Path, staged: &[Staged], landed: usize) {
+    for s in &staged[..landed] {
+        let _ = std::fs::rename(dir.join(&s.new), dir.join(&s.tmp));
+    }
+    for s in staged {
+        let _ = std::fs::rename(dir.join(&s.tmp), dir.join(&s.old));
+    }
+}
+
 pub fn apply_plan(
     dir: &std::path::Path,
     planned: &[Planned],
-) -> (Vec<(String, String)>, Option<String>) {
+) -> Result<Vec<(String, String)>, String> {
     if let Some(bad) = planned.iter().find(|p| p.problem.is_some()) {
-        let e = format!("{}: {}", bad.new, bad.problem.unwrap_or("problem"));
-        return (Vec::new(), Some(e));
+        return Err(format!("{}: {}", bad.new, bad.problem.unwrap_or("problem")));
     }
     let moves: Vec<&Planned> = planned.iter().filter(|p| p.old != p.new).collect();
     let stamp = std::process::id();
-    let mut staged = Vec::new();
+    let mut staged: Vec<Staged> = Vec::new();
     for (i, p) in moves.iter().enumerate() {
         let tmp = format!(".oryn-rename-{stamp}-{i}");
         if let Err(e) = std::fs::rename(dir.join(&p.old), dir.join(&tmp)) {
-            for (tmp, old) in staged.iter().rev() {
-                let _ = std::fs::rename(dir.join(tmp), dir.join(old));
-            }
-            return (Vec::new(), Some(format!("{}: {e}", p.old)));
+            give_back(dir, &staged, 0);
+            return Err(format!("{}: {e}", p.old));
         }
-        staged.push((tmp, p.old.clone()));
+        staged.push(Staged {
+            tmp,
+            old: p.old.clone(),
+            new: p.new.clone(),
+        });
     }
-    let mut renamed = Vec::new();
-    let mut first_error = None;
-    for ((tmp, old), p) in staged.iter().zip(&moves) {
-        match std::fs::rename(dir.join(tmp), dir.join(&p.new)) {
-            Ok(()) => renamed.push((p.old.clone(), p.new.clone())),
-            Err(e) => {
-                let _ = std::fs::rename(dir.join(tmp), dir.join(old));
-                first_error.get_or_insert(format!("{}: {e}", p.old));
-            }
+    if let Some(p) = moves
+        .iter()
+        .find(|p| std::fs::symlink_metadata(dir.join(&p.new)).is_ok())
+    {
+        give_back(dir, &staged, 0);
+        return Err(format!("\u{201c}{}\u{201d} already exists.", p.new));
+    }
+    for (landed, s) in staged.iter().enumerate() {
+        if let Err(e) = std::fs::rename(dir.join(&s.tmp), dir.join(&s.new)) {
+            give_back(dir, &staged, landed);
+            return Err(format!("{}: {e}", s.old));
         }
     }
-    (renamed, first_error)
+    Ok(staged.into_iter().map(|s| (s.old, s.new)).collect())
 }
 
 #[cfg(test)]
@@ -419,9 +437,7 @@ mod tests {
         };
         let p = plan(&names, &swap, DAY, &others);
         assert_eq!(p[0].problem, Some("invalid name"));
-        assert!(apply_plan(std::path::Path::new("/nonexistent"), &p)
-            .1
-            .is_some());
+        assert!(apply_plan(std::path::Path::new("/nonexistent"), &p).is_err());
     }
 
     #[test]
@@ -441,9 +457,8 @@ mod tests {
                 problem: None,
             },
         ];
-        let (renamed, error) = apply_plan(tmp.path(), &planned);
+        let renamed = apply_plan(tmp.path(), &planned).unwrap();
         assert_eq!(renamed.len(), 2);
-        assert_eq!(error, None);
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("1.txt")).unwrap(),
             "two"
@@ -453,7 +468,7 @@ mod tests {
             new: "x".into(),
             problem: None,
         }];
-        assert!(apply_plan(tmp.path(), &missing).1.is_some());
+        assert!(apply_plan(tmp.path(), &missing).is_err());
     }
 
     #[test]

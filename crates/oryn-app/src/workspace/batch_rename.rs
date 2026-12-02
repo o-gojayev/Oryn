@@ -129,6 +129,14 @@ impl Workspace {
         r.update(cx, |s, cx| s.set_value(replace.to_string(), window, cx));
     }
 
+    #[cfg(test)]
+    pub fn batch_error_for_test(&self) -> Option<String> {
+        self.batch
+            .as_ref()
+            .and_then(|b| b.error.as_ref())
+            .map(|e| e.to_string())
+    }
+
     fn close_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.batch = None;
         self.focus_pane(self.active, window, cx);
@@ -139,14 +147,13 @@ impl Workspace {
             return;
         };
         let planned = plan(&b.names, &b.options(cx), Day::today(), &b.others);
-        let (renamed, error) = apply_plan(&b.dir, &planned);
-        let moves: Vec<(PathBuf, PathBuf)> = renamed
-            .iter()
-            .map(|(old, new)| (b.dir.join(old), b.dir.join(new)))
-            .collect();
-        self.tags_follow(&moves);
-        match error {
-            None => {
+        match apply_plan(&b.dir, &planned) {
+            Ok(renamed) => {
+                let moves: Vec<(PathBuf, PathBuf)> = renamed
+                    .iter()
+                    .map(|(old, new)| (b.dir.join(old), b.dir.join(new)))
+                    .collect();
+                self.tags_follow(&moves);
                 let focus = planned.first().map(|p| p.new.clone());
                 self.close_batch(window, cx);
                 self.active_pane()
@@ -158,7 +165,7 @@ impl Workspace {
                     .clone()
                     .update(cx, |p, cx| p.report(format!("Renamed {n} item(s)."), cx));
             }
-            Some(e) => {
+            Err(e) => {
                 if let Some(b) = &mut self.batch {
                     b.error = Some(e.into());
                 }
@@ -362,6 +369,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("batch-dialog")
+                        .debug_selector(|| "batch-dialog".to_string())
                         .role(Role::Dialog)
                         .aria_label("Batch rename")
                         .on_click(|_, _, cx| cx.stop_propagation())
