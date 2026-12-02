@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -790,6 +790,14 @@ impl Workspace {
         let Some((old, _)) = pane.cursor_entry() else {
             return self.notify_active("Put the cursor on a file first.".into(), cx);
         };
+        let rel = Path::new(&old);
+        let dir = rel
+            .parent()
+            .filter(|inside| !inside.as_os_str().is_empty())
+            .map_or(dir.clone(), |inside| dir.join(inside));
+        let old = rel
+            .file_name()
+            .map_or(old.clone(), |n| n.to_string_lossy().into_owned());
         let value = old.clone();
         self.open_dialog(Dialog::Rename { dir, old }, &value, w, cx);
     }

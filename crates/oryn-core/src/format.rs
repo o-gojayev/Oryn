@@ -18,6 +18,18 @@ pub fn fmt_size(bytes: Option<u64>) -> String {
     }
 }
 
+pub fn fmt_count(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 pub fn fmt_duration(span: std::time::Duration) -> String {
     let secs = span.as_secs();
     match secs {
@@ -73,6 +85,15 @@ pub fn time_text(t: std::time::SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn counts_group_thousands_with_commas() {
+        assert_eq!(fmt_count(0), "0");
+        assert_eq!(fmt_count(999), "999");
+        assert_eq!(fmt_count(1000), "1,000");
+        assert_eq!(fmt_count(100_000), "100,000");
+        assert_eq!(fmt_count(1_234_567), "1,234,567");
+    }
 
     #[test]
     fn rfc3339_millis_parses_or_falls_back_to_zero() {
