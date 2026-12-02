@@ -28,6 +28,8 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         "bookmarks.json",
         "tag_defs.json",
         "folder_views.json",
+        "keymap.json",
+        "keymap.json.bad",
     ] {
         let _ = std::fs::remove_file(data.join(name));
     }
@@ -3793,7 +3795,7 @@ fn run_command(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
         .iter()
         .find(|c| c.1 == label)
         .unwrap_or_else(|| panic!("no palette command called {label}"))
-        .3;
+        .2;
     cx.update_window(window, |_, w, cx| w.dispatch_action(make(), cx))
         .unwrap();
     cx.run_until_parked();
@@ -5370,5 +5372,7 @@ fn cancel_stops_a_job_that_is_waiting_to_start(cx: &mut TestAppContext) {
     assert!(!b.join("notes.txt").exists());
     assert_eq!(failed_lines(cx, &ws), None);
 }
+
+mod keymap;
 
 mod scale_zoom;

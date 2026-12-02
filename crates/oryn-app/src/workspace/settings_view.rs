@@ -11,6 +11,12 @@ use crate::actions::*;
 use crate::pane::ViewMode;
 use crate::theme::{OrynTheme, Palette, TRAYS, black_alpha, hex, white_alpha, with_alpha};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Page {
+    General,
+    Keyboard,
+}
+
 #[derive(Clone, Copy)]
 enum Toggle {
     ShowHidden,
@@ -77,10 +83,11 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.settings_open = Some(focus);
-        cx.notify();
+        self.set_page(Page::General, cx);
     }
 
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keyboard.cancel();
         self.settings_open = None;
         self.focus_pane(self.active, window, cx);
     }
@@ -377,6 +384,34 @@ impl Workspace {
                             .child(editor),
                     ),
             );
+        let general = self.settings_page == Page::General;
+        let keyboard = (!general).then(|| self.render_keyboard(p, cx));
+        let tabs = [
+            (Page::General, "General", "settings-tab-general"),
+            (Page::Keyboard, "Keyboard", "settings-tab-keyboard"),
+        ]
+        .into_iter()
+        .map(|(page, label, sel)| {
+            let on = self.settings_page == page;
+            div()
+                .id(sel)
+                .debug_selector(move || sel.into())
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_selected(on)
+                .flex_1()
+                .flex()
+                .justify_center()
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .text_color(if on { p.on_accent } else { p.text })
+                .when(on, |d| d.bg(p.accent))
+                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
+                .child(label)
+        });
         Some(
             div()
                 .id("settings-overlay")
@@ -423,6 +458,16 @@ impl Workspace {
                         )
                         .child(
                             div()
+                                .flex()
+                                .mt(px(10.0))
+                                .p(px(2.0))
+                                .gap(px(2.0))
+                                .rounded(px(8.0))
+                                .bg(white_alpha(0.06))
+                                .children(tabs),
+                        )
+                        .child(
+                            div()
                                 .id("settings-body")
                                 .debug_selector(|| "settings-body".into())
                                 .flex()
@@ -430,7 +475,8 @@ impl Workspace {
                                 .flex_1()
                                 .min_h_0()
                                 .overflow_y_scroll()
-                        .child(section("Accent"))
+                        .children(keyboard)
+                        .when(general, |d| d.child(section("Accent"))
                         .child(div().flex().justify_between().children(swatches))
                         .child(section("View"))
                         .child(
@@ -473,7 +519,7 @@ impl Workspace {
                         )
                         .child(section("Behaviour"))
                         .children(toggles)
-                        .child(editor_row),
+                        .child(editor_row)),
                         )
                         .child(
                             div()

@@ -29,6 +29,7 @@ mod dialog;
 mod extras;
 mod instant;
 mod jobs;
+mod keyboard;
 mod menu;
 pub(crate) mod palette;
 mod quick;
@@ -82,6 +83,8 @@ pub struct Workspace {
     palette: Option<palette::CommandPalette>,
     settings: Settings,
     settings_open: Option<FocusHandle>,
+    settings_page: settings_view::Page,
+    keyboard: keyboard::Keyboard,
     tool: Option<tool_sheet::ToolHost>,
     quick: Option<(Entity<crate::quick_view::QuickView>, Subscription)>,
     placeholder_for: SharedString,
@@ -252,6 +255,7 @@ impl Workspace {
             },
         )
         .detach();
+        let keyboard = keyboard::Keyboard::new(window, cx);
         let focus = l.read(cx).focus.clone();
         window.focus(&focus, cx);
         let check = settings.check_updates;
@@ -282,6 +286,8 @@ impl Workspace {
             palette: None,
             settings,
             settings_open: None,
+            settings_page: settings_view::Page::General,
+            keyboard,
             tool: None,
             quick: None,
             placeholder_for: SharedString::default(),

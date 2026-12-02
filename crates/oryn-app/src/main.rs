@@ -38,7 +38,9 @@ pub(crate) fn install_globals(cx: &mut App, tray: usize) {
     gpui_kit::init(cx);
     cx.set_global(OrynTheme { tray });
     cx.set_global(TagStyles(oryn_core::tools::tag_defs::TagDefs::load()));
-    actions::bind_keys(cx);
+    let keymap = oryn_core::keymap::Keymap::load();
+    actions::apply_keymap(cx, &keymap);
+    cx.set_global(actions::UserKeymap(keymap));
 }
 
 fn main() {

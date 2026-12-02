@@ -23,33 +23,28 @@ enum Entry {
     Item {
         icon: &'static str,
         label: &'static str,
-        keys: &'static str,
+        keys: String,
         danger: bool,
         action: Box<dyn Action>,
     },
     Separator,
 }
 
-fn item(icon: &'static str, label: &'static str, keys: &'static str, action: impl Action) -> Entry {
+fn item(icon: &'static str, label: &'static str, action: impl Action) -> Entry {
     Entry::Item {
         icon,
         label,
-        keys,
+        keys: String::new(),
         danger: false,
         action: Box::new(action),
     }
 }
 
-fn danger(
-    icon: &'static str,
-    label: &'static str,
-    keys: &'static str,
-    action: impl Action,
-) -> Entry {
+fn danger(icon: &'static str, label: &'static str, action: impl Action) -> Entry {
     Entry::Item {
         icon,
         label,
-        keys,
+        keys: String::new(),
         danger: true,
         action: Box::new(action),
     }
@@ -67,117 +62,91 @@ pub(super) struct MenuCtx {
 fn entries(m: &MenuCtx) -> Vec<Entry> {
     let mut v = Vec::new();
     if m.on_item {
-        v.push(item("folder-open", "Open", "Enter", OpenEntry));
+        v.push(item("folder-open", "Open", OpenEntry));
         if !m.on_dir && !m.inside_archive {
-            v.push(item("app-window", "Open With\u{2026}", "", OpenWith));
-            v.push(item("file-pen", "Open in Editor", "F4", OpenInEditor));
+            v.push(item("app-window", "Open With\u{2026}", OpenWith));
+            v.push(item("file-pen", "Open in Editor", OpenInEditor));
         }
         if !m.inside_archive {
-            v.push(item("bookmark", "Add Bookmark\u{2026}", "", AddBookmark));
+            v.push(item("bookmark", "Add Bookmark\u{2026}", AddBookmark));
         }
         if m.on_dir && !m.inside_archive {
             v.push(if m.favorite {
-                item("star-off", "Remove from Favourites", "", AddFavorite)
+                item("star-off", "Remove from Favourites", AddFavorite)
             } else {
-                item("star", "Add to Favourites", "", AddFavorite)
+                item("star", "Add to Favourites", AddFavorite)
             });
-            v.push(item(
-                "square-terminal",
-                "Open in Terminal",
-                "",
-                OpenInTerminal,
-            ));
+            v.push(item("square-terminal", "Open in Terminal", OpenInTerminal));
         }
         v.push(Entry::Separator);
         if m.inside_archive {
             v.extend([
-                item("copy", "Copy to Other Pane", "F5", CopyToOther),
-                item("copy", "Copy", "", CopyItems),
-                item("clipboard", "Copy Path", "", CopyPath),
+                item("copy", "Copy to Other Pane", CopyToOther),
+                item("copy", "Copy", CopyItems),
+                item("clipboard", "Copy Path", CopyPath),
                 Entry::Separator,
             ]);
         } else {
             v.extend([
-                item("scissors", "Cut", "", CutItems),
-                item("copy", "Copy", "", CopyItems),
+                item("scissors", "Cut", CutItems),
+                item("copy", "Copy", CopyItems),
             ]);
             if m.can_paste {
-                v.push(item("clipboard-paste", "Paste", "", PasteItems));
+                v.push(item("clipboard-paste", "Paste", PasteItems));
             }
             v.extend([
                 Entry::Separator,
-                item("copy", "Copy to Other Pane", "F5", CopyToOther),
-                item("folder-input", "Move to Other Pane", "F6", MoveToOther),
-                item("copy-plus", "Duplicate", "\u{21e7}F5", DuplicateItems),
-                item("pencil", "Rename", "F2", RenameItem),
-                item("text-cursor-input", "Batch Rename\u{2026}", "", MultiRename),
-                item("file-archive", "Compress to ZIP", "", CompressZip),
+                item("copy", "Copy to Other Pane", CopyToOther),
+                item("folder-input", "Move to Other Pane", MoveToOther),
+                item("copy-plus", "Duplicate", DuplicateItems),
+                item("pencil", "Rename", RenameItem),
+                item("text-cursor-input", "Batch Rename\u{2026}", MultiRename),
+                item("file-archive", "Compress to ZIP", CompressZip),
             ]);
             if m.archive {
-                v.push(item("package-open", "Extract Here", "", ExtractHere));
+                v.push(item("package-open", "Extract Here", ExtractHere));
             }
             v.extend([
-                item("clipboard", "Copy Path", "", CopyPath),
-                item("tag", "Tags\u{2026}", "", ShowTags),
-                item("hash", "Checksums", "", ShowChecksums),
+                item("clipboard", "Copy Path", CopyPath),
+                item("tag", "Tags\u{2026}", ShowTags),
+                item("hash", "Checksums", ShowChecksums),
             ]);
             if !m.on_dir {
-                v.push(item(
-                    "file-clock",
-                    "Git History\u{2026}",
-                    "",
-                    ShowFileHistory,
-                ));
+                v.push(item("file-clock", "Git History\u{2026}", ShowFileHistory));
             }
             v.extend([
-                item("info", "Properties", "Alt+Enter", ShowProperties),
+                item("info", "Properties", ShowProperties),
                 Entry::Separator,
-                danger("trash", "Move to Trash", "F8", DeleteItems),
-                danger(
-                    "archive-x",
-                    "Delete Permanently",
-                    "\u{21e7}Del",
-                    DeletePermanently,
-                ),
+                danger("trash", "Move to Trash", DeleteItems),
+                danger("archive-x", "Delete Permanently", DeletePermanently),
                 Entry::Separator,
             ]);
         }
     }
     if !m.inside_archive {
         v.extend([
-            item("folder-plus", "New Folder", "F7", NewFolder),
-            item("file-plus", "New File", "\u{21e7}F7", NewFile),
+            item("folder-plus", "New Folder", NewFolder),
+            item("file-plus", "New File", NewFile),
         ]);
         if m.can_paste && !m.on_item {
-            v.push(item("clipboard-paste", "Paste", "", PasteItems));
+            v.push(item("clipboard-paste", "Paste", PasteItems));
         }
         if !m.on_item {
             v.push(if m.favorite {
                 item(
                     "star-off",
                     "Remove Folder from Favourites",
-                    "",
                     FavoriteThisFolder,
                 )
             } else {
-                item("star", "Add Folder to Favourites", "", FavoriteThisFolder)
+                item("star", "Add Folder to Favourites", FavoriteThisFolder)
             });
-            v.push(item(
-                "square-terminal",
-                "Open in Terminal",
-                "",
-                OpenInTerminal,
-            ));
+            v.push(item("square-terminal", "Open in Terminal", OpenInTerminal));
         }
     }
     v.extend([
-        item(
-            "list-checks",
-            "Select by Mask\u{2026}",
-            "Alt+S",
-            SelectByMask,
-        ),
-        item("refresh-cw", "Refresh", "", RefreshPanes),
+        item("list-checks", "Select by Mask\u{2026}", SelectByMask),
+        item("refresh-cw", "Refresh", RefreshPanes),
     ]);
     v
 }
@@ -195,67 +164,55 @@ fn more_entries(m: &MoreCtx) -> Vec<Entry> {
         item(
             mark(m.view == ViewMode::List, "files"),
             "List View",
-            "",
             ViewList,
         ),
         item(
             mark(m.view == ViewMode::Grid, "files"),
             "Grid View",
-            "",
             ViewGrid,
         ),
         item(
             mark(m.view == ViewMode::Columns, "files"),
             "Column View",
-            "",
             ViewColumns,
         ),
         Entry::Separator,
         item(
             mark(m.sort == SortField::Name, "arrow-up-down"),
             "Sort by Name",
-            "",
             SortByName,
         ),
         item(
             mark(m.sort == SortField::Date, "arrow-up-down"),
             "Sort by Date Modified",
-            "",
             SortByDate,
         ),
         item(
             mark(m.sort == SortField::Size, "arrow-up-down"),
             "Sort by Size",
-            "",
             SortBySize,
         ),
-        item(
-            mark(m.hidden, "eye-off"),
-            "Show Hidden Files",
-            "",
-            ToggleHidden,
-        ),
+        item(mark(m.hidden, "eye-off"), "Show Hidden Files", ToggleHidden),
         Entry::Separator,
-        item("folder-plus", "New Folder", "F7", NewFolder),
-        item("file-plus", "New File", "\u{21e7}F7", NewFile),
+        item("folder-plus", "New Folder", NewFolder),
+        item("file-plus", "New File", NewFile),
         if m.favorite {
             item(
                 "star-off",
                 "Remove Folder from Favourites",
-                "",
                 FavoriteThisFolder,
             )
         } else {
-            item("star", "Add Folder to Favourites", "", FavoriteThisFolder)
+            item("star", "Add Folder to Favourites", FavoriteThisFolder)
         },
-        item("square-terminal", "Open in Terminal", "", OpenInTerminal),
-        item("info", "Properties", "", ShowProperties),
-        item("clipboard", "Copy Path", "", CopyPath),
+        item("square-terminal", "Open in Terminal", OpenInTerminal),
+        item("info", "Properties", ShowProperties),
+        item("clipboard", "Copy Path", CopyPath),
         Entry::Separator,
-        item("chart-pie", "Disk Space\u{2026}", "", ShowDiskSpace),
-        item("files", "Find Duplicates\u{2026}", "", ShowDuplicates),
-        item("arrow-left-right", "Swap Panes", "Ctrl+U", SwapPanes),
-        item("folder-open", "Go to Folder\u{2026}", "Ctrl+L", GoToPath),
+        item("chart-pie", "Disk Space\u{2026}", ShowDiskSpace),
+        item("files", "Find Duplicates\u{2026}", ShowDuplicates),
+        item("arrow-left-right", "Swap Panes", SwapPanes),
+        item("folder-open", "Go to Folder\u{2026}", GoToPath),
     ]
 }
 
@@ -337,10 +294,17 @@ impl Workspace {
     fn show_menu(
         &mut self,
         position: Point<Pixels>,
-        entries: Vec<Entry>,
+        mut entries: Vec<Entry>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let keymap = &cx.global::<UserKeymap>().0;
+        let os = cx.platform_info().os;
+        for entry in &mut entries {
+            if let Entry::Item { action, keys, .. } = entry {
+                *keys = shortcut_of_action(action.as_ref(), keymap, os);
+            }
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.menu = Some(Menu {
@@ -462,6 +426,14 @@ impl Workspace {
         })
     }
 
+    #[cfg(test)]
+    pub fn menu_keys(&self, label: &str) -> Option<String> {
+        self.menu.as_ref()?.entries.iter().find_map(|e| match e {
+            Entry::Item { label: l, keys, .. } if *l == label => Some(keys.clone()),
+            _ => None,
+        })
+    }
+
     pub(super) fn render_menu(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let rows = menu
@@ -518,7 +490,7 @@ impl Workspace {
                                     .pl(px(10.0))
                                     .text_size(px(11.0))
                                     .text_color(if selected { hot } else { p.text_muted })
-                                    .child(*keys),
+                                    .child(keys.clone()),
                             )
                         })
                         .into_any_element()

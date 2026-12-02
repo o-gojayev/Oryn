@@ -20,137 +20,91 @@ pub struct CommandPalette {
     focus: FocusHandle,
 }
 
-pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
-    ("folder-open", "Open", "Enter", || Box::new(OpenEntry)),
-    ("app-window", "Open With\u{2026}", "", || Box::new(OpenWith)),
-    ("file-pen", "Open in Editor", "F4", || {
-        Box::new(OpenInEditor)
-    }),
-    ("file-cog", "Set Editor\u{2026}", "", || Box::new(SetEditor)),
-    ("copy", "Copy to Other Pane", "F5", || Box::new(CopyToOther)),
-    ("folder-input", "Move to Other Pane", "F6", || {
+pub const COMMANDS: &[(&str, &str, Make)] = &[
+    ("folder-open", "Open", || Box::new(OpenEntry)),
+    ("app-window", "Open With\u{2026}", || Box::new(OpenWith)),
+    ("file-pen", "Open in Editor", || Box::new(OpenInEditor)),
+    ("file-cog", "Set Editor\u{2026}", || Box::new(SetEditor)),
+    ("copy", "Copy to Other Pane", || Box::new(CopyToOther)),
+    ("folder-input", "Move to Other Pane", || {
         Box::new(MoveToOther)
     }),
-    ("copy-plus", "Duplicate", "Shift+F5", || {
-        Box::new(DuplicateItems)
-    }),
-    ("pencil", "Rename", "F2", || Box::new(RenameItem)),
-    ("text-cursor-input", "Batch Rename", "Ctrl+M", || {
+    ("copy-plus", "Duplicate", || Box::new(DuplicateItems)),
+    ("pencil", "Rename", || Box::new(RenameItem)),
+    ("text-cursor-input", "Batch Rename", || {
         Box::new(MultiRename)
     }),
-    ("folder-plus", "New Folder", "F7", || Box::new(NewFolder)),
-    ("file-plus", "New File", "Shift+F7", || Box::new(NewFile)),
-    ("trash", "Move to Trash", "F8", || Box::new(DeleteItems)),
-    ("archive-x", "Delete Permanently", "Shift+Del", || {
+    ("folder-plus", "New Folder", || Box::new(NewFolder)),
+    ("file-plus", "New File", || Box::new(NewFile)),
+    ("trash", "Move to Trash", || Box::new(DeleteItems)),
+    ("archive-x", "Delete Permanently", || {
         Box::new(DeletePermanently)
     }),
-    ("file-archive", "Compress to ZIP", "", || {
-        Box::new(CompressZip)
-    }),
-    ("package-open", "Extract Here", "", || Box::new(ExtractHere)),
-    ("clipboard", "Copy Path", "", || Box::new(CopyPath)),
-    ("refresh-cw", "Refresh", "Ctrl+R", || Box::new(RefreshPanes)),
-    ("undo-2", "Undo", "Ctrl+Z", || Box::new(Undo)),
-    ("redo-2", "Redo", "Ctrl+Shift+Z", || Box::new(Redo)),
-    ("list-checks", "Select by Mask", "Alt+S", || {
-        Box::new(SelectByMask)
-    }),
-    ("list-checks", "Deselect by Mask", "Alt+D", || {
+    ("file-archive", "Compress to ZIP", || Box::new(CompressZip)),
+    ("package-open", "Extract Here", || Box::new(ExtractHere)),
+    ("clipboard", "Copy Path", || Box::new(CopyPath)),
+    ("refresh-cw", "Refresh", || Box::new(RefreshPanes)),
+    ("undo-2", "Undo", || Box::new(Undo)),
+    ("redo-2", "Redo", || Box::new(Redo)),
+    ("list-checks", "Select by Mask", || Box::new(SelectByMask)),
+    ("list-checks", "Deselect by Mask", || {
         Box::new(DeselectByMask)
     }),
-    ("list-checks", "Invert Selection", "Alt+I", || {
+    ("list-checks", "Invert Selection", || {
         Box::new(InvertSelection)
     }),
-    ("list-checks", "Deselect All", "Alt+A", || {
-        Box::new(ClearSelection)
-    }),
-    ("list-checks", "Select by Extension", "Alt+E", || {
+    ("list-checks", "Deselect All", || Box::new(ClearSelection)),
+    ("list-checks", "Select by Extension", || {
         Box::new(SelectByExtension)
     }),
-    ("files", "List View", "Ctrl+1", || Box::new(ViewList)),
-    ("files", "Grid View", "Ctrl+2", || Box::new(ViewGrid)),
-    ("files", "Column View", "Ctrl+3", || Box::new(ViewColumns)),
-    ("refresh-cw", "Reset View for This Folder", "", || {
+    ("files", "List View", || Box::new(ViewList)),
+    ("files", "Grid View", || Box::new(ViewGrid)),
+    ("files", "Column View", || Box::new(ViewColumns)),
+    ("refresh-cw", "Reset View for This Folder", || {
         Box::new(ResetFolderView)
     }),
-    ("folder-plus", "New Tab", "Ctrl+T", || Box::new(NewTab)),
-    ("x", "Close Tab", "Ctrl+W", || Box::new(CloseTab)),
-    ("files", "Dual or Single Pane", "Ctrl+\\", || {
-        Box::new(TogglePanes)
+    ("folder-plus", "New Tab", || Box::new(NewTab)),
+    ("x", "Close Tab", || Box::new(CloseTab)),
+    ("files", "Dual or Single Pane", || Box::new(TogglePanes)),
+    ("files", "Show or Hide Sidebar", || Box::new(ToggleSidebar)),
+    ("terminal", "Toggle Terminal", || Box::new(ToggleTerminal)),
+    ("search", "Filter Files", || Box::new(FocusSearch)),
+    ("search", "Search Files", || Box::new(ShowSearch)),
+    ("replace", "Find and Replace in Files", || {
+        Box::new(ShowReplace)
     }),
-    ("files", "Show or Hide Sidebar", "Ctrl+B", || {
-        Box::new(ToggleSidebar)
+    ("git-branch", "Git", || Box::new(ShowGit)),
+    ("file-clock", "File History", || Box::new(ShowFileHistory)),
+    ("git-compare", "Compare and Sync Folders", || {
+        Box::new(ShowCompare)
     }),
-    ("terminal", "Toggle Terminal", "Ctrl+`", || {
-        Box::new(ToggleTerminal)
-    }),
-    ("search", "Filter Files", "Ctrl+F", || Box::new(FocusSearch)),
-    ("search", "Search Files", "Ctrl+Shift+F", || {
-        Box::new(ShowSearch)
-    }),
-    (
-        "replace",
-        "Find and Replace in Files",
-        "Ctrl+Shift+H",
-        || Box::new(ShowReplace),
-    ),
-    ("git-branch", "Git", "Ctrl+Shift+G", || Box::new(ShowGit)),
-    ("file-clock", "File History", "Ctrl+Shift+L", || {
-        Box::new(ShowFileHistory)
-    }),
-    (
-        "git-compare",
-        "Compare and Sync Folders",
-        "Ctrl+Shift+D",
-        || Box::new(ShowCompare),
-    ),
-    ("files", "Find Duplicates", "Ctrl+Shift+U", || {
-        Box::new(ShowDuplicates)
-    }),
-    ("hash", "Checksums", "Ctrl+Shift+K", || {
-        Box::new(ShowChecksums)
-    }),
-    ("chart-pie", "Disk Space", "Ctrl+Shift+S", || {
-        Box::new(ShowDiskSpace)
-    }),
-    ("activity", "System Stats", "Ctrl+Shift+Y", || {
-        Box::new(ShowStats)
-    }),
-    ("tag", "Tags", "", || Box::new(ShowTags)),
-    ("server", "SFTP", "Ctrl+Shift+R", || Box::new(ShowSftp)),
-    ("settings", "Settings", "Ctrl+,", || Box::new(OpenSettings)),
-    ("palette", "Next Accent Colour", "", || Box::new(CycleTray)),
-    ("star", "Add to Favourites", "Ctrl+D", || {
-        Box::new(AddFavorite)
-    }),
-    ("bookmark", "Add Bookmark\u{2026}", "Ctrl+Shift+B", || {
-        Box::new(AddBookmark)
-    }),
-    ("eye-off", "Show or Hide Hidden Files", "Ctrl+H", || {
+    ("files", "Find Duplicates", || Box::new(ShowDuplicates)),
+    ("hash", "Checksums", || Box::new(ShowChecksums)),
+    ("chart-pie", "Disk Space", || Box::new(ShowDiskSpace)),
+    ("activity", "System Stats", || Box::new(ShowStats)),
+    ("tag", "Tags", || Box::new(ShowTags)),
+    ("server", "SFTP", || Box::new(ShowSftp)),
+    ("settings", "Settings", || Box::new(OpenSettings)),
+    ("palette", "Next Accent Colour", || Box::new(CycleTray)),
+    ("star", "Add to Favourites", || Box::new(AddFavorite)),
+    ("bookmark", "Add Bookmark\u{2026}", || Box::new(AddBookmark)),
+    ("eye-off", "Show or Hide Hidden Files", || {
         Box::new(ToggleHidden)
     }),
-    ("arrow-up-down", "Sort by Name", "", || Box::new(SortByName)),
-    ("arrow-up-down", "Sort by Date Modified", "", || {
+    ("arrow-up-down", "Sort by Name", || Box::new(SortByName)),
+    ("arrow-up-down", "Sort by Date Modified", || {
         Box::new(SortByDate)
     }),
-    ("arrow-up-down", "Sort by Size", "", || Box::new(SortBySize)),
-    ("info", "Properties", "Alt+Enter", || {
-        Box::new(ShowProperties)
-    }),
-    ("square-terminal", "Open in Terminal", "", || {
+    ("arrow-up-down", "Sort by Size", || Box::new(SortBySize)),
+    ("info", "Properties", || Box::new(ShowProperties)),
+    ("square-terminal", "Open in Terminal", || {
         Box::new(OpenInTerminal)
     }),
-    ("arrow-left-right", "Swap Panes", "Ctrl+U", || {
-        Box::new(SwapPanes)
-    }),
-    ("scissors", "Cut", "Ctrl+X", || Box::new(CutItems)),
-    ("copy", "Copy", "Ctrl+C", || Box::new(CopyItems)),
-    ("clipboard-paste", "Paste", "Ctrl+V", || {
-        Box::new(PasteItems)
-    }),
-    ("folder-open", "Go to Folder", "Ctrl+L", || {
-        Box::new(GoToPath)
-    }),
+    ("arrow-left-right", "Swap Panes", || Box::new(SwapPanes)),
+    ("scissors", "Cut", || Box::new(CutItems)),
+    ("copy", "Copy", || Box::new(CopyItems)),
+    ("clipboard-paste", "Paste", || Box::new(PasteItems)),
+    ("folder-open", "Go to Folder", || Box::new(GoToPath)),
 ];
 
 pub(super) fn expand(raw: &str) -> Option<PathBuf> {
@@ -247,7 +201,7 @@ impl Workspace {
             return;
         };
         self.close_palette(window, cx);
-        window.dispatch_action((COMMANDS[ix].3)(), cx);
+        window.dispatch_action((COMMANDS[ix].2)(), cx);
     }
 
     fn step_palette(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -307,8 +261,9 @@ impl Workspace {
                 .take(12)
                 .enumerate()
                 .map(|(row, &ix)| {
-                    let (name, label, keys, _) = COMMANDS[ix];
-                    let label = self.command_label(label);
+                    let (name, base, _) = COMMANDS[ix];
+                    let keys = shortcut_now(base, cx);
+                    let label = self.command_label(base);
                     let on = row == pal.selected;
                     div()
                         .id(("cmd", ix))
@@ -341,9 +296,10 @@ impl Workspace {
                         .when(!keys.is_empty(), |d| {
                             d.child(
                                 div()
+                                    .debug_selector(|| format!("palette-keys-{base}"))
                                     .text_size(px(11.0))
                                     .text_color(if on { p.on_accent } else { p.text_muted })
-                                    .child(shown_keys(keys, cfg!(target_os = "macos"))),
+                                    .child(keys),
                             )
                         })
                         .into_any_element()
@@ -432,27 +388,9 @@ impl Workspace {
     }
 }
 
-pub fn shown_keys(keys: &str, mac: bool) -> String {
-    match keys.strip_prefix("Ctrl+") {
-        Some(_) if !mac || keys == "Ctrl+`" => keys.to_string(),
-        Some(_) if keys == "Ctrl+H" => "Cmd+Shift+.".to_string(),
-        Some(rest) => format!("Cmd+{rest}"),
-        None => keys.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{expand, shown_keys};
-
-    #[test]
-    fn shortcuts_read_cmd_on_macos_and_ctrl_elsewhere() {
-        assert_eq!(shown_keys("Ctrl+Shift+L", true), "Cmd+Shift+L");
-        assert_eq!(shown_keys("Ctrl+Shift+L", false), "Ctrl+Shift+L");
-        assert_eq!(shown_keys("Ctrl+`", true), "Ctrl+`");
-        assert_eq!(shown_keys("Ctrl+H", true), "Cmd+Shift+.");
-        assert_eq!(shown_keys("F5", true), "F5");
-    }
+    use super::expand;
 
     #[test]
     fn expands_home_and_absolute_paths() {
