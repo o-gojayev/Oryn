@@ -2478,8 +2478,8 @@ pub(crate) fn rename_step_rejects_an_invalid_name(cx: &mut TestAppContext) {
         Some("transfer-rename")
     );
     assert_eq!(
-        dialog_error(cx, &ws).as_deref(),
-        Some("Names can't contain a slash.")
+        dialog_error(cx, &ws),
+        Some(oryn_core::ui::rename::validate_name("bad/name.txt").unwrap_err())
     );
     assert!(!b.join("bad").exists());
     assert_eq!(std::fs::read_to_string(b.join("notes.txt")).unwrap(), "old");

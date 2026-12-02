@@ -184,7 +184,7 @@ pub fn numbered_name(base: &str, is_dir: bool, exists: impl Fn(&str) -> bool) ->
     candidate
 }
 
-const WINDOWS_FORBIDDEN: [char; 8] = ['\\', ':', '*', '?', '"', '<', '>', '|'];
+const WINDOWS_FORBIDDEN: [char; 9] = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 
 const WINDOWS_RESERVED: [&str; 22] = [
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -203,10 +203,10 @@ pub fn validate_name_for(name: &str, os: Os) -> Result<&str, String> {
     if name == "." || name == ".." {
         return Err(format!("\u{201c}{name}\u{201d} can't be used as a name."));
     }
-    if name.contains('/') {
-        return Err("Names can't contain a slash.".into());
-    }
     if os != Os::Windows {
+        if name.contains('/') {
+            return Err("Names can't contain a slash.".into());
+        }
         return Ok(name);
     }
     if let Some(c) = name.chars().find(|c| WINDOWS_FORBIDDEN.contains(c)) {
@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn windows_refuses_forbidden_characters_and_shows_the_one_it_found() {
-        for c in ['\\', ':', '*', '?', '"', '<', '>', '|'] {
+        for c in ['\\', '/', ':', '*', '?', '"', '<', '>', '|'] {
             let name = format!("what{c}.txt");
             assert_eq!(
                 validate_name_for(&name, Os::Windows),
@@ -648,7 +648,7 @@ mod tests {
         }
         assert_eq!(
             validate_name_for("bad/name.txt", Os::Windows),
-            Err("Names can't contain a slash.".into())
+            Err("Names can't contain \u{201c}/\u{201d}.".into())
         );
     }
 
@@ -727,7 +727,10 @@ mod tests {
             assert!(validate_name_for("", os).is_err());
             assert!(validate_name_for(".", os).is_err());
             assert!(validate_name_for("..", os).is_err());
-            assert!(validate_name_for("a/b", os).is_err());
+            assert_eq!(
+                validate_name_for("bad/name.txt", os),
+                Err("Names can't contain a slash.".into())
+            );
         }
     }
 }

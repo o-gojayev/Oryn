@@ -229,6 +229,19 @@ mod tests {
         assert_eq!(listed(dir.path()), ["a", "draft\\"]);
     }
 
+    #[test]
+    fn a_name_of_spaces_only_is_refused_and_the_file_stays() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "hello").unwrap();
+
+        let blank = dir.path().join("   ");
+        let err = rename(file.to_str().unwrap(), blank.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), "Enter a name.");
+        assert_eq!(listed(dir.path()), ["notes.txt"]);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
+    }
+
     fn listed(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
