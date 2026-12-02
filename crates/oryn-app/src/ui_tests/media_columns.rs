@@ -146,7 +146,7 @@ fn settings_turn_the_columns_on_and_the_choice_is_saved(cx: &mut TestAppContext)
     let _serial = serial();
     let (_tmp, a, b) = media_folder();
     let (window, ws) = open(cx, &a, &b);
-    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1400.0)));
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
     click(cx, window, "settings-dimensions");
     click(cx, window, "settings-length");
