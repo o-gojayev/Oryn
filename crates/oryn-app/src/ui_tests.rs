@@ -5418,6 +5418,7 @@ mod cloud;
 mod copy_contents;
 mod copy_path;
 mod drag_out;
+mod drop_on_folder;
 mod eject;
 mod empty_folders;
 #[cfg(unix)]
