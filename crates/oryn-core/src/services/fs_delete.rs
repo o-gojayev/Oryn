@@ -52,10 +52,11 @@ pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) ->
 }
 
 pub fn remove_exact(path: &Path) -> std::io::Result<()> {
-    if path.symlink_metadata().is_ok() {
-        unlink(path)?;
+    match path.symlink_metadata() {
+        Ok(_) => unlink(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
-    Ok(())
 }
 
 fn unlink(path: &Path) -> std::io::Result<()> {
@@ -229,6 +230,22 @@ mod tests {
         assert!(plain.exists());
         assert!(!spaced.exists());
         remove_exact(&spaced).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_exact_reports_an_unreadable_folder_instead_of_succeeding() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        let inner = locked.join("x");
+        fs::write(&inner, "x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let denied = remove_exact(&inner);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(denied.is_err());
+        assert!(inner.exists());
     }
 
     #[test]

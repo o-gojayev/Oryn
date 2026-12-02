@@ -943,7 +943,7 @@ impl Workspace {
                 ..
             } => self.start_transfer(kind, sources, dest, dropped, window, cx),
             Dialog::TrashClash { entries, .. } => self.restore_chosen(entries, choice, window, cx),
-            Dialog::TrashPurge { entries, all } => self.purge_chosen(entries, all, window, cx),
+            Dialog::TrashPurge { entries, .. } => self.purge_chosen(entries, window, cx),
             Dialog::Delete { sources, permanent } => {
                 self.close_prompt(window, cx);
                 let kind = if permanent {

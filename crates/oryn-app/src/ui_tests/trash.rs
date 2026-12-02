@@ -61,6 +61,17 @@ fn trash_away(
     assert!(!dir.join(name).exists());
 }
 
+fn trash_direct(dir: &Path, name: &str) {
+    #[cfg(not(target_os = "macos"))]
+    oryn_core::services::fs_delete::delete_path(&dir.join(name).to_string_lossy(), true, None)
+        .unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        fs::rename(dir.join(name), trash_view::root().join(name)).unwrap();
+        trash_view::record(name, &fs::canonicalize(dir).unwrap().join(name));
+    }
+}
+
 fn make(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -350,21 +361,7 @@ fn restore_recreates_a_folder_that_is_gone(cx: &mut TestAppContext) {
     let deep = a.join("deep");
     fs::create_dir_all(&deep).unwrap();
     fs::write(deep.join("inner.txt"), "inside").unwrap();
-    #[cfg(not(target_os = "macos"))]
-    oryn_core::services::fs_delete::delete_path(
-        &deep.join("inner.txt").to_string_lossy(),
-        true,
-        None,
-    )
-    .unwrap();
-    #[cfg(target_os = "macos")]
-    {
-        fs::rename(deep.join("inner.txt"), trash_view::root().join("inner.txt")).unwrap();
-        trash_view::record(
-            "inner.txt",
-            &fs::canonicalize(&deep).unwrap().join("inner.txt"),
-        );
-    }
+    trash_direct(&deep, "inner.txt");
     fs::remove_dir_all(&deep).unwrap();
 
     let tool = open_trash(cx, window, &ws);
@@ -394,4 +391,65 @@ fn a_restore_that_cannot_happen_says_why_and_reloads_the_list(cx: &mut TestAppCo
     assert!(!names(cx, &tool).contains(&gone.name));
     assert!(selection(cx, &tool).is_empty());
     assert!(!a.join(&gone.name).exists());
+}
+
+#[gpui_kit::test]
+fn a_reload_forgets_the_shift_click_anchor(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, a, b) = dirs();
+    let _bin = scoped(tmp.path());
+    let (window, ws) = open(cx, &a, &b);
+    for name in ["one.txt", "two.txt"] {
+        make(cx, window, &ws, &a, name, name);
+    }
+    for name in ["notes.txt", "one.txt", "two.txt"] {
+        trash_away(cx, window, &ws, &a, name);
+    }
+    let tool = open_trash(cx, window, &ws);
+    click(cx, window, "trash-row-2");
+    cx.update(|cx| tool.update(cx, |t, cx| t.reload(cx)));
+    loaded(cx, &tool);
+    frame(cx, window);
+    click_with(cx, window, "trash-row-0", shift_key());
+    assert_eq!(selection(cx, &tool), [0]);
+}
+
+#[gpui_kit::test]
+fn actions_wait_while_a_trash_job_is_running(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, a, b) = dirs();
+    let _bin = scoped(tmp.path());
+    let (window, ws) = open(cx, &a, &b);
+    trash_away(cx, window, &ws, &a, "notes.txt");
+    let tool = open_trash(cx, window, &ws);
+    click(cx, window, "trash-row-0");
+    cx.update(|cx| tool.update(cx, |t, cx| t.busy(cx)));
+    for id in ["trash-restore", "trash-delete", "trash-empty"] {
+        click(cx, window, id);
+        assert!(!overlays(cx, &ws).contains(&"dialog"));
+    }
+    cx.update(|cx| tool.update(cx, |t, cx| t.reload(cx)));
+    assert_eq!(names(cx, &tool), ["notes.txt"]);
+    assert!(!a.join("notes.txt").exists());
+    click(cx, window, "trash-row-0");
+    click(cx, window, "trash-delete");
+    assert!(overlays(cx, &ws).contains(&"dialog"));
+}
+
+#[gpui_kit::test]
+fn empty_trash_deletes_only_what_the_user_confirmed(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, a, b) = dirs();
+    let _bin = scoped(tmp.path());
+    let (window, ws) = open(cx, &a, &b);
+    trash_away(cx, window, &ws, &a, "notes.txt");
+    let tool = open_trash(cx, window, &ws);
+    fs::write(a.join("late.txt"), "late").unwrap();
+    trash_direct(&a, "late.txt");
+
+    click(cx, window, "trash-empty");
+    click(cx, window, "dialog-Empty Trash");
+    loaded(cx, &tool);
+    assert_eq!(message(cx, &tool).as_deref(), Some("Deleted 1"));
+    assert_eq!(names(cx, &tool), ["late.txt"]);
 }

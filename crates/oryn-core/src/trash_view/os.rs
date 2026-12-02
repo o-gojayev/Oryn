@@ -11,7 +11,8 @@ fn entry_of(item: TrashItem) -> TrashEntry {
             TrashItemSize::Entries(n) => (Some(n as u64), true),
         });
     TrashEntry {
-        original: Some(item.original_path()),
+        ident: None,
+        original: Some(super::normalized(&item.original_path())),
         name: item.name.to_string_lossy().into_owned(),
         deleted: item.time_deleted,
         id: item.id,

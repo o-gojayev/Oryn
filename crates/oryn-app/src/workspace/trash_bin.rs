@@ -55,20 +55,11 @@ impl Workspace {
     pub(super) fn purge_chosen(
         &mut self,
         entries: Vec<TrashEntry>,
-        all: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let count = entries.len();
         self.trash_work(
-            move || {
-                if all {
-                    trash_view::empty()
-                } else {
-                    trash_view::purge(&entries)
-                }
-                .map(|()| format!("Deleted {count}"))
-            },
+            move || trash_view::purge(&entries).map(|n| format!("Deleted {n}")),
             window,
             cx,
         );

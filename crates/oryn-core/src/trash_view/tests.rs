@@ -33,7 +33,7 @@ impl Drop for Sandbox {
 fn sandbox() -> Sandbox {
     let guard = LOCK.lock();
     let tmp = tempfile::tempdir().unwrap();
-    let dir = fs::canonicalize(tmp.path()).unwrap();
+    let dir = crate::undo::strip_verbatim(fs::canonicalize(tmp.path()).unwrap());
     #[cfg(target_os = "macos")]
     let (fake, data) = {
         let (fake, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -75,12 +75,13 @@ fn trashed(path: &Path, content: &str) -> TrashEntry {
     list()
         .unwrap()
         .into_iter()
-        .find(|e| e.original.as_deref() == Some(path))
+        .find(|e| e.original.as_deref().is_some_and(|o| same_path(o, path)))
         .unwrap()
 }
 
 fn entry(name: &str, original: Option<&Path>, deleted: i64) -> TrashEntry {
     TrashEntry {
+        ident: None,
         id: name.into(),
         name: name.into(),
         original: original.map(Path::to_path_buf),
@@ -228,6 +229,31 @@ fn a_name_that_is_not_utf8_comes_back_byte_for_byte() {
     assert_eq!(items.len(), 1);
     assert_eq!(restore(&items, OnClash::Skip), Ok(1));
     assert_eq!(fs::read_to_string(&file).unwrap(), "raw");
+}
+
+#[test]
+fn paths_are_compared_by_their_real_parent_even_when_the_item_is_gone() {
+    let sb = sandbox();
+    fs::create_dir(sb.dir.join("sub")).unwrap();
+    let plain = sb.dir.join("a.txt");
+    let roundabout = sb.dir.join("sub").join("..").join("a.txt");
+    assert_eq!(normalized(&roundabout), plain);
+    assert!(same_path(&roundabout, &plain));
+    assert!(!same_path(&plain, &sb.dir.join("b.txt")));
+    let missing = sb.dir.join("nope/a.txt");
+    assert_eq!(normalized(&missing), missing);
+    assert_eq!(normalized(Path::new("")), Path::new(""));
+}
+
+#[test]
+fn purge_and_empty_say_how_many_items_they_removed() {
+    let sb = sandbox();
+    let first = trashed(&sb.dir.join("a.txt"), "1");
+    trashed(&sb.dir.join("b.txt"), "2");
+    trashed(&sb.dir.join("c.txt"), "3");
+    assert_eq!(purge(&[first]), Ok(1));
+    assert_eq!(empty(), Ok(2));
+    assert_eq!(empty(), Ok(0));
 }
 
 #[test]

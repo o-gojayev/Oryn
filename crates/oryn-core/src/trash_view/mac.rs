@@ -5,23 +5,36 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
-use super::TrashEntry;
+use super::{Ident, TrashEntry};
 use crate::services::fs_config::data_dir;
 use crate::services::fs_delete::remove_exact;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct Ident {
-    inode: u64,
-    modified: i64,
+static STORE: Mutex<()> = Mutex::new(());
+
+fn secs(time: std::io::Result<std::time::SystemTime>) -> i64 {
+    time.ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 fn ident_of(meta: &fs::Metadata) -> Ident {
     Ident {
         inode: meta.ino(),
-        modified: meta.mtime(),
+        created: secs(meta.created()),
     }
+}
+
+fn verify(entry: &TrashEntry) -> Result<(), String> {
+    let changed = entry.ident.is_some_and(|ident| {
+        fs::symlink_metadata(root().join(&entry.id)).is_ok_and(|meta| ident_of(&meta) != ident)
+    });
+    if changed {
+        return Err("The item in the Trash changed. Reload and try again.".into());
+    }
+    Ok(())
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -50,7 +63,10 @@ fn load() -> BTreeMap<String, Origin> {
 
 fn save(map: &BTreeMap<String, Origin>) {
     let text = serde_json::to_string(map).unwrap_or_default();
-    let _ = store_path().map(|path| fs::write(path, text));
+    let _ = store_path().map(|path| {
+        let temp = path.with_extension("json.tmp");
+        fs::write(&temp, text).and_then(|()| fs::rename(&temp, &path))
+    });
 }
 
 fn now() -> i64 {
@@ -61,6 +77,7 @@ pub fn record(trash_name: &str, original: &Path) {
     let Ok(meta) = fs::symlink_metadata(root().join(trash_name)) else {
         return;
     };
+    let _lock = STORE.lock();
     let mut map = load();
     map.insert(
         trash_name.to_string(),
@@ -98,11 +115,7 @@ fn entry_at(path: &Path, known: Option<&Origin>) -> Result<TrashEntry, String> {
         .unwrap_or(&trash_name)
         .to_string_lossy()
         .into_owned();
-    let modified = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs() as i64);
+    let modified = secs(meta.modified());
     let is_dir = meta.is_dir();
     let size = if is_dir {
         fs::read_dir(path).ok().map(|d| d.count() as u64)
@@ -110,6 +123,7 @@ fn entry_at(path: &Path, known: Option<&Origin>) -> Result<TrashEntry, String> {
         Some(meta.len())
     };
     Ok(TrashEntry {
+        ident: Some(ident_of(&meta)),
         id: trash_name,
         name,
         original,
@@ -134,6 +148,7 @@ pub fn list() -> Result<Vec<TrashEntry>, String> {
 }
 
 pub fn restore_as(entry: &TrashEntry, name: &str) -> Result<(), String> {
+    verify(entry)?;
     let parent = entry.folder().unwrap_or(Path::new(""));
     fs::rename(root().join(&entry.id), parent.join(name)).map_err(|e| e.to_string())?;
     forget(std::slice::from_ref(entry));
@@ -141,6 +156,7 @@ pub fn restore_as(entry: &TrashEntry, name: &str) -> Result<(), String> {
 }
 
 fn forget(entries: &[TrashEntry]) {
+    let _lock = STORE.lock();
     let mut map = load();
     entries
         .iter()
@@ -150,6 +166,7 @@ fn forget(entries: &[TrashEntry]) {
 
 pub fn purge(entries: &[TrashEntry]) -> Result<(), String> {
     let trash = root();
+    entries.iter().try_for_each(verify)?;
     entries
         .iter()
         .try_for_each(|e| remove_exact(&trash.join(&e.id)).map_err(|e| e.to_string()))?;
@@ -234,6 +251,57 @@ mod tests {
         purge(&spaced).unwrap();
         assert!(fake.path().join("report").exists());
         assert!(!fake.path().join("report ").exists());
+    }
+
+    #[test]
+    fn a_folder_keeps_its_origin_when_something_inside_it_changes() {
+        let _guard = crate::trash_view::tests::lock();
+        let (fake, _data) = isolated();
+        let folder = fake.path().join("pics");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a"), "1").unwrap();
+        record("pics", Path::new("/work/pics"));
+        fs::remove_file(folder.join("a")).unwrap();
+        assert_eq!(
+            list().unwrap()[0].original.as_deref(),
+            Some(Path::new("/work/pics"))
+        );
+    }
+
+    #[test]
+    fn an_item_swapped_after_listing_is_neither_deleted_nor_restored() {
+        let _guard = crate::trash_view::tests::lock();
+        let (fake, _data) = isolated();
+        let item = fake.path().join("a.txt");
+        fs::write(&item, "mine").unwrap();
+        record("a.txt", Path::new("/work/a.txt"));
+        let listed = list().unwrap();
+        fs::remove_file(&item).unwrap();
+        fs::write(&item, "someone else's").unwrap();
+        assert!(purge(&listed).is_err());
+        assert!(restore_as(&listed[0], "a.txt").is_err());
+        assert_eq!(fs::read_to_string(&item).unwrap(), "someone else's");
+        let fresh = list().unwrap();
+        assert!(purge(&fresh).is_ok());
+        assert!(!item.exists());
+    }
+
+    #[test]
+    fn records_written_at_the_same_time_all_survive() {
+        let _guard = crate::trash_view::tests::lock();
+        let (fake, data) = isolated();
+        let names: Vec<String> = (0..16).map(|n| format!("f{n}")).collect();
+        names
+            .iter()
+            .for_each(|n| fs::write(fake.path().join(n), "x").unwrap());
+        std::thread::scope(|scope| {
+            for n in &names {
+                scope.spawn(move || record(n, &Path::new("/work").join(n)));
+            }
+        });
+        assert_eq!(load().len(), 16);
+        let leftovers: Vec<_> = fs::read_dir(data.path()).unwrap().flatten().collect();
+        assert_eq!(leftovers.len(), 1);
     }
 
     #[test]

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
 
 use crate::format::{fmt_size, time_text};
 use crate::services::fs_delete::remove_exact;
@@ -22,8 +23,15 @@ use os as sys;
 
 pub const UNKNOWN_ORIGIN: &str = "Original location unknown";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ident {
+    pub inode: u64,
+    pub created: i64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrashEntry {
+    pub ident: Option<Ident>,
     pub id: OsString,
     pub name: String,
     pub original: Option<PathBuf>,
@@ -37,6 +45,18 @@ pub enum OnClash {
     Replace,
     KeepBoth,
     Skip,
+}
+
+pub fn normalized(path: &Path) -> PathBuf {
+    path.parent()
+        .and_then(|parent| std::fs::canonicalize(parent).ok())
+        .map(crate::undo::strip_verbatim)
+        .zip(path.file_name())
+        .map_or_else(|| path.to_path_buf(), |(parent, name)| parent.join(name))
+}
+
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    lowered(&normalized(a)) == lowered(&normalized(b))
 }
 
 static SCOPE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -176,11 +196,13 @@ fn replace(entry: &TrashEntry, original: &Path, aside: &str) -> Result<bool, Str
     }
 }
 
-pub fn purge(entries: &[TrashEntry]) -> Result<(), String> {
-    sys::purge(&scoped(entries))
+pub fn purge(entries: &[TrashEntry]) -> Result<usize, String> {
+    let entries = scoped(entries);
+    sys::purge(&entries)?;
+    Ok(entries.len())
 }
 
-pub fn empty() -> Result<(), String> {
+pub fn empty() -> Result<usize, String> {
     purge(&list()?)
 }
 

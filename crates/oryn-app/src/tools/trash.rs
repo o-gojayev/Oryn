@@ -22,7 +22,7 @@ impl Note {
 pub struct TrashTool {
     rows: Vec<TrashEntry>,
     selected: BTreeSet<usize>,
-    anchor: usize,
+    anchor: Option<usize>,
     loading: bool,
     note: Option<Note>,
     pub focus: FocusHandle,
@@ -36,7 +36,7 @@ impl TrashTool {
         let mut tool = Self {
             rows: Vec::new(),
             selected: BTreeSet::new(),
-            anchor: 0,
+            anchor: None,
             loading: false,
             note: None,
             focus: cx.focus_handle(),
@@ -51,6 +51,7 @@ impl TrashTool {
         self._load = Some(run_bg(cx, trash_view::list, |this, found, _| {
             this.loading = false;
             this.selected.clear();
+            this.anchor = None;
             this.note = found
                 .as_ref()
                 .err()
@@ -85,16 +86,17 @@ impl TrashTool {
 
     fn pick(&mut self, ix: usize, mods: Modifiers, cx: &mut Context<Self>) {
         if mods.shift {
-            let (from, to) = (self.anchor.min(ix), self.anchor.max(ix));
+            let from_ix = self.anchor.unwrap_or(ix);
+            let (from, to) = (from_ix.min(ix), from_ix.max(ix));
             self.selected = (from..=to).collect();
         } else if mods.platform || mods.control {
             if !self.selected.remove(&ix) {
                 self.selected.insert(ix);
             }
-            self.anchor = ix;
+            self.anchor = Some(ix);
         } else {
             self.selected = BTreeSet::from([ix]);
-            self.anchor = ix;
+            self.anchor = Some(ix);
         }
         cx.notify();
     }
@@ -105,19 +107,19 @@ impl TrashTool {
     }
 
     fn restore(&mut self, cx: &mut Context<Self>) {
-        if self.can_restore() {
+        if !self.loading && self.can_restore() {
             cx.emit(ToolEvent::TrashRestore(self.chosen()));
         }
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
-        if !self.selected.is_empty() {
+        if !self.loading && !self.selected.is_empty() {
             cx.emit(ToolEvent::TrashPurge(self.chosen(), false));
         }
     }
 
     fn empty_all(&mut self, cx: &mut Context<Self>) {
-        if !self.rows.is_empty() {
+        if !self.loading && !self.rows.is_empty() {
             cx.emit(ToolEvent::TrashPurge(self.rows.clone(), true));
         }
     }
