@@ -22,14 +22,21 @@ enum Toggle {
     StartOnHome,
     FolderSizes,
     CheckUpdates,
+    TypeChips,
 }
 
-const TOGGLES: [(Toggle, &str, &str, &str); 9] = [
+const TOGGLES: [(Toggle, &str, &str, &str); 10] = [
     (
         Toggle::ShowHidden,
         "settings-hidden",
         "Show hidden files",
         "List files and folders whose names start with a dot.",
+    ),
+    (
+        Toggle::TypeChips,
+        "settings-type-chips",
+        "Show type filters",
+        "Show a row of chips above the file list that show only images, videos, documents and other types.",
     ),
     (
         Toggle::ConfirmDelete,
@@ -110,6 +117,7 @@ impl Workspace {
             Toggle::StartOnHome => self.settings.start_on_home,
             Toggle::FolderSizes => self.settings.auto_folder_sizes,
             Toggle::CheckUpdates => self.settings.check_updates,
+            Toggle::TypeChips => self.settings.type_chips,
         }
     }
 
@@ -141,6 +149,13 @@ impl Workspace {
                 self.settings.auto_folder_sizes = on;
                 for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
                     pane.update(cx, |p, cx| p.set_auto_sizes(on, cx));
+                }
+            }
+            Toggle::TypeChips => {
+                let on = !self.settings.type_chips;
+                self.settings.type_chips = on;
+                for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
+                    pane.update(cx, |p, cx| p.set_type_chips(on, cx));
                 }
             }
             Toggle::CheckUpdates => {
