@@ -200,3 +200,84 @@ fn a_rename_refused_because_the_name_is_taken_keeps_its_text(cx: &mut TestAppCon
         Some("\u{201c}summary.docx\u{201d} already exists.")
     );
 }
+
+#[cfg(windows)]
+struct Holder {
+    child: std::process::Child,
+}
+
+#[cfg(windows)]
+impl Holder {
+    fn hold(path: &Path) -> Self {
+        use std::io::BufRead;
+        let quoted = path.display().to_string().replace('\'', "''");
+        let script = format!(
+            "$f = [System.IO.File]::Open('{quoted}', 'Open', 'ReadWrite', 'None'); \
+             Write-Output ready; [Console]::In.ReadLine() | Out-Null; $f.Close()"
+        );
+        let mut child = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "ready");
+        Self { child }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Holder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn a_delete_refused_by_a_running_program_names_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    only_file(&a, "report.txt");
+    let _holder = Holder::hold(&a.join("report.txt"));
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "report.txt");
+    send(cx, window, crate::actions::DeleteItems);
+    dispatch_now(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+
+    let lines = failed_lines(cx, &ws).expect("the failed list is shown");
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("open in") && l.contains("PowerShell")),
+        "{lines:?}"
+    );
+    assert!(a.join("report.txt").exists());
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn a_rename_refused_by_a_running_program_names_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    only_file(&a, "report.txt");
+    let _holder = Holder::hold(&a.join("report.txt"));
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "report.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_over(cx, window, "summary");
+    click(cx, window, "dialog-Rename");
+
+    let error = dialog_error(cx, &ws).expect("the rename failure is shown");
+    assert!(
+        error.contains("open in") && error.contains("PowerShell"),
+        "{error}"
+    );
+    assert!(a.join("report.txt").exists());
+}

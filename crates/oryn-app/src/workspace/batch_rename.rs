@@ -491,17 +491,20 @@ impl Workspace {
                                         .min_w_0()
                                         .whitespace_normal()
                                         .debug_selector(|| "batch-status".to_string())
-                                        .text_size(px(12.0))
-                                        .text_color(if problems > 0 || b.error.is_some() {
-                                            hex(0xff6961)
-                                        } else {
-                                            p.text_muted
-                                        })
-                                        .debug_selector({
-                                            let status = status.clone();
-                                            move || format!("batch-status-{status}")
-                                        })
-                                        .child(status),
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(if problems > 0 || b.error.is_some() {
+                                                    hex(0xff6961)
+                                                } else {
+                                                    p.text_muted
+                                                })
+                                                .debug_selector({
+                                                    let status = status.clone();
+                                                    move || format!("batch-status-{status}")
+                                                })
+                                                .child(status),
+                                        ),
                                 )
                                 .child(
                                     div()

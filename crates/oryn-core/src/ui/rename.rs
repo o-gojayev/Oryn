@@ -360,7 +360,7 @@ pub fn apply_plan(
             let text = explain(
                 &[
                     (dir.join(&s.new).as_path(), Need::Change),
-                    (dir.join(&s.tmp).as_path(), Need::Change),
+                    (dir.join(&s.old).as_path(), Need::Change),
                 ],
                 &text,
                 &Budget::start(),

@@ -111,14 +111,17 @@ fn find(path: &Path, need: Need, budget: &Budget) -> Found {
     let left = budget.left();
     let lookup = *LOOKUP.lock();
     let started = Instant::now();
-    let answer = if left.is_zero() {
+    let answer = if left.is_zero() || (lookup.is_none() && !cfg!(windows)) {
         None
     } else {
         let (tx, rx) = mpsc::channel();
         let owned = path.to_path_buf();
         std::thread::spawn(move || {
             let folder = owned.is_dir();
-            let programs = lookup.map_or_else(|| platform(&owned, need), |f| f(&owned, need));
+            let programs = match lookup {
+                Some(custom) => custom(&owned, need),
+                None => platform(&owned, need),
+            };
             let _ = tx.send(Found { folder, programs });
         });
         rx.recv_timeout(left).ok()
@@ -502,6 +505,12 @@ mod tests {
             explain(&[(missing.as_path(), Need::Change)], "Failed", &budget),
             "Failed"
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn open_in_the_system_names_nothing_off_windows() {
+        assert!(platform(Path::new("report.txt"), Need::Change).is_empty());
     }
 
     #[cfg(windows)]
