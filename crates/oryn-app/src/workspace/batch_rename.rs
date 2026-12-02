@@ -8,7 +8,6 @@ use crate::scale::px;
 use oryn_core::ui::rename::{
     CaseTransform, Day, MultiRename as Options, NumberPosition, apply_plan, plan,
 };
-
 use oryn_core::undo::Change;
 
 use super::Workspace;
@@ -151,9 +150,11 @@ impl Workspace {
         match apply_plan(&b.dir, &planned) {
             Ok(renamed) => {
                 let n = renamed.len();
-                if let Some(change) = Change::renamed(&b.dir, &renamed) {
-                    self.record_changes(format!("Batch Rename of {}", items(n)), vec![change]);
-                }
+                let change = Change::renamed(&b.dir, &renamed);
+                self.record_changes(
+                    format!("Batch Rename of {}", items(n)),
+                    change.into_iter().collect(),
+                );
                 let focus = planned.first().map(|p| p.new.clone());
                 self.close_batch(window, cx);
                 self.active_pane()
