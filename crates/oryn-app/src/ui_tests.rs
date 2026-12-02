@@ -26,6 +26,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         "favorites.json",
         "tags.json",
         "bookmarks.json",
+        "saved_searches.json",
         "tag_defs.json",
         "folder_views.json",
         "recent.json",
@@ -5389,6 +5390,7 @@ mod copy_path;
 mod eject;
 mod flat_view;
 mod folder_sizes;
+mod folder_with_selection;
 mod history_list;
 mod home;
 mod jump;
@@ -5396,6 +5398,8 @@ mod links;
 mod paste_file;
 mod pinned_tabs;
 mod queue;
+mod saved_searches;
 mod scale_zoom;
 mod shelf;
+mod spring_folders;
 mod type_chips;

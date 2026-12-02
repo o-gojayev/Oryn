@@ -17,7 +17,7 @@ use oryn_core::tools::launch::Os;
 
 use crate::actions::*;
 use crate::icons::{file_icon, icon, oryn_icon};
-use crate::pane::{FilePane, ViewMode};
+use crate::pane::{DragItem, FilePane, ViewMode, spring_pulse};
 use crate::terminal::TerminalView;
 use crate::theme::{
     OrynTheme, Palette, TRAYS, black_alpha, hex, palette, tag_list, ui_font, white_alpha,
@@ -41,6 +41,7 @@ mod pinned;
 mod quick;
 mod settings_view;
 mod shelf;
+mod spring;
 mod sync;
 mod title_bar;
 mod tool_sheet;
@@ -71,6 +72,8 @@ const TRAFFIC_LIGHTS: f32 = 78.0;
 pub struct Workspace {
     favorites: oryn_core::favorites::Favorites,
     bookmarks: oryn_core::bookmarks::Bookmarks,
+    saved_searches: oryn_core::saved_searches::SavedSearches,
+    picked_search: Option<usize>,
     profiles: Vec<oryn_core::services::remote::profile::RemoteProfile>,
     clipboard: Option<(oryn_core::batch::BatchKind, Vec<PathBuf>)>,
     journal: oryn_core::undo::Journal,
@@ -94,6 +97,7 @@ pub struct Workspace {
     dialog_error: Option<SharedString>,
     dialog_focus: FocusHandle,
     jobs: Vec<Job>,
+    grouping: bool,
     queue: oryn_core::job_queue::JobQueue<jobs::Queued>,
     failed: Vec<jobs::Failed>,
     menu: Option<menu::Menu>,
@@ -233,6 +237,7 @@ impl Workspace {
         crate::scale::apply(settings.ui_scale, window);
         let view = ViewMode::from_name(&settings.view);
         ViewStore::install(cx);
+        Self::cancel_drags_on_escape(cx);
         crate::size_store::SizeStore::install(cx);
         let l = Self::spawn_pane(left, settings.dual, window, cx);
         let r = Self::spawn_pane(right, settings.dual, window, cx);
@@ -240,6 +245,7 @@ impl Workspace {
             pane.update(cx, |p, cx| {
                 p.default_view = view;
                 p.auto_sizes = settings.auto_folder_sizes;
+                p.set_spring(settings.spring_loading, settings.spring_delay, cx);
                 p.type_chips = settings.type_chips;
                 p.set_folders_on_top(settings.folders_on_top, cx);
                 if !settings.show_hidden {
@@ -284,6 +290,8 @@ impl Workspace {
         let mut this = Self {
             favorites: oryn_core::favorites::Favorites::load(&home_dir()),
             bookmarks: oryn_core::bookmarks::Bookmarks::load(),
+            saved_searches: oryn_core::saved_searches::SavedSearches::load(),
+            picked_search: None,
             profiles: oryn_core::services::remote::profile::load_profiles().unwrap_or_default(),
             clipboard: None,
             journal: Default::default(),
@@ -307,6 +315,7 @@ impl Workspace {
             dialog_error: None,
             dialog_focus: cx.focus_handle(),
             jobs: Vec::new(),
+            grouping: false,
             queue: Default::default(),
             failed: Vec::new(),
             menu: None,
@@ -425,11 +434,13 @@ impl Workspace {
         let hidden = self.settings.show_hidden;
         let folders = self.settings.folders_on_top;
         let auto_sizes = self.settings.auto_folder_sizes;
+        let (spring, delay) = (self.settings.spring_loading, self.settings.spring_delay);
         let chips = self.settings.type_chips;
         let synced = self.sync.is_some().then_some(side);
         pane.update(cx, |p, cx| {
             p.sync_side = synced;
             p.auto_sizes = auto_sizes;
+            p.set_spring(spring, delay, cx);
             p.type_chips = chips;
             p.default_view = view;
             p.set_folders_on_top(folders, cx);
@@ -976,6 +987,32 @@ impl Workspace {
                 .into_any_element()
             })
             .collect();
+        let searches: Vec<AnyElement> = self
+            .saved_searches
+            .list
+            .iter()
+            .enumerate()
+            .map(|(i, saved)| {
+                Self::sidebar_item(
+                    ("saved-search", i),
+                    saved.name.clone().into(),
+                    icon("search", 16.0, p.text_sidebar).into_any_element(),
+                    false,
+                    p,
+                )
+                .debug_selector(|| format!("saved-search-{i}"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.open_saved_search(i, true, window, cx)
+                }))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                        this.open_search_menu(i, e.position, window, cx)
+                    }),
+                )
+                .into_any_element()
+            })
+            .collect();
         let servers: Vec<AnyElement> = self
             .profiles
             .iter()
@@ -1127,6 +1164,24 @@ impl Workspace {
                         d.children(bookmarks)
                             .when(self.bookmarks.list.is_empty(), |d| {
                                 d.child(Self::sidebar_hint(bookmark_hint, p))
+                            })
+                    })
+                    .child(self.section_header(
+                        "searches",
+                        "Searches",
+                        Some(("Open the search panel", |this, w, cx| {
+                            this.open_tool(ToolKind::Search, w, cx)
+                        })),
+                        p,
+                        cx,
+                    ))
+                    .when(!self.is_collapsed("searches"), |d| {
+                        d.children(searches)
+                            .when(self.saved_searches.list.is_empty(), |d| {
+                                d.child(Self::sidebar_hint(
+                                    "Save a search from the search panel",
+                                    p,
+                                ))
                             })
                     })
                     .child(self.section_header("locations", "Locations", None, p, cx))
@@ -1713,6 +1768,11 @@ impl Workspace {
     }
 
     fn render_nav_bar(&self, path: &Path, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let armed_target = self
+            .active_pane()
+            .read(cx)
+            .spring_target()
+            .map(Path::to_path_buf);
         let crumbs = crumbs(path, &home_dir(), system_drive().label);
         let last = crumbs.len().saturating_sub(1);
         let children = crumbs
@@ -1731,10 +1791,14 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
+                let armed = armed_target.as_deref() == Some(target.as_path());
+                let watch = target.clone();
                 out.push(
                     div()
                         .id(("crumb", i))
+                        .debug_selector(move || format!("crumb-{i}"))
                         .role(Role::Link)
+                        .relative()
                         .px(px(6.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
@@ -1747,6 +1811,17 @@ impl Workspace {
                         .whitespace_nowrap()
                         .cursor_pointer()
                         .hover(|s| s.bg(white_alpha(0.08)).text_color(p.text_strong))
+                        .when(!is_last, |d| {
+                            d.on_drag_move::<DragItem>(cx.listener(
+                                move |this, ev: &DragMoveEvent<DragItem>, _, cx| {
+                                    let inside = ev.bounds.contains(&ev.event.position);
+                                    this.spring_crumb(&watch, inside, cx);
+                                },
+                            ))
+                        })
+                        .when(armed, |d| {
+                            d.child(spring_pulse(&format!("crumb-{i}"), p.accent))
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.go_to(target.clone(), window, cx)
                         }))
@@ -1957,6 +2032,7 @@ impl Workspace {
             .key_context("Workspace")
             .role(Role::Application)
             .aria_label("Oryn")
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.end_spring(cx)))
             .on_action(cx.listener(Self::switch_pane))
             .on_action(cx.listener(Self::toggle_panes))
             .on_action(
@@ -2001,6 +2077,7 @@ impl Workspace {
             .on_action(cx.listener(Self::compress_zip))
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::new_folder))
+            .on_action(cx.listener(Self::new_folder_with_selection))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
@@ -2068,6 +2145,9 @@ impl Workspace {
             .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
             .on_action(cx.listener(Self::add_favorite))
             .on_action(cx.listener(Self::add_bookmark))
+            .on_action(cx.listener(Self::rename_saved_search))
+            .on_action(cx.listener(Self::edit_saved_search))
+            .on_action(cx.listener(Self::remove_saved_search))
             .on_action(cx.listener(Self::toggle_current_favorite))
             .on_action(cx.listener(Self::toggle_hidden))
             .on_action(cx.listener(|this, _: &SortByName, w, cx| {
