@@ -3073,6 +3073,8 @@ fn grid_thumbnails_arrive_from_disk_cache_and_refresh_on_change(cx: &mut TestApp
     let new_key = grid_thumb_key(cx, &ws, &red);
     assert_ne!(new_key, red_key);
     assert!(cache_store.path_of(&new_key).exists());
+}
+
 fn undo_notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
     notice_of(cx, ws, 0)
 }

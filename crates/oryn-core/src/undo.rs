@@ -104,8 +104,8 @@ fn is_case_alias(from: &Path, to: &Path) -> bool {
         && !listed(from)
 }
 
-fn move_to(from: &Path, to: &Path) -> Result<(), String> {
-    if is_case_alias(to, from) {
+fn move_to(from: &Path, to: &Path, case_only: bool) -> Result<(), String> {
+    if case_only {
         return fs::rename(from, to).map_err(|e| e.to_string());
     }
     let out = move_path(&Progress::default(), from, to, OverwritePolicy::Skip);
@@ -123,6 +123,36 @@ fn remove(path: &Path, use_trash: bool) -> Result<(), String> {
     delete_path(&path.to_string_lossy(), use_trash, None).map_err(|e| e.to_string())
 }
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with(r"UNC\") => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn resolved(path: &Path) -> PathBuf {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return path.to_path_buf();
+    };
+    match fs::canonicalize(parent) {
+        Ok(dir) => strip_verbatim(dir).join(name),
+        Err(_) => path.to_path_buf(),
+    }
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn same_path(a: &Path, b: &Path) -> bool {
+    let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
+    if cfg!(windows) {
+        a.to_lowercase() == b.to_lowercase()
+    } else {
+        a == b
+    }
+}
+
 #[cfg(not(target_os = "macos"))]
 fn not_in_trash(path: &Path) -> String {
     format!(
@@ -133,10 +163,11 @@ fn not_in_trash(path: &Path) -> String {
 
 #[cfg(not(target_os = "macos"))]
 fn find_in_trash(path: &Path, since: i64) -> Result<trash::TrashItem, String> {
+    let wanted = resolved(path);
     trash::os_limited::list()
         .map_err(|e| e.to_string())?
         .into_iter()
-        .filter(|i| i.original_path() == path && i.time_deleted >= since)
+        .filter(|i| i.time_deleted >= since && same_path(&resolved(&i.original_path()), &wanted))
         .max_by_key(|i| i.time_deleted)
         .ok_or_else(|| not_in_trash(path))
 }
@@ -158,6 +189,7 @@ pub enum Change {
         from: PathBuf,
         to: PathBuf,
         stamp: u64,
+        case_only: bool,
     },
     Copied {
         src: PathBuf,
@@ -185,6 +217,7 @@ impl Change {
             from: from.to_path_buf(),
             to: to.to_path_buf(),
             stamp,
+            case_only: is_case_alias(from, to),
         })
     }
 
@@ -225,9 +258,14 @@ impl Change {
 
     fn undo_check(&self) -> Result<(), String> {
         match self {
-            Change::Moved { from, to, stamp } => {
+            Change::Moved {
+                from,
+                to,
+                stamp,
+                case_only,
+            } => {
                 expect_stamp(to, *stamp)?;
-                if is_case_alias(from, to) {
+                if *case_only {
                     return Ok(());
                 }
                 expect_free(from)
@@ -244,8 +282,13 @@ impl Change {
 
     fn undo_act(&mut self) -> Result<(), String> {
         match self {
-            Change::Moved { from, to, stamp } => {
-                move_to(to, from)?;
+            Change::Moved {
+                from,
+                to,
+                stamp,
+                case_only,
+            } => {
+                move_to(to, from, *case_only)?;
                 *stamp = stamp_now(from)?;
             }
             Change::Copied { dst, .. } => remove(dst, false)?,
@@ -276,8 +319,13 @@ impl Change {
 
     fn redo_act(&mut self) -> Result<(), String> {
         match self {
-            Change::Moved { from, to, stamp } => {
-                move_to(from, to)?;
+            Change::Moved {
+                from,
+                to,
+                stamp,
+                case_only,
+            } => {
+                move_to(from, to, *case_only)?;
                 *stamp = stamp_now(to)?;
             }
             Change::Copied {
@@ -413,6 +461,13 @@ impl Journal {
 mod tests {
     use super::*;
 
+    fn listed_names(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
     }
@@ -446,11 +501,7 @@ mod tests {
         );
         j.undo().unwrap();
         assert_eq!(fs::read_to_string(&a).unwrap(), "c");
-        let names: Vec<_> = fs::read_dir(t.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, vec!["case.txt".to_string()]);
+        assert_eq!(listed_names(t.path()), vec!["case.txt".to_string()]);
     }
 
     #[cfg(target_os = "linux")]
@@ -469,12 +520,60 @@ mod tests {
     }
 
     #[test]
+    fn a_case_only_rename_is_moved_back_and_forth_by_name() {
+        let t = tmp();
+        let (lower, upper) = (t.path().join("case.txt"), t.path().join("Case.txt"));
+        fs::write(&upper, "c").unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "Rename",
+            vec![Change::Moved {
+                from: lower.clone(),
+                to: upper.clone(),
+                stamp: stamp(&upper).unwrap(),
+                case_only: true,
+            }],
+        );
+        j.undo().unwrap();
+        assert_eq!(listed_names(t.path()), vec!["case.txt".to_string()]);
+        j.redo().unwrap();
+        assert_eq!(listed_names(t.path()), vec!["Case.txt".to_string()]);
+    }
+
+    #[test]
+    fn trash_paths_match_through_short_names_prefixes_and_case() {
+        assert_eq!(
+            strip_verbatim(PathBuf::from(r"\\?\C:\Users\a")),
+            PathBuf::from(r"C:\Users\a")
+        );
+        let unc = PathBuf::from(r"\\?\UNC\host\share");
+        assert_eq!(strip_verbatim(unc.clone()), unc);
+        assert_eq!(strip_verbatim(PathBuf::from("/a")), PathBuf::from("/a"));
+        let t = tmp();
+        let dir = t.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        let through_dots = dir.join("..").join("d").join("gone.txt");
+        assert_eq!(resolved(&through_dots), resolved(&dir.join("gone.txt")));
+        assert_eq!(resolved(Path::new("/")), PathBuf::from("/"));
+        assert_eq!(
+            resolved(&t.path().join("nope/x.txt")),
+            t.path().join("nope/x.txt")
+        );
+        assert!(same_path(Path::new("/a/b"), Path::new("/a/b")));
+        assert!(!same_path(Path::new("/a/b"), Path::new("/a/c")));
+        assert_eq!(
+            same_path(Path::new("/a/B"), Path::new("/a/b")),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
     fn a_move_back_never_replaces_a_name_that_appeared_meanwhile() {
         let t = tmp();
         let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
         fs::write(&a, "newcomer").unwrap();
         fs::write(&b, "moved").unwrap();
-        let err = move_to(&b, &a).unwrap_err();
+        let err = move_to(&b, &a, false).unwrap_err();
         assert!(err.contains("a.txt") && err.contains("in the way"), "{err}");
         assert_eq!(fs::read_to_string(&a).unwrap(), "newcomer");
         assert_eq!(fs::read_to_string(&b).unwrap(), "moved");
@@ -502,6 +601,7 @@ mod tests {
             from: a.clone(),
             to: b.clone(),
             stamp: stamp(&b).unwrap(),
+            case_only: false,
         };
         let c = t.path().join("c.txt");
         fs::write(&c, "two").unwrap();
@@ -509,6 +609,7 @@ mod tests {
             from: t.path().join("c-old.txt"),
             to: c.clone(),
             stamp: stamp(&c).unwrap(),
+            case_only: false,
         };
         let mut j = Journal::default();
         j.record("Move of 2 items", vec![bad, good_two, good]);
