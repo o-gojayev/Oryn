@@ -175,6 +175,23 @@ fn system_drive() -> Place {
     }
 }
 
+fn folder_title(title: SharedString) -> Stateful<Div> {
+    div()
+        .id("folder-title")
+        .debug_selector(|| "folder-title".into())
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .child(title)
+}
+
+fn crumb_link(i: usize, label: &str) -> Stateful<Div> {
+    div()
+        .id(("crumb", i))
+        .debug_selector(move || format!("crumb-{i}"))
+        .role(Role::Link)
+        .aria_label(label.to_string())
+}
+
 fn crumbs(path: &Path, home: &Path, root_label: &str) -> Vec<(String, PathBuf)> {
     use std::path::Component;
     let mut out = Vec::new();
@@ -1380,17 +1397,13 @@ impl Workspace {
                 )
             })
             .child(
-                div()
-                    .id("folder-title")
-                    .debug_selector(|| "folder-title".into())
-                    .role(Role::Heading)
+                folder_title(title.clone())
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(18.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(p.text_strong)
-                    .child(title.clone()),
+                    .text_color(p.text_strong),
             )
             .child(self.render_tabs(p, cx))
             .when_some(self.update.clone(), |d, rel| {
@@ -1801,10 +1814,7 @@ impl Workspace {
                 let armed = armed_target.as_deref() == Some(target.as_path());
                 let watch = target.clone();
                 out.push(
-                    div()
-                        .id(("crumb", i))
-                        .debug_selector(move || format!("crumb-{i}"))
-                        .role(Role::Link)
+                    crumb_link(i, &label)
                         .relative()
                         .px(px(6.0))
                         .py(px(2.0))
@@ -2246,6 +2256,30 @@ impl Workspace {
             .children(self.render_quick(cx))
             .children(self.render_menu(&p, cx))
             .children(self.render_dialog(&p, cx))
+    }
+}
+
+#[cfg(test)]
+mod spoken_name_tests {
+    use super::{crumb_link, folder_title};
+    use gpui_kit::{Div, Element, Role, Stateful};
+
+    fn spoken(element: Stateful<Div>) -> Option<String> {
+        let mut node = accesskit::Node::new(element.a11y_role().unwrap_or(Role::Unknown));
+        element.write_a11y_info(&mut node);
+        node.label().map(str::to_string)
+    }
+
+    #[test]
+    fn a_path_part_is_read_by_its_text() {
+        let name = spoken(crumb_link(2, "Documents"));
+        assert_eq!(name.as_deref(), Some("Documents"));
+    }
+
+    #[test]
+    fn the_folder_title_is_read_by_the_folder_name() {
+        let name = spoken(folder_title("Projects".into()));
+        assert_eq!(name.as_deref(), Some("Projects"));
     }
 }
 

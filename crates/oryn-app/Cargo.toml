@@ -28,6 +28,7 @@ rodio = { version = "0.23", default-features = false, features = ["playback", "f
 winresource = "0.1"
 
 [dev-dependencies]
+accesskit = "0.24"
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
