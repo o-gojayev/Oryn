@@ -14,6 +14,7 @@ pub mod fs_safe;
 pub mod git;
 pub mod icons;
 pub mod media;
+pub mod name_index;
 pub mod office;
 pub mod paths;
 pub mod pdf;

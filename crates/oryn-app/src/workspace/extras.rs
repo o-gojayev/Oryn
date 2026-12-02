@@ -218,6 +218,7 @@ impl Workspace {
 
     pub(super) fn clear_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |s, cx| s.set_value("", window, cx));
+        self.instant_changed(cx);
         let pane = self.active_pane().clone();
         pane.update(cx, |p, cx| p.set_filter("", cx));
         self.focus_pane(self.active, window, cx);

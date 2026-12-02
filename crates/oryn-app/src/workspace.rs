@@ -25,6 +25,7 @@ use crate::tooltip::tip;
 mod batch_rename;
 mod dialog;
 mod extras;
+mod instant;
 mod jobs;
 mod menu;
 pub(crate) mod palette;
@@ -34,6 +35,16 @@ mod title_bar;
 mod tool_sheet;
 mod updates;
 mod watch;
+
+#[cfg(test)]
+pub(crate) fn instant_builds() -> usize {
+    instant::BUILDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(test)]
+pub(crate) fn set_instant_cap(cap: usize) {
+    instant::set_cap(cap);
+}
 
 use dialog::Dialog;
 use jobs::Job;
@@ -77,6 +88,8 @@ pub struct Workspace {
     updates: std::sync::Arc<dyn crate::update::UpdateSource>,
     _update_task: Option<Task<()>>,
     watch: Option<watch::Watch>,
+    instant: Option<instant::Instant>,
+    opens: std::collections::HashMap<PathBuf, u32>,
     volumes: Vec<Volume>,
     _volumes_task: Option<Task<()>>,
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
@@ -209,13 +222,21 @@ impl Workspace {
             });
         }
         let search = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe(&search, |this, state, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
-                let text = state.read(cx).value().to_string();
-                let pane = this.active_pane().clone();
-                pane.update(cx, |p, cx| p.set_filter(&text, cx));
-            }
-        })
+        cx.subscribe_in(
+            &search,
+            window,
+            |this, state, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let text = state.read(cx).value().to_string();
+                    let pane = this.active_pane().clone();
+                    pane.update(cx, |p, cx| p.set_filter(&text, cx));
+                    this.instant_changed(cx);
+                }
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.open_instant(window, cx);
+                }
+            },
+        )
         .detach();
         let dialog_input = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(
@@ -266,6 +287,8 @@ impl Workspace {
             updates: std::sync::Arc::new(crate::update::GitHubUpdates::default()),
             _update_task: None,
             watch: None,
+            instant: None,
+            opens: std::collections::HashMap::new(),
             volumes: Vec::new(),
             _volumes_task: None,
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
@@ -1564,6 +1587,13 @@ impl Workspace {
                     .bg(p.control)
                     .border_1()
                     .border_color(p.control_border)
+                    .relative()
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, w, cx| {
+                        if this.instant_key(ev, w, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .children(self.render_instant(p, cx))
                     .child(oryn_icon("search", 14.0, p.text_muted))
                     .child(
                         div().flex_1().min_w_0().text_size(px(12.5)).child(

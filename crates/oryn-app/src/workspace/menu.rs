@@ -269,6 +269,7 @@ impl Workspace {
             self.active = side;
         }
         match event {
+            PaneEvent::Opened(path) => self.count_open(path.clone()),
             PaneEvent::ContextMenu(position, on_item) => {
                 let ctx = self.menu_ctx(pane, *on_item, cx);
                 self.show_menu(*position, entries(&ctx), window, cx);

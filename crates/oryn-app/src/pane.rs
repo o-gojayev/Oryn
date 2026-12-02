@@ -73,6 +73,7 @@ impl Entry for Row {
 pub enum PaneEvent {
     ContextMenu(Point<Pixels>, bool),
     Drop { paths: Vec<PathBuf>, dir: PathBuf },
+    Opened(PathBuf),
 }
 
 #[derive(Clone)]
@@ -557,6 +558,7 @@ impl FilePane {
                 }
                 self.path = path;
                 if entering {
+                    cx.emit(PaneEvent::Opened(self.path.clone()));
                     self.apply_folder_view(cx);
                 }
                 self.error = None;

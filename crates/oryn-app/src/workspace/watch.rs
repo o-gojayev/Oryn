@@ -11,7 +11,7 @@ use parking_lot::Mutex;
 
 use super::Workspace;
 
-struct Collect(Arc<Mutex<HashSet<PathBuf>>>);
+pub(super) struct Collect(pub(super) Arc<Mutex<HashSet<PathBuf>>>);
 
 impl EventSink for Collect {
     fn emit(&self, _: &str, payload: serde_json::Value) {
