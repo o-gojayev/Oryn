@@ -91,12 +91,21 @@ fn engine(out: TransferOut) -> Result<(), String> {
     }
 }
 
-fn same_name_ignoring_case(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+fn listed(path: &Path) -> bool {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    fs::read_dir(parent).is_ok_and(|dir| dir.flatten().any(|e| e.file_name() == name))
+}
+
+fn is_case_alias(from: &Path, to: &Path) -> bool {
+    from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase()
+        && from.symlink_metadata().is_ok()
+        && !listed(from)
 }
 
 fn move_to(from: &Path, to: &Path) -> Result<(), String> {
-    if same_name_ignoring_case(from, to) {
+    if is_case_alias(to, from) {
         return fs::rename(from, to).map_err(|e| e.to_string());
     }
     let out = move_path(&Progress::default(), from, to, OverwritePolicy::Skip);
@@ -218,7 +227,7 @@ impl Change {
         match self {
             Change::Moved { from, to, stamp } => {
                 expect_stamp(to, *stamp)?;
-                if same_name_ignoring_case(from, to) {
+                if is_case_alias(from, to) {
                     return Ok(());
                 }
                 expect_free(from)
@@ -442,6 +451,21 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, vec!["case.txt".to_string()]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_case_only_rename_does_not_undo_over_a_new_file_with_the_old_name() {
+        let t = tmp();
+        let (old, new) = (t.path().join("Foo.txt"), t.path().join("foo.txt"));
+        fs::write(&old, "first").unwrap();
+        fs::rename(&old, &new).unwrap();
+        let mut j = Journal::default();
+        j.record("Rename", vec![Change::moved(&old, &new).unwrap()]);
+        fs::write(&old, "second").unwrap();
+        assert!(j.undo().unwrap_err().contains("in the way"));
+        assert_eq!(fs::read_to_string(&old).unwrap(), "second");
+        assert_eq!(fs::read_to_string(&new).unwrap(), "first");
     }
 
     #[test]
@@ -772,5 +796,7 @@ mod tests {
         assert_eq!(stamp(&file), Some(first));
         assert!(stamp_now(&t.path().join("nope")).is_err());
         assert_eq!(name_of(Path::new("/")), "/");
+        assert!(!listed(Path::new("/")));
+        assert!(listed(&file));
     }
 }
