@@ -136,5 +136,10 @@ fn the_edit_footer_names_the_save_key(cx: &mut TestAppContext) {
     let key = text
         .strip_suffix(" saves \u{00b7} Esc stops editing")
         .expect("the footer ends with the stop-editing hint");
-    assert!(["\u{2318}S", "Ctrl+S"].contains(&key));
+    assert_eq!(key, SAVE_KEY);
 }
+
+#[cfg(target_os = "macos")]
+const SAVE_KEY: &str = "\u{2318}S";
+#[cfg(not(target_os = "macos"))]
+const SAVE_KEY: &str = "Ctrl+S";
