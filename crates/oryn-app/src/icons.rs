@@ -8,7 +8,20 @@ use oryn_core::icons::{icon_color, icon_key};
 
 use crate::theme::{Palette, hex};
 
+#[cfg(test)]
+pub(crate) static DRAWN: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 pub fn icon(name: &str, size: f32, color: Hsla) -> Svg {
+    #[cfg(test)]
+    {
+        let path = format!("icons/{name}.svg");
+        assert!(
+            AppAssets.load(&path).ok().flatten().is_some(),
+            "{path} has no image"
+        );
+        DRAWN.lock().unwrap().insert(name.to_string());
+    }
     svg()
         .path(SharedString::from(format!("icons/{name}.svg")))
         .flex_none()
@@ -115,7 +128,18 @@ gpui_kit::assets::icon_assets!(
         Play,
         Pause,
         Pin,
-        PinOff
+        PinOff,
+        FolderTree,
+        FolderX,
+        Activity,
+        AppWindow,
+        Bookmark,
+        Eject,
+        FileClock,
+        FileDown,
+        FilePen,
+        FileCog,
+        Usb
     ]
 );
 

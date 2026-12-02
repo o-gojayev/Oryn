@@ -1431,7 +1431,7 @@ impl Workspace {
                     .child(
                         Self::icon_button(
                             "sync-toggle",
-                            "folder-sync",
+                            "sync-toggle",
                             "Sync browsing",
                             self.sync.is_some(),
                             p,
