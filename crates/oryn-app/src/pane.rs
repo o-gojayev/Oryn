@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -173,6 +174,47 @@ fn at_server_root(path: &Path) -> bool {
     mount::parse(path).is_some_and(|(_, dir)| dir == "/")
 }
 
+#[cfg(test)]
+static HELD: parking_lot::Mutex<Vec<(PathBuf, futures::channel::oneshot::Receiver<()>)>> =
+    parking_lot::Mutex::new(Vec::new());
+
+#[cfg(test)]
+pub fn hold_listing(path: &Path) -> futures::channel::oneshot::Sender<()> {
+    let (release, gate) = futures::channel::oneshot::channel();
+    HELD.lock().push((path.to_path_buf(), gate));
+    release
+}
+
+#[cfg(test)]
+async fn hold_back(path: &Path) {
+    let gate = {
+        let mut held = HELD.lock();
+        held.iter()
+            .position(|(p, _)| p == path)
+            .map(|i| held.swap_remove(i).1)
+    };
+    if let Some(gate) = gate {
+        let _ = gate.await;
+    }
+}
+
+fn read_listing(path: PathBuf, cx: &App) -> impl Future<Output = Result<Vec<Row>, String>> + use<> {
+    let read = cx.background_spawn(async move {
+        #[cfg(test)]
+        hold_back(&path).await;
+        read_rows(&path).map_err(|err| err.to_string())
+    });
+    let timeout = cx.background_executor().timer(LOAD_TIMEOUT);
+    async move {
+        match futures::future::select(read, timeout).await {
+            futures::future::Either::Left((rows, _)) => rows,
+            futures::future::Either::Right(_) => {
+                Err(format!("timed out after {} s", LOAD_TIMEOUT.as_secs()))
+            }
+        }
+    }
+}
+
 fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
     if archive_view(path) {
         use oryn_core::vfs::{VfsRouter, VirtualFileSystem};
@@ -321,7 +363,18 @@ pub struct FilePane {
     pub git: HashMap<String, char>,
     pub tags: HashMap<String, Vec<String>>,
     git_task: Option<Task<()>>,
+    pending: Option<PathBuf>,
+    load_task: Option<Task<()>>,
+    loading_task: Option<Task<()>>,
+    refresh_task: Option<Task<()>>,
+    column_task: Option<Task<()>>,
+    column_chain: VecDeque<SharedString>,
+    column_kept: Vec<(PathBuf, Selection)>,
+    column_restore: Option<usize>,
 }
+
+const LOADING_DELAY: Duration = Duration::from_millis(150);
+const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 
 struct Bench {
     last: Instant,
@@ -358,9 +411,16 @@ impl FilePane {
             git: HashMap::new(),
             tags: HashMap::new(),
             git_task: None,
+            pending: None,
+            load_task: None,
+            loading_task: None,
+            refresh_task: None,
+            column_task: None,
+            column_chain: VecDeque::new(),
+            column_kept: Vec::new(),
+            column_restore: None,
         };
-        pane.load(path, None);
-        pane.decorate(cx);
+        pane.load(path, None, cx);
         pane
     }
 
@@ -431,9 +491,45 @@ impl FilePane {
         cx.notify();
     }
 
-    pub fn load(&mut self, path: PathBuf, focus_name: Option<&str>) {
+    pub fn load(&mut self, path: PathBuf, focus_name: Option<&str>, cx: &mut Context<Self>) {
+        self.pending = Some(path.clone());
         let started = Instant::now();
-        match read_rows(&path) {
+        let focus = focus_name.map(str::to_string);
+        self.refresh_task = None;
+        self.column_task = None;
+        self.stop_restore();
+        let read = read_listing(path.clone(), cx);
+        let loading_delay = cx.background_executor().timer(LOADING_DELAY);
+        self.loading_task = Some(cx.spawn(async move |this, cx| {
+            loading_delay.await;
+            let _ = this.update(cx, |p, cx| {
+                p.notice = Some("Loading…".into());
+                cx.notify();
+            });
+        }));
+        self.load_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = read.await;
+            let _ = this.update(cx, |p, cx| {
+                p.finish_load(path, focus.as_deref(), outcome, started, cx);
+            });
+        }));
+        cx.notify();
+    }
+
+    fn finish_load(
+        &mut self,
+        path: PathBuf,
+        focus_name: Option<&str>,
+        outcome: Result<Vec<Row>, String>,
+        started: Instant,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending = None;
+        self.loading_task = None;
+        if self.notice.as_deref() == Some("Loading…") {
+            self.notice = None;
+        }
+        match outcome {
             Ok(mut items) => {
                 if !self.show_hidden {
                     items.retain(|r| !r.name.starts_with('.'));
@@ -459,16 +555,31 @@ impl FilePane {
                 self.filter.clear();
                 self.selection = Selection::default();
                 self.notice = None;
-                self.apply_filter(focus_name);
+                self.apply_filter(focus_name, cx);
+                self.decorate(cx);
             }
             Err(err) => {
                 self.error = Some(format!("Can't open this folder: {err}").into());
             }
         }
         self.load_time = started.elapsed();
+        cx.notify();
     }
 
-    fn apply_filter(&mut self, focus_name: Option<&str>) {
+    #[cfg(test)]
+    pub fn is_loading(&self) -> bool {
+        self.pending.is_some() || self.column_restore.is_some()
+    }
+
+    fn settled_path(&self) -> Option<PathBuf> {
+        self.pending.is_none().then(|| self.path.clone())
+    }
+
+    fn destination(&self) -> &Path {
+        self.pending.as_deref().unwrap_or(&self.path)
+    }
+
+    fn apply_filter(&mut self, focus_name: Option<&str>, cx: &mut Context<Self>) {
         let order = arrange(
             &self.all_rows,
             &self.filter,
@@ -485,14 +596,14 @@ impl FilePane {
         self.marker.reset();
         self.scroll
             .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
-        self.reset_columns();
+        self.reset_columns(cx);
     }
 
-    pub fn set_view(&mut self, view: ViewMode) {
+    pub fn set_view(&mut self, view: ViewMode, cx: &mut Context<Self>) {
         if self.view != view {
             self.view = view;
             self.marker.reset();
-            self.reset_columns();
+            self.reset_columns(cx);
         }
     }
 
@@ -502,7 +613,9 @@ impl FilePane {
         order.into_iter().filter_map(|i| slots[i].take()).collect()
     }
 
-    fn reset_columns(&mut self) {
+    fn reset_columns(&mut self, cx: &mut Context<Self>) {
+        self.column_task = None;
+        self.stop_restore();
         if self.view != ViewMode::Columns {
             self.columns.clear();
             self.col_ix = 0;
@@ -522,46 +635,81 @@ impl FilePane {
                 .unwrap_or_default()
         };
         let keep_ix = if same_root { self.col_ix } else { 0 };
-        let kept: Vec<(PathBuf, Selection)> = std::mem::take(&mut self.columns)
+        self.column_kept = std::mem::take(&mut self.columns)
             .into_iter()
             .filter(|_| same_root)
             .map(|c| (c.path, c.selection))
             .collect();
         let root: Vec<Row> = self.rows.iter().filter(|r| !r.is_parent).cloned().collect();
         self.columns = vec![Column::new(self.path.clone(), root)];
-        for (depth, name) in chain.iter().enumerate() {
-            let Some(col) = self.columns.get_mut(depth) else {
-                break;
-            };
-            let Some(ix) = col.rows.iter().position(|r| &r.name == name) else {
-                break;
-            };
-            col.cursor = Some(ix);
-            col.scroll.scroll_to_item(ix, ScrollStrategy::Center);
-            self.expand_from(depth);
-        }
-        for col in self.columns.iter_mut().skip(1) {
-            if let Some((_, sel)) = kept.iter().find(|(path, _)| *path == col.path) {
-                col.selection = sel.clone();
-                col.selection.retain(&col.rows);
-            }
-        }
-        self.col_ix = keep_ix.min(self.columns.len() - 1);
+        self.column_chain = chain.into();
+        self.column_restore = Some(keep_ix);
+        self.continue_columns(cx);
     }
 
-    fn expand_from(&mut self, ci: usize) {
+    fn stop_restore(&mut self) {
+        self.column_restore = None;
+        self.column_chain.clear();
+        self.column_kept.clear();
+    }
+
+    fn continue_columns(&mut self, cx: &mut Context<Self>) {
+        if self.column_restore.is_none() {
+            return;
+        }
+        let ci = self.columns.len() - 1;
+        let found = self
+            .column_chain
+            .pop_front()
+            .and_then(|name| self.columns[ci].rows.iter().position(|r| r.name == name));
+        if let Some(ix) = found {
+            let col = &mut self.columns[ci];
+            col.cursor = Some(ix);
+            col.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            if self.expand_from(ci, cx) {
+                return;
+            }
+        }
+        self.end_restore();
+    }
+
+    fn end_restore(&mut self) {
+        let want = self.column_restore.unwrap_or(self.col_ix);
+        self.stop_restore();
+        self.col_ix = want.min(self.columns.len() - 1);
+    }
+
+    fn push_column(&mut self, path: PathBuf, rows: Vec<Row>, cx: &mut Context<Self>) {
+        let mut col = Column::new(path, self.arranged(rows));
+        if let Some((_, sel)) = self.column_kept.iter().find(|(p, _)| *p == col.path) {
+            col.selection = sel.clone();
+            col.selection.retain(&col.rows);
+        }
+        self.columns.push(col);
+        self.continue_columns(cx);
+        cx.notify();
+    }
+
+    fn expand_from(&mut self, ci: usize, cx: &mut Context<Self>) -> bool {
         self.columns.truncate(ci + 1);
-        let Some(col) = self.columns.get(ci) else {
-            return;
-        };
+        self.column_task = None;
+        let col = &self.columns[ci];
         let Some(row) = col.selected().filter(|r| r.is_dir) else {
-            return;
+            return false;
         };
         let child = col.path.join(row.name.as_ref());
-        if let Ok(rows) = read_rows(&child) {
-            let rows = self.arranged(rows);
-            self.columns.push(Column::new(child, rows));
-        }
+        let read = read_listing(child.clone(), cx);
+        self.column_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = read.await;
+            let _ = this.update(cx, |p, cx| match outcome {
+                Ok(rows) => p.push_column(child, rows, cx),
+                Err(err) => {
+                    p.end_restore();
+                    p.report(format!("Can't open this folder: {err}"), cx);
+                }
+            });
+        }));
+        true
     }
 
     fn col_select(&mut self, ci: usize, ri: usize, cx: &mut Context<Self>) {
@@ -576,7 +724,8 @@ impl FilePane {
         col.scroll.scroll_to_item(ri, ScrollStrategy::Nearest);
         let name = col.rows[ri].name.clone();
         self.col_ix = ci;
-        self.expand_from(ci);
+        self.stop_restore();
+        self.expand_from(ci, cx);
         if ci == 0
             && let Some(ix) = self
                 .rows
@@ -617,6 +766,8 @@ impl FilePane {
             return;
         }
         self.col_ix -= 1;
+        self.column_task = None;
+        self.stop_restore();
         self.columns.truncate(self.col_ix + 2);
         if let Some(child) = self.columns.get_mut(self.col_ix + 1) {
             child.cursor = None;
@@ -691,14 +842,14 @@ impl FilePane {
         }
         self.folders_on_top = folders;
         let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-        self.apply_filter(current.as_deref());
+        self.apply_filter(current.as_deref(), cx);
         cx.notify();
     }
 
     pub fn sort_by(&mut self, field: SortField, cx: &mut Context<Self>) {
         self.order = self.order.toggled(field);
         let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-        self.apply_filter(current.as_deref());
+        self.apply_filter(current.as_deref(), cx);
         cx.notify();
     }
 
@@ -841,11 +992,28 @@ impl FilePane {
     }
 
     pub fn refresh(&mut self, focus: Option<&str>, cx: &mut Context<Self>) {
-        let keep = focus
-            .map(str::to_string)
-            .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
-        match read_rows(&self.path) {
+        if self.pending.is_some() {
+            return;
+        }
+        let focus = focus.map(str::to_string);
+        let read = read_listing(self.path.clone(), cx);
+        self.refresh_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = read.await;
+            let _ = this.update(cx, |p, cx| p.finish_refresh(focus.as_deref(), outcome, cx));
+        }));
+    }
+
+    fn finish_refresh(
+        &mut self,
+        focus: Option<&str>,
+        outcome: Result<Vec<Row>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match outcome {
             Ok(mut items) => {
+                let keep = focus
+                    .map(str::to_string)
+                    .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
                 if !self.show_hidden {
                     items.retain(|r| !r.name.starts_with('.'));
                 }
@@ -857,7 +1025,7 @@ impl FilePane {
                 self.all_rows = rows;
                 self.selection.retain(&self.all_rows);
                 let old = self.cursor;
-                self.apply_filter(keep.as_deref());
+                self.apply_filter(keep.as_deref(), cx);
                 let found = keep
                     .as_deref()
                     .is_some_and(|k| self.rows.iter().any(|r| r.name.as_ref() == k));
@@ -983,19 +1151,18 @@ impl FilePane {
             return;
         }
         self.filter = text.to_string();
-        self.apply_filter(None);
+        self.apply_filter(None, cx);
         cx.notify();
     }
 
     pub fn navigate(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if path == self.path {
+        if path == self.destination() {
             return;
         }
-        self.back.push(self.path.clone());
+        let here = self.settled_path();
+        self.back.extend(here);
         self.forward.clear();
-        self.load(path, None);
-        self.decorate(cx);
-        cx.notify();
+        self.load(path, None, cx);
     }
 
     pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -1007,11 +1174,10 @@ impl FilePane {
             self.refresh(Some(&name), cx);
             return;
         }
-        self.back.push(self.path.clone());
+        let here = self.settled_path();
+        self.back.extend(here);
         self.forward.clear();
-        self.load(dir.to_path_buf(), Some(&name));
-        self.decorate(cx);
-        cx.notify();
+        self.load(dir.to_path_buf(), Some(&name), cx);
     }
 
     pub fn can_go_back(&self) -> bool {
@@ -1024,19 +1190,17 @@ impl FilePane {
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
         if let Some(prev) = self.back.pop() {
-            self.forward.push(self.path.clone());
-            self.load(prev, None);
-            self.decorate(cx);
-            cx.notify();
+            let here = self.settled_path();
+            self.forward.extend(here);
+            self.load(prev, None, cx);
         }
     }
 
     pub fn go_forward(&mut self, cx: &mut Context<Self>) {
         if let Some(next) = self.forward.pop() {
-            self.back.push(self.path.clone());
-            self.load(next, None);
-            self.decorate(cx);
-            cx.notify();
+            let here = self.settled_path();
+            self.back.extend(here);
+            self.load(next, None, cx);
         }
     }
 
@@ -1322,18 +1486,17 @@ impl FilePane {
     }
 
     pub fn go_parent(&mut self, cx: &mut Context<Self>) {
-        if at_server_root(&self.path) {
+        if at_server_root(self.destination()) {
             return;
         }
-        let Some(parent) = self.path.parent().map(Path::to_path_buf) else {
+        let Some(parent) = self.destination().parent().map(Path::to_path_buf) else {
             return;
         };
         let from = self.title().to_string();
-        self.back.push(self.path.clone());
+        let here = self.settled_path();
+        self.back.extend(here);
         self.forward.clear();
-        self.load(parent, Some(&from));
-        self.decorate(cx);
-        cx.notify();
+        self.load(parent, Some(&from), cx);
     }
 
     fn header_cell(

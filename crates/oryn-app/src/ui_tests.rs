@@ -1043,6 +1043,262 @@ fn only_text_files_offer_an_edit_button(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+fn a_slow_folder_loads_in_the_background_and_the_newest_visit_wins(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("slow")).unwrap();
+    std::fs::write(a.join("slow").join("only_slow.txt"), "slow").unwrap();
+    std::fs::create_dir_all(a.join("fast")).unwrap();
+    std::fs::write(a.join("fast").join("only_fast.txt"), "fast").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let release_slow = crate::pane::hold_listing(&a.join("slow"));
+    let notice = |cx: &mut TestAppContext| {
+        cx.update(|cx| ws.read(cx).pane_at(0).read(cx).notice.clone())
+            .map(|s| s.to_string())
+    };
+
+    cursor_to(cx, &ws, "slow");
+    send(cx, window, crate::actions::OpenEntry);
+    assert_eq!(
+        pane_path(cx, &ws, 0),
+        a,
+        "the old listing stays until the new one is ready"
+    );
+    assert!(row_names(cx, &ws).contains(&"notes.txt".to_string()));
+    assert_eq!(notice(cx), None, "no Loading state before 150 ms");
+
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(notice(cx).as_deref(), Some("Loading…"));
+
+    cursor_to(cx, &ws, "notes.txt");
+    let before = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor);
+    send(cx, window, crate::actions::MoveUp);
+    let after = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor);
+    assert!(
+        after < before,
+        "keys still move the cursor while a folder loads"
+    );
+    assert_eq!(pane_path(cx, &ws, 0), a);
+
+    cursor_to(cx, &ws, "fast");
+    send(cx, window, crate::actions::OpenEntry);
+    assert_eq!(pane_path(cx, &ws, 0), a.join("fast"));
+    assert!(row_names(cx, &ws).contains(&"only_fast.txt".to_string()));
+    assert_eq!(notice(cx), None);
+
+    let _ = release_slow.send(());
+    cx.run_until_parked();
+    assert_eq!(pane_path(cx, &ws, 0), a.join("fast"));
+    let names = row_names(cx, &ws);
+    assert!(names.contains(&"only_fast.txt".to_string()));
+    assert!(!names.contains(&"only_slow.txt".to_string()));
+}
+
+#[gpui_kit::test]
+fn back_and_forward_skip_a_folder_that_was_superseded(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("slow")).unwrap();
+    std::fs::create_dir_all(a.join("fast")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let _release = crate::pane::hold_listing(&a.join("slow"));
+
+    cursor_to(cx, &ws, "slow");
+    send(cx, window, crate::actions::OpenEntry);
+    cursor_to(cx, &ws, "fast");
+    send(cx, window, crate::actions::OpenEntry);
+    assert_eq!(pane_path(cx, &ws, 0), a.join("fast"));
+
+    send(cx, window, crate::actions::GoBack);
+    assert_eq!(pane_path(cx, &ws, 0), a);
+    send(cx, window, crate::actions::GoForward);
+    assert_eq!(pane_path(cx, &ws, 0), a.join("fast"));
+}
+
+#[gpui_kit::test]
+fn a_refresh_of_a_slow_folder_keeps_the_rows_and_the_window_responsive(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    let cursor = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor);
+
+    let release = crate::pane::hold_listing(&a);
+    std::fs::write(a.join("later.txt"), "new").unwrap();
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RefreshPanes);
+    assert_eq!(row_names(cx, &ws), ["notes.txt"]);
+
+    let before = cursor(cx);
+    send(cx, window, crate::actions::MoveUp);
+    assert!(
+        cursor(cx) < before,
+        "keys still move the cursor during a refresh"
+    );
+    cursor_to(cx, &ws, "notes.txt");
+
+    let _ = release.send(());
+    cx.run_until_parked();
+    assert_eq!(row_names(cx, &ws), ["later.txt", "notes.txt"]);
+    let kept = cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(0).read(cx);
+        pane.rows[pane.cursor].name.to_string()
+    });
+    assert_eq!(kept, "notes.txt", "the cursor stays on the same item");
+
+    let release = crate::pane::hold_listing(&a);
+    send(cx, window, crate::actions::RefreshPanes);
+    cx.executor().advance_clock(Duration::from_secs(21));
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).pane_at(0).read(cx).error.clone())
+            .map(|s| s.to_string())
+            .as_deref(),
+        Some("Can't open this folder: timed out after 20 s")
+    );
+    drop(release);
+}
+
+#[gpui_kit::test]
+fn a_refresh_does_not_replace_a_navigation_that_is_loading(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("slow")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let release = crate::pane::hold_listing(&a.join("slow"));
+
+    cursor_to(cx, &ws, "slow");
+    send(cx, window, crate::actions::OpenEntry);
+    send(cx, window, crate::actions::RefreshPanes);
+    assert_eq!(pane_path(cx, &ws, 0), a, "the navigation is still loading");
+    let _ = release.send(());
+    cx.run_until_parked();
+    assert_eq!(pane_path(cx, &ws, 0), a.join("slow"));
+}
+
+#[gpui_kit::test]
+fn a_column_child_fills_in_when_its_read_finishes_and_the_newest_click_wins(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    for dir in ["x", "y", "z", "w"] {
+        std::fs::create_dir_all(a.join(dir)).unwrap();
+        std::fs::write(a.join(dir).join(format!("{dir}1.txt")), "in").unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ViewColumns);
+    let notice = |cx: &mut TestAppContext, ws: &Entity<Workspace>| {
+        cx.update(|cx| ws.read(cx).pane_at(0).read(cx).notice.clone())
+            .map(|s| s.to_string())
+    };
+    let shown = |cx: &mut TestAppContext, window: AnyWindowHandle, name: &'static str| {
+        frame(cx, window);
+        VisualTestContext::from_window(window, cx)
+            .debug_bounds(name)
+            .is_some()
+    };
+
+    let release_x = crate::pane::hold_listing(&a.join("x"));
+    click(cx, window, "col-0-x");
+    assert!(
+        !shown(cx, window, "col-1-x1.txt"),
+        "the child waits for its read"
+    );
+    click(cx, window, "col-0-y");
+    assert!(shown(cx, window, "col-1-y1.txt"));
+    let _ = release_x.send(());
+    cx.run_until_parked();
+    assert!(shown(cx, window, "col-1-y1.txt"));
+    assert!(
+        !shown(cx, window, "col-1-x1.txt"),
+        "the older read is dropped"
+    );
+
+    let _release_z = crate::pane::hold_listing(&a.join("z"));
+    click(cx, window, "col-0-z");
+    cx.executor().advance_clock(Duration::from_secs(21));
+    cx.run_until_parked();
+    assert!(
+        !shown(cx, window, "col-1-z1.txt"),
+        "a read that never answers adds no column"
+    );
+    assert_eq!(
+        notice(cx, &ws).as_deref(),
+        Some("Can't open this folder: timed out after 20 s")
+    );
+
+    let release_w = crate::pane::hold_listing(&a.join("w"));
+    click(cx, window, "col-0-w");
+    std::fs::remove_dir_all(a.join("w")).unwrap();
+    let _ = release_w.send(());
+    cx.run_until_parked();
+    assert!(
+        !shown(cx, window, "col-1-w1.txt"),
+        "a failed read adds no column"
+    );
+    assert!(
+        notice(cx, &ws).is_some_and(|n| n.starts_with("Can't open this folder: ")),
+        "a failed read reports its error"
+    );
+}
+
+#[gpui_kit::test]
+fn sorting_by_size_reorders_the_listing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::remove_file(a.join("notes.txt")).unwrap();
+    std::fs::write(a.join("alpha.txt"), "x".repeat(100)).unwrap();
+    std::fs::write(a.join("beta.txt"), "x").unwrap();
+    std::fs::write(a.join("gamma.txt"), "x".repeat(5)).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::SortBySize);
+    let names = row_names(cx, &ws);
+    assert!(
+        names == ["beta.txt", "gamma.txt", "alpha.txt"]
+            || names == ["alpha.txt", "gamma.txt", "beta.txt"],
+        "{names:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn a_folder_that_fails_or_never_answers_shows_its_error(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("stuck")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let error = |cx: &mut TestAppContext| {
+        cx.update(|cx| ws.read(cx).pane_at(0).read(cx).error.clone())
+            .map(|s| s.to_string())
+    };
+
+    let _release = crate::pane::hold_listing(&a.join("stuck"));
+    cursor_to(cx, &ws, "stuck");
+    send(cx, window, crate::actions::OpenEntry);
+    cx.executor().advance_clock(Duration::from_secs(21));
+    cx.run_until_parked();
+    assert_eq!(
+        error(cx).as_deref(),
+        Some("Can't open this folder: timed out after 20 s")
+    );
+    assert_eq!(pane_path(cx, &ws, 0), a);
+
+    send(cx, window, crate::actions::MoveDown);
+    assert!(
+        error(cx).is_some(),
+        "the pane keeps its error while the window still takes keys"
+    );
+
+    navigate_pane(cx, &ws, 0, a.join("missing"));
+    assert!(
+        error(cx)
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Can't open this folder: "))
+    );
+    assert_eq!(pane_path(cx, &ws, 0), a);
+}
+
 fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     cx.update(|cx| {
         ws.read(cx)
@@ -1072,6 +1328,7 @@ fn folders_on_top_follows_the_setting_and_persists(cx: &mut TestAppContext) {
             .pane_at(0)
             .update(cx, |p, cx| p.refresh(None, cx));
     });
+    cx.run_until_parked();
     assert_eq!(row_names(cx, &ws), ["music", "notes.txt", "zebra"]);
     click(cx, window, "folders-Except by date");
     assert_eq!(row_names(cx, &ws), ["music", "zebra", "notes.txt"]);
@@ -2321,6 +2578,18 @@ fn navigate_pane(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, p
             .pane_at(side)
             .update(cx, |p, cx| p.navigate(path, cx));
     });
+    settle(cx, ws, side);
+}
+
+fn settle(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) {
+    for _ in 0..1000 {
+        cx.run_until_parked();
+        if !cx.update(|cx| ws.read(cx).pane_at(side).read(cx).is_loading()) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("the folder never finished loading");
 }
 
 #[gpui_kit::test]
@@ -2383,8 +2652,9 @@ fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppContext) {
         cx.update(|cx| {
             ws.read(cx)
                 .pane_at(0)
-                .update(cx, |p, _| p.set_view(ViewMode::Columns));
+                .update(cx, |p, cx| p.set_view(ViewMode::Columns, cx));
         });
+        settle(cx, &ws, 0);
         let inner = oryn_core::services::remote::mount::remote_path(
             &id,
             &served.join("docs/inner.txt").to_string_lossy(),
@@ -2393,7 +2663,7 @@ fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppContext) {
         cx.update(|cx| {
             ws.read(cx)
                 .pane_at(0)
-                .update(cx, |p, _| p.set_view(ViewMode::List));
+                .update(cx, |p, cx| p.set_view(ViewMode::List, cx));
         });
     }
     send(cx, window, crate::actions::OpenEntry);

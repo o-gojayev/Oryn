@@ -194,7 +194,7 @@ impl Workspace {
         let r = Self::spawn_pane(right, settings.dual, window, cx);
         for pane in [&l, &r] {
             pane.update(cx, |p, cx| {
-                p.set_view(view);
+                p.set_view(view, cx);
                 p.set_folders_on_top(settings.folders_on_top, cx);
                 if !settings.show_hidden {
                     p.show_hidden = false;
@@ -340,7 +340,7 @@ impl Workspace {
         let hidden = self.settings.show_hidden;
         let folders = self.settings.folders_on_top;
         pane.update(cx, |p, cx| {
-            p.set_view(view);
+            p.set_view(view, cx);
             p.set_folders_on_top(folders, cx);
             if !hidden {
                 p.show_hidden = false;
@@ -356,7 +356,7 @@ impl Workspace {
         self.view = view;
         for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
             pane.update(cx, |p, cx| {
-                p.set_view(view);
+                p.set_view(view, cx);
                 cx.notify();
             });
         }

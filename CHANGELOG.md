@@ -29,6 +29,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Copying a folder out of an archive (F5, or Cmd+C then Cmd+V) copies everything inside it. "Keep existing" keeps files that are already in the destination and copies the rest.
 - Column view shows marked items, and Space, Cmd+A, invert, select by mask and select by extension work on the focused column, so copy, move, delete and drag act on everything marked there.
 
+### Changed
+- Opening a folder no longer freezes the window. The listing loads in the background and the old one stays on screen until the new one is ready; "Loading…" shows only when it takes longer than 150 ms. A folder that fails or takes longer than 20 s shows its error in the pane. Going to another folder while one loads drops the slower result.
+
 ## [0.0.13] - 2026-11-24
 
 ### Fixed
