@@ -35,6 +35,7 @@ mod instant;
 mod jobs;
 mod menu;
 pub(crate) mod palette;
+mod paste_file;
 mod quick;
 mod settings_view;
 mod shelf;
@@ -2046,6 +2047,7 @@ impl Workspace {
             .on_action(cx.listener(Self::cut_items))
             .on_action(cx.listener(Self::copy_items))
             .on_action(cx.listener(Self::paste_items))
+            .on_action(cx.listener(Self::paste_as_file))
             .on_action(cx.listener(Self::go_to_path))
             .on_action(cx.listener(Self::open_jump))
             .on_action(cx.listener(Self::go_back_to))
