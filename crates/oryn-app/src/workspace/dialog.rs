@@ -750,21 +750,11 @@ impl Workspace {
                     let name = name.to_string();
                     let src = dir.join(&old);
                     let dst = dir.join(&name);
-                    let result =
-                        if dst.symlink_metadata().is_ok() && !old.eq_ignore_ascii_case(&name) {
-                            Err(format!("\u{201c}{name}\u{201d} already exists."))
-                        } else {
-                            oryn_core::services::fs_rename::rename(
-                                &src.to_string_lossy(),
-                                &dst.to_string_lossy(),
-                            )
-                            .map_err(|e| {
-                                oryn_core::open_in::explain(
-                                    &[src.as_path(), dst.as_path()],
-                                    &e.to_string(),
-                                )
-                            })
-                        };
+                    let result = oryn_core::services::fs_rename::rename(
+                        &src.to_string_lossy(),
+                        &dst.to_string_lossy(),
+                    )
+                    .map_err(|e| e.to_string());
                     match result {
                         Ok(()) => {
                             self.record(format!("Rename \"{old}\""), Change::moved(&src, &dst));

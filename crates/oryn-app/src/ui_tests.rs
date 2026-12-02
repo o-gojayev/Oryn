@@ -2504,8 +2504,8 @@ pub(crate) fn rename_step_rejects_an_invalid_name(cx: &mut TestAppContext) {
         Some("transfer-rename")
     );
     assert_eq!(
-        dialog_error(cx, &ws).as_deref(),
-        Some("Names can't contain a slash.")
+        dialog_error(cx, &ws),
+        Some(oryn_core::ui::rename::validate_name("bad/name.txt").unwrap_err())
     );
     assert!(!b.join("bad").exists());
     assert_eq!(std::fs::read_to_string(b.join("notes.txt")).unwrap(), "old");
@@ -3811,7 +3811,9 @@ fn a_move_to_trash_is_undone_and_redone(cx: &mut TestAppContext) {
     );
 }
 
+mod batch_safe;
 mod tags;
+mod tags_follow;
 
 mod file_history;
 
@@ -5427,11 +5429,13 @@ mod inspector_fit;
 mod jump;
 mod links;
 mod media_columns;
+mod name_rules;
 mod open_in;
 mod paste_file;
 mod pinned_tabs;
 mod plurals;
 mod queue;
+mod rename_case;
 mod rename_stem;
 mod saved_searches;
 mod scale_zoom;

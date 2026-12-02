@@ -476,21 +476,29 @@ impl Workspace {
         if self.busy(cx) {
             return;
         }
+        let moves = self.journal.undo_moves();
         let result = self.journal.undo();
-        self.finish_history(result, cx);
+        self.finish_history(result, &moves, cx);
     }
 
     pub(super) fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
         if self.busy(cx) {
             return;
         }
+        let moves = self.journal.redo_moves();
         let result = self.journal.redo();
-        self.finish_history(result, cx);
+        self.finish_history(result, &moves, cx);
     }
 
-    fn finish_history(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+    fn finish_history(
+        &mut self,
+        result: Result<String, String>,
+        moves: &[(PathBuf, PathBuf)],
+        cx: &mut Context<Self>,
+    ) {
         let text = match result {
             Ok(text) => {
+                self.tags_follow(moves);
                 self.refresh_all(None, cx);
                 text
             }
@@ -598,6 +606,7 @@ impl Workspace {
                 futures::future::Either::Right(_) => return,
             };
             let changes = std::mem::take(&mut report.changes);
+            let moved_over = std::mem::take(&mut report.moved_over);
             let retry = std::mem::take(&mut report.retry);
             let _ = this.update(cx, |ws, cx| {
                 ws.jobs.retain(|j| j.id != id);
@@ -612,6 +621,7 @@ impl Workspace {
                         retry,
                     });
                 }
+                ws.tags_follow(&moved_over);
                 ws.shelf_forget_moved(&changes);
                 ws.record_changes(history_label(kind, changes.len()), changes);
                 ws.active_pane().clone().update(cx, |p, _| {

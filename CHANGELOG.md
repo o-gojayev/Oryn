@@ -12,6 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Delete, Move to Trash, Move, Copy, Rename and Batch Rename now name the program that has a file open when they fail on Windows, for example "report.docx is open in Microsoft Word." Oryn only looks for the program. It closes nothing and changes no file.
 
 ### Fixed
+- Rename refused names that macOS and Linux allow, such as `what?.txt`, `a: b.txt`, `CON` and `draft.`, while new file, new folder and Batch Rename accepted names that Windows cannot use. All four now follow the same rules for each system: on Windows a name with a reserved character, a control character, a reserved device name such as `NUL` or `COM1`, or a trailing dot is refused with the reason, and Batch Rename marks it as an invalid name and keeps its Rename button off. Renaming a file whose name ends with a backslash on macOS and Linux now renames that file and not another one without the backslash.
+- Rename could overwrite a file whose name differed only in upper and lower case on a case-sensitive disk, and said that a name was taken when only its letter case changed for letters outside ASCII. A taken name now always says it already exists, both files stay as they are, and changing only the case of a name works for every alphabet, folder and link. A link whose target is gone can be renamed.
 - The terminal panel stayed empty and ignored typing on Windows, because PowerShell waits for the terminal to answer a cursor position request before it shows a prompt. The terminal now answers those requests, so the prompt appears on Windows, and programs on macOS and Linux that ask for the cursor position get an answer too.
 - The Sync browsing button in the title bar showed an empty square, and some commands had no icon: File History, Empty Folders and System Stats in the tools list, and Open With, Open in Editor, Set Editor, Add Bookmark, Paste as File, Eject and Flat View in menus and the command palette. They now show their icons on every system.
 - Renaming a file selects only its name, so a new name no longer replaces the extension. The same holds for a pasted file and for a copy under a new name. Folder names and names such as `.env` stay fully selected.
@@ -22,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a narrow pane the list view hid the file sizes, and the dates did not line up with their header. The columns now shrink together, long dates are shortened and the size always stays visible.
 - Messages about copied, renamed and selected files say "1 item" and "2 items" instead of "1 item(s)".
 - In columns view a narrow pane cut off the details panel (preview, kind, size, date) at its edge. The panel now shrinks to the width of the pane and its text stays inside, and a new folder column is scrolled into view when you select it.
+- Tags now follow a file when you rename or move it, and when you rename or move a folder the tags of everything inside follow it. Batch Rename keeps each file's tags, also when two names swap, Undo and Redo bring them back with the file, a move that replaces a file or merges into a folder gives the tags to the files that landed, and an open Tags panel no longer brings back the old name.
+- Batch Rename can no longer overwrite a file. When one rename fails, every file gets its old name back, and when a new name was taken after the dialog opened, nothing is renamed and the dialog names the file in the way.
 
 ## [0.0.14] - 2026-12-02
 
