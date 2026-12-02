@@ -7,14 +7,16 @@ use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, UNIX_EPOCH};
 
 use super::mount;
 use super::ops;
 use super::session::RemoteSession;
 use crate::batch::BatchReport;
+use crate::clash::{compare, facts_of, whole_secs, Clash, Facts};
 use crate::services::fs_size::path_size;
 use crate::services::fs_transfer::sink::ProgressSink;
-use crate::services::fs_transfer::OverwritePolicy;
+use crate::services::fs_transfer::{is_newer, OverwritePolicy};
 use crate::ui::rename::numbered_name;
 use crate::vfs::CLOSED;
 
@@ -26,7 +28,7 @@ pub struct UploadOutcome {
     pub landed: Vec<PathBuf>,
 }
 
-type Names = HashMap<String, bool>;
+type Names = HashMap<String, (bool, Option<u64>)>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -56,6 +58,31 @@ pub fn conflicts(id: &str, dir: &str, names: &[String]) -> Result<Vec<String>> {
         .iter()
         .filter(|name| existing.contains(name.as_str()))
         .cloned()
+        .collect())
+}
+
+pub fn clashes(id: &str, dir: &str, sources: &[PathBuf]) -> Result<Vec<Clash>> {
+    let session = mount::session(id).ok_or_else(|| anyhow!(CLOSED))?;
+    let guard = session.lock();
+    let existing: HashMap<String, Facts> = ops::list_entries(&guard, dir)?
+        .into_iter()
+        .map(|entry| {
+            let facts = Facts {
+                size: entry.item.size.unwrap_or(0),
+                modified: entry.modified.map(|s| UNIX_EPOCH + Duration::from_secs(s)),
+                is_dir: entry.item.is_dir,
+                preview: None,
+            };
+            (entry.item.base, facts)
+        })
+        .collect();
+    Ok(sources
+        .iter()
+        .filter_map(|src| {
+            let name = name_of(src);
+            let remote = existing.get(&name)?.clone();
+            Some(compare(name, remote, facts_of(src, false)?))
+        })
         .collect())
 }
 
@@ -151,7 +178,7 @@ impl Uploader<'_> {
         let entries = ops::list_entries(&session, dir).map_err(|e| e.to_string())?;
         Ok(entries
             .into_iter()
-            .map(|entry| (entry.item.base, entry.item.is_dir))
+            .map(|entry| (entry.item.base, (entry.item.is_dir, entry.modified)))
             .collect())
     }
 
@@ -180,25 +207,28 @@ impl Uploader<'_> {
         }
 
         let mut target = name.to_string();
-        if let Some(&existing_is_dir) = names.get(name) {
+        if let Some(&(existing_is_dir, remote_secs)) = names.get(name) {
             let merge = is_dir && existing_is_dir && self.policy != OverwritePolicy::KeepBoth;
             if !merge {
-                match self.policy {
-                    OverwritePolicy::Skip => {
-                        self.report.skipped += 1;
-                        self.item_clean = false;
-                        self.progress_skip(name);
-                        return Ok(Step::Skipped);
-                    }
-                    OverwritePolicy::KeepBoth => {
-                        target = numbered_name(name, is_dir, |n| names.contains_key(n));
-                    }
-                    OverwritePolicy::Overwrite => {
-                        if existing_is_dir != is_dir {
-                            self.clear(dir, name, existing_is_dir)?;
-                            names.remove(name);
-                        }
-                    }
+                let keep = match self.policy {
+                    OverwritePolicy::Skip => true,
+                    OverwritePolicy::ReplaceIfNewer => !is_newer(
+                        meta.modified().ok().and_then(whole_secs),
+                        remote_secs.map(|s| UNIX_EPOCH + Duration::from_secs(s)),
+                    ),
+                    OverwritePolicy::KeepBoth | OverwritePolicy::Overwrite => false,
+                };
+                if keep {
+                    self.report.skipped += 1;
+                    self.item_clean = false;
+                    self.progress_skip(name);
+                    return Ok(Step::Skipped);
+                }
+                if self.policy == OverwritePolicy::KeepBoth {
+                    target = numbered_name(name, is_dir, |n| names.contains_key(n));
+                } else if existing_is_dir != is_dir {
+                    self.clear(dir, name, existing_is_dir)?;
+                    names.remove(name);
                 }
             }
         }
@@ -209,7 +239,7 @@ impl Uploader<'_> {
             if fresh {
                 self.mkdir(&remote)?;
             }
-            names.insert(target.clone(), true);
+            names.insert(target.clone(), (true, None));
             let mut inside = if fresh {
                 Names::new()
             } else {
@@ -221,7 +251,7 @@ impl Uploader<'_> {
             step
         } else {
             let step = self.stream(src, dir, &target)?;
-            names.insert(target, false);
+            names.insert(target, (false, None));
             Ok(step)
         }
     }

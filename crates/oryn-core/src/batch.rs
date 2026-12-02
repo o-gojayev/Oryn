@@ -868,6 +868,49 @@ mod tests {
     }
 
     #[test]
+    fn replace_if_newer_applies_one_choice_to_every_clash_in_the_job() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(src.join("folder")).unwrap();
+        fs::create_dir_all(dst.join("folder")).unwrap();
+        let stamp = |path: PathBuf, body: &str, secs: i64| {
+            fs::write(&path, body).unwrap();
+            filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(secs, 0)).unwrap();
+        };
+        stamp(src.join("one.txt"), "new one", 3_000);
+        stamp(dst.join("one.txt"), "old one", 1_000);
+        stamp(src.join("two.txt"), "old two", 1_000);
+        stamp(dst.join("two.txt"), "new two", 3_000);
+        stamp(src.join("folder/deep.txt"), "new deep", 3_000);
+        stamp(dst.join("folder/deep.txt"), "old deep", 1_000);
+        stamp(src.join("folder/kept.txt"), "old kept", 1_000);
+        stamp(dst.join("folder/kept.txt"), "new kept", 3_000);
+        let items = vec![src.join("one.txt"), src.join("two.txt"), src.join("folder")];
+
+        let report = run(
+            BatchKind::Copy,
+            &items,
+            Some(&dst),
+            OverwritePolicy::ReplaceIfNewer,
+            &Progress::default(),
+        );
+
+        assert!(report.failed.is_empty());
+        assert_eq!(fs::read_to_string(dst.join("one.txt")).unwrap(), "new one");
+        assert_eq!(fs::read_to_string(dst.join("two.txt")).unwrap(), "new two");
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/deep.txt")).unwrap(),
+            "new deep"
+        );
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/kept.txt")).unwrap(),
+            "new kept"
+        );
+        assert_eq!(report.skipped, 2);
+    }
+
+    #[test]
     fn compress_then_extract_round_trips() {
         let (_tmp, src, dst) = tree();
         let p = Progress::default();
@@ -1435,5 +1478,38 @@ mod tests {
         assert_eq!(report.done, 0);
         assert!(report.failed.is_empty());
         assert_eq!(fs::read_dir(dst.join("folder")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn retry_replaces_only_when_the_source_is_newer_under_replace_if_newer() {
+        let (_tmp, src, dst) = flat(&["new.txt", "old.txt"]);
+        let items: Vec<RetryItem> = ["new.txt", "old.txt"]
+            .iter()
+            .map(|name| RetryItem {
+                src: src.join("folder").join(name),
+                dst: dst.join("folder").join(name),
+            })
+            .collect();
+        fs::write(dst.join("folder/new.txt"), "stale").unwrap();
+        fs::write(dst.join("folder/old.txt"), "kept").unwrap();
+        age(&dst.join("folder/new.txt"));
+        age(&src.join("folder/old.txt"));
+
+        let report = retry(
+            BatchKind::Copy,
+            &items,
+            OverwritePolicy::ReplaceIfNewer,
+            &Progress::default(),
+        );
+
+        assert_eq!(report.skipped, 1);
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/new.txt")).unwrap(),
+            "data of new.txt"
+        );
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/old.txt")).unwrap(),
+            "kept"
+        );
     }
 }

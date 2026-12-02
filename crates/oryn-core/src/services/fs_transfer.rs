@@ -7,8 +7,8 @@ pub mod conflicts;
 mod engine;
 pub mod sink;
 
+pub use engine::{is_newer, CopyError, CopyStats, FileFailure, OverwritePolicy, MISMATCH};
 use engine::{should_copy_instead_of_rename, CopyEngine};
-pub use engine::{CopyError, CopyStats, FileFailure, OverwritePolicy, MISMATCH};
 use sink::ProgressSink;
 
 #[derive(Default)]
@@ -125,7 +125,7 @@ pub fn move_path(
     policy: OverwritePolicy,
 ) -> TransferOut {
     let dst_exists = fs::symlink_metadata(dst).is_ok();
-    if dst_exists && policy.keeps_existing() {
+    if policy.keeps_path(src, dst) {
         let mut out = TransferOut::success(CopyStats {
             skipped_existing: 1,
             ..CopyStats::default()
@@ -241,5 +241,56 @@ mod tests {
         let from_engine_failed =
             TransferOut::from_engine(Err(CopyError::Failed("io error".into())));
         assert_eq!(from_engine_failed.error.as_deref(), Some("io error"));
+    }
+
+    fn stamped(path: &Path, body: &str, secs: i64) {
+        fs::write(path, body).unwrap();
+        filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(secs, 0)).unwrap();
+    }
+
+    #[test]
+    fn move_with_replace_if_newer_moves_only_over_an_older_target() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = crate::batch::Progress::default();
+        let dst = tmp.path().join("dst.txt");
+
+        let newer = tmp.path().join("newer.txt");
+        stamped(&newer, "incoming", 2_000);
+        stamped(&dst, "existing", 1_000);
+        let moved = move_path(&sink, &newer, &dst, OverwritePolicy::ReplaceIfNewer);
+        assert_eq!(moved.copied, Some(1));
+        assert!(!newer.exists());
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "incoming");
+
+        let older = tmp.path().join("older.txt");
+        stamped(&older, "stale", 500);
+        let kept = move_path(&sink, &older, &dst, OverwritePolicy::ReplaceIfNewer);
+        assert_eq!(kept.skipped, Some(1));
+        assert_eq!(kept.src_kept, Some(true));
+        assert!(older.exists());
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "incoming");
+    }
+
+    #[test]
+    fn move_with_replace_if_newer_merges_folders_per_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sink = crate::batch::Progress::default();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        stamped(&src.join("a.txt"), "incoming-a", 3_000);
+        stamped(&src.join("b.txt"), "incoming-b", 1_000);
+        stamped(&dst.join("a.txt"), "existing-a", 2_000);
+        stamped(&dst.join("b.txt"), "existing-b", 2_000);
+
+        let out = move_path(&sink, &src, &dst, OverwritePolicy::ReplaceIfNewer);
+
+        assert_eq!(out.copied, Some(1));
+        assert_eq!(out.skipped, Some(1));
+        assert_eq!(out.src_kept, Some(true));
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "incoming-a");
+        assert_eq!(fs::read_to_string(dst.join("b.txt")).unwrap(), "existing-b");
+        assert!(src.join("b.txt").exists());
     }
 }

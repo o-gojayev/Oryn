@@ -33,6 +33,13 @@ fn start_dir(arg: Option<String>) -> PathBuf {
         .unwrap_or_else(workspace::home_dir)
 }
 
+pub(crate) fn install_globals(cx: &mut App, tray: usize) {
+    gpui_kit::init(cx);
+    cx.set_global(OrynTheme { tray });
+    cx.set_global(TagStyles(oryn_core::tools::tag_defs::TagDefs::load()));
+    actions::bind_keys(cx);
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let saved = oryn_core::settings::Settings::load();
@@ -48,10 +55,7 @@ fn main() {
     gpui_kit::application()
         .with_assets(icons::AppAssets)
         .run(move |cx| {
-            gpui_kit::init(cx);
-            cx.set_global(OrynTheme { tray });
-            cx.set_global(TagStyles(oryn_core::tools::tag_defs::TagDefs::load()));
-            actions::bind_keys(cx);
+            install_globals(cx, tray);
             let bounds = Bounds::centered(None, size(px(1440.0), px(900.0)), cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

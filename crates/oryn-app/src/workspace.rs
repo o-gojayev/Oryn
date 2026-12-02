@@ -674,12 +674,7 @@ impl Workspace {
                     .background_executor()
                     .spawn(async { list_volumes() })
                     .await;
-                if this
-                    .update(cx, |ws, cx| ws.set_volumes(volumes, cx))
-                    .is_err()
-                {
-                    break;
-                }
+                let _ = this.update(cx, |ws, cx| ws.set_volumes(volumes, cx));
                 cx.background_executor().timer(Duration::from_secs(5)).await;
             }
         })

@@ -18,7 +18,7 @@ use oryn_core::ui::arrange::{SortField, SortOrder};
 
 static SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-fn serial() -> parking_lot::MutexGuard<'static, ()> {
+pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
     let guard = SERIAL.lock();
     let data = data_dir();
     for name in [
@@ -38,29 +38,36 @@ fn serial() -> parking_lot::MutexGuard<'static, ()> {
     guard
 }
 
-fn data_dir() -> &'static Path {
+pub(crate) fn data_dir() -> &'static Path {
     static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
     DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
 }
 
-fn open(
+pub(crate) fn open(
     cx: &mut TestAppContext,
     left: &Path,
     right: &Path,
 ) -> (AnyWindowHandle, Entity<Workspace>) {
+    open_with_watch(cx, left, right, false)
+}
+
+pub(crate) fn open_with_watch(
+    cx: &mut TestAppContext,
+    left: &Path,
+    right: &Path,
+    watch: bool,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     let data = data_dir();
     unsafe {
         std::env::set_var("ORYN_NO_UPDATE_CHECK", "1");
-        std::env::set_var("ORYN_NO_WATCH", "1");
+        if watch {
+            std::env::remove_var("ORYN_NO_WATCH");
+        } else {
+            std::env::set_var("ORYN_NO_WATCH", "1");
+        }
         std::env::set_var("ORYN_DATA_DIR", data);
     }
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        crate::actions::bind_keys(cx);
-        cx.set_global(crate::theme::TagStyles(
-            oryn_core::tools::tag_defs::TagDefs::load(),
-        ));
-    });
+    cx.update(|cx| crate::install_globals(cx, 0));
     let (left, right) = (left.to_path_buf(), right.to_path_buf());
     let handle = cx.update(|cx| {
         let bounds = Bounds {
@@ -81,7 +88,7 @@ fn open(
     (handle.0, handle.1)
 }
 
-fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+pub(crate) fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let a = tmp.path().join("a");
     let b = tmp.path().join("b");
@@ -91,7 +98,7 @@ fn dirs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     (tmp, a, b)
 }
 
-fn send(cx: &mut TestAppContext, window: AnyWindowHandle, action: impl Action) {
+pub(crate) fn send(cx: &mut TestAppContext, window: AnyWindowHandle, action: impl Action) {
     cx.update_window(window, |_, window, cx| {
         window.dispatch_action(Box::new(action), cx);
     })
@@ -99,12 +106,12 @@ fn send(cx: &mut TestAppContext, window: AnyWindowHandle, action: impl Action) {
     cx.run_until_parked();
 }
 
-fn overlays(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<&'static str> {
+pub(crate) fn overlays(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<&'static str> {
     cx.update(|cx| ws.read(cx).open_overlays())
 }
 
 #[gpui_kit::test]
-fn overlays_open_from_their_shortcuts(cx: &mut TestAppContext) {
+pub(crate) fn overlays_open_from_their_shortcuts(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -122,7 +129,7 @@ fn overlays_open_from_their_shortcuts(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn quick_view_opens_on_a_file(cx: &mut TestAppContext) {
+pub(crate) fn quick_view_opens_on_a_file(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -132,7 +139,7 @@ fn quick_view_opens_on_a_file(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn context_menu_opens_from_the_keyboard(cx: &mut TestAppContext) {
+pub(crate) fn context_menu_opens_from_the_keyboard(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -141,7 +148,7 @@ fn context_menu_opens_from_the_keyboard(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn compress_and_extract_from_the_workspace(cx: &mut TestAppContext) {
+pub(crate) fn compress_and_extract_from_the_workspace(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, _ws) = open(cx, &a, &b);
@@ -166,13 +173,13 @@ fn compress_and_extract_from_the_workspace(cx: &mut TestAppContext) {
     );
 }
 
-fn frame(cx: &mut TestAppContext, window: AnyWindowHandle) {
+pub(crate) fn frame(cx: &mut TestAppContext, window: AnyWindowHandle) {
     cx.update_window(window, |_, window, cx| window.render_frame(cx))
         .unwrap();
     cx.run_until_parked();
 }
 
-fn bounds_of(
+pub(crate) fn bounds_of(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     sel: &'static str,
@@ -183,14 +190,14 @@ fn bounds_of(
         .unwrap_or_else(|| panic!("nothing on screen called {sel}"))
 }
 
-fn click(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
+pub(crate) fn click(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
     let at = bounds_of(cx, window, sel).center();
     let mut v = VisualTestContext::from_window(window, cx);
     v.simulate_click(at, Modifiers::none());
     v.run_until_parked();
 }
 
-fn double_click(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
+pub(crate) fn double_click(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
     let position = bounds_of(cx, window, sel).center();
     let mut v = VisualTestContext::from_window(window, cx);
     for click_count in 1..=2 {
@@ -211,19 +218,19 @@ fn double_click(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static 
     v.run_until_parked();
 }
 
-fn leak(s: String) -> &'static str {
+pub(crate) fn leak(s: String) -> &'static str {
     Box::leak(s.into_boxed_str())
 }
 
-fn pane_path(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> PathBuf {
+pub(crate) fn pane_path(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> PathBuf {
     cx.update(|cx| ws.read(cx).pane_at(side).read(cx).path.clone())
 }
 
-fn cursor_to(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &str) {
+pub(crate) fn cursor_to(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &str) {
     cursor_in(cx, ws, 0, name);
 }
 
-fn cursor_in(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, name: &str) {
+pub(crate) fn cursor_in(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, name: &str) {
     cx.update(|cx| {
         let pane = ws.read(cx).pane_at(side);
         pane.update(cx, |p, _| {
@@ -232,17 +239,19 @@ fn cursor_in(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, name:
     });
 }
 
-fn favorites(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<PathBuf> {
+pub(crate) fn favorites(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<PathBuf> {
     cx.update(|cx| ws.read(cx).favorite_paths())
 }
 
-fn saved_favorites() -> oryn_core::favorites::Favorites {
+pub(crate) fn saved_favorites() -> oryn_core::favorites::Favorites {
     let text = std::fs::read_to_string(data_dir().join("favorites.json")).unwrap();
     serde_json::from_str(&text).unwrap()
 }
 
 #[gpui_kit::test]
-fn favourites_are_added_from_the_plus_and_the_menu_then_removed(cx: &mut TestAppContext) {
+pub(crate) fn favourites_are_added_from_the_plus_and_the_menu_then_removed(
+    cx: &mut TestAppContext,
+) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::create_dir(a.join("projects")).unwrap();
@@ -276,7 +285,7 @@ fn favourites_are_added_from_the_plus_and_the_menu_then_removed(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn files_open_with_enter_and_double_click(cx: &mut TestAppContext) {
+pub(crate) fn files_open_with_enter_and_double_click(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("other.md"), "# hi").unwrap();
@@ -289,7 +298,7 @@ fn files_open_with_enter_and_double_click(cx: &mut TestAppContext) {
     assert_eq!(pane_path(cx, &ws, 0), a);
 }
 
-fn make_zip(path: &Path) {
+pub(crate) fn make_zip(path: &Path) {
     use std::io::Write;
     let file = std::fs::File::create(path).unwrap();
     let mut w = zip::ZipWriter::new(file);
@@ -302,7 +311,7 @@ fn make_zip(path: &Path) {
 }
 
 #[gpui_kit::test]
-fn zip_archives_open_like_folders(cx: &mut TestAppContext) {
+pub(crate) fn zip_archives_open_like_folders(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let zip = a.join("bundle.zip");
@@ -371,7 +380,7 @@ fn zip_archives_open_like_folders(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn archive_rows_show_their_dates(cx: &mut TestAppContext) {
+pub(crate) fn archive_rows_show_their_dates(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let zip = a.join("bundle.zip");
@@ -398,7 +407,7 @@ fn archive_rows_show_their_dates(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn sidebar_and_toolbar_controls_respond(cx: &mut TestAppContext) {
+pub(crate) fn sidebar_and_toolbar_controls_respond(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::create_dir(a.join("deep")).unwrap();
@@ -441,7 +450,7 @@ fn sidebar_and_toolbar_controls_respond(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_filter_clears_from_its_button(cx: &mut TestAppContext) {
+pub(crate) fn the_filter_clears_from_its_button(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("zeta.txt"), "z").unwrap();
@@ -458,7 +467,7 @@ fn the_filter_clears_from_its_button(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn search_shows_an_error_for_a_bad_size_or_date(cx: &mut TestAppContext) {
+pub(crate) fn search_shows_an_error_for_a_bad_size_or_date(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -489,7 +498,7 @@ fn search_shows_an_error_for_a_bad_size_or_date(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn git_status_and_tags_show_in_the_list(cx: &mut TestAppContext) {
+pub(crate) fn git_status_and_tags_show_in_the_list(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let git = |args: &[&str]| {
@@ -520,7 +529,7 @@ fn git_status_and_tags_show_in_the_list(cx: &mut TestAppContext) {
     assert_eq!(tagged.get("fresh.txt"), Some(&vec!["Blue".to_string()]));
 }
 
-fn tags_tool_on(
+pub(crate) fn tags_tool_on(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     ws: &Entity<Workspace>,
@@ -530,14 +539,14 @@ fn tags_tool_on(
     send(cx, window, crate::actions::ShowTags);
 }
 
-fn type_tag_name(cx: &mut TestAppContext, window: AnyWindowHandle, name: &str) {
+pub(crate) fn type_tag_name(cx: &mut TestAppContext, window: AnyWindowHandle, name: &str) {
     click(cx, window, "tag-name");
     VisualTestContext::from_window(window, cx).simulate_input(name);
     cx.run_until_parked();
 }
 
 #[gpui_kit::test]
-fn custom_tags_are_added_renamed_recoloured_and_deleted(cx: &mut TestAppContext) {
+pub(crate) fn custom_tags_are_added_renamed_recoloured_and_deleted(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let file = a.join("notes.txt");
@@ -595,7 +604,7 @@ fn custom_tags_are_added_renamed_recoloured_and_deleted(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn a_duplicate_tag_name_shows_an_error_and_is_not_added(cx: &mut TestAppContext) {
+pub(crate) fn a_duplicate_tag_name_shows_an_error_and_is_not_added(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -608,7 +617,7 @@ fn a_duplicate_tag_name_shows_an_error_and_is_not_added(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn properties_cut_paste_swap_and_hidden_files(cx: &mut TestAppContext) {
+pub(crate) fn properties_cut_paste_swap_and_hidden_files(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join(".secret"), "s").unwrap();
@@ -654,7 +663,7 @@ fn properties_cut_paste_swap_and_hidden_files(cx: &mut TestAppContext) {
     assert_eq!(has_secret(cx), shown);
 }
 
-fn quick_media(
+pub(crate) fn quick_media(
     cx: &mut TestAppContext,
     file: &str,
 ) -> (
@@ -679,7 +688,7 @@ fn quick_media(
 }
 
 #[gpui_kit::test]
-fn audio_plays_pauses_and_seeks_in_quick_view(cx: &mut TestAppContext) {
+pub(crate) fn audio_plays_pauses_and_seeks_in_quick_view(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, view, log) = quick_media(cx, "song.mp3");
     let panel = cx
@@ -711,7 +720,7 @@ fn audio_plays_pauses_and_seeks_in_quick_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn audio_that_cannot_play_explains_why(cx: &mut TestAppContext) {
+pub(crate) fn audio_that_cannot_play_explains_why(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, view, log) = quick_media(cx, "broken.flac");
     let panel = cx
@@ -726,7 +735,7 @@ fn audio_that_cannot_play_explains_why(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn video_shows_a_frame_and_plays_in_the_system_player(cx: &mut TestAppContext) {
+pub(crate) fn video_shows_a_frame_and_plays_in_the_system_player(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, view, log) = quick_media(cx, "clip.mp4");
     let panel = cx
@@ -746,7 +755,7 @@ fn video_shows_a_frame_and_plays_in_the_system_player(cx: &mut TestAppContext) {
     assert_eq!(log.take(), ["launch clip.mp4", "launch clip.mp4"]);
 }
 
-fn quick_doc(
+pub(crate) fn quick_doc(
     cx: &mut TestAppContext,
     file: &str,
     body: &[u8],
@@ -769,7 +778,7 @@ fn quick_doc(
     (tmp, window, view)
 }
 
-fn pdf_panel(
+pub(crate) fn pdf_panel(
     cx: &mut TestAppContext,
     view: &Entity<crate::quick_view::QuickView>,
 ) -> Entity<crate::document::PdfPanel> {
@@ -778,7 +787,7 @@ fn pdf_panel(
         .expect("pdf panel")
 }
 
-fn show_pages(
+pub(crate) fn show_pages(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     panel: &Entity<crate::document::PdfPanel>,
@@ -792,7 +801,7 @@ fn show_pages(
 }
 
 #[gpui_kit::test]
-fn pdf_pages_are_drawn_as_they_come_into_view(cx: &mut TestAppContext) {
+pub(crate) fn pdf_pages_are_drawn_as_they_come_into_view(cx: &mut TestAppContext) {
     use crate::document::pdf_panel::Slot;
     let _serial = serial();
     let (_tmp, window, view) = quick_doc(cx, "paper.pdf", b"%PDF");
@@ -851,7 +860,7 @@ fn pdf_pages_are_drawn_as_they_come_into_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_damaged_pdf_says_so_in_quick_view(cx: &mut TestAppContext) {
+pub(crate) fn a_damaged_pdf_says_so_in_quick_view(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, _window, view) = quick_doc(cx, "broken.pdf", b"nope");
     let panel = pdf_panel(cx, &view);
@@ -862,7 +871,7 @@ fn a_damaged_pdf_says_so_in_quick_view(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn office_files_preview_their_text_or_explain_why_not(cx: &mut TestAppContext) {
+pub(crate) fn office_files_preview_their_text_or_explain_why_not(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, _window, view) = quick_doc(cx, "letter.rtf", b"{\\rtf1 Dear team,\\par Thanks}");
     let paragraphs = cx.update(|cx| view.read(cx).office().map(|d| d.paragraphs.clone()));
@@ -882,7 +891,7 @@ fn office_files_preview_their_text_or_explain_why_not(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn markdown_switches_between_rendered_and_source(cx: &mut TestAppContext) {
+pub(crate) fn markdown_switches_between_rendered_and_source(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, view) = quick_doc(cx, "notes.md", b"# Title\n\nSome **bold** text");
     let state = |cx: &mut TestAppContext| {
@@ -909,7 +918,7 @@ fn markdown_switches_between_rendered_and_source(cx: &mut TestAppContext) {
     assert!(state(cx).0);
 }
 
-fn quick_text(
+pub(crate) fn quick_text(
     cx: &mut TestAppContext,
     body: &[u8],
 ) -> (
@@ -932,7 +941,7 @@ fn quick_text(
 }
 
 #[gpui_kit::test]
-fn quick_view_edits_a_text_file_and_saves_it(cx: &mut TestAppContext) {
+pub(crate) fn quick_view_edits_a_text_file_and_saves_it(cx: &mut TestAppContext) {
     let _serial = serial();
     let (tmp, window, _ws, view) = quick_text(cx, b"hello\n");
     VisualTestContext::from_window(window, cx).simulate_keystrokes("e");
@@ -953,7 +962,7 @@ fn quick_view_edits_a_text_file_and_saves_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn closing_with_unsaved_edits_asks_first(cx: &mut TestAppContext) {
+pub(crate) fn closing_with_unsaved_edits_asks_first(cx: &mut TestAppContext) {
     let _serial = serial();
     let (tmp, window, ws, view) = quick_text(cx, b"hello\n");
     send(cx, window, crate::actions::EditText);
@@ -976,7 +985,7 @@ fn closing_with_unsaved_edits_asks_first(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn escape_leaves_edit_mode_and_warns_first(cx: &mut TestAppContext) {
+pub(crate) fn escape_leaves_edit_mode_and_warns_first(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, ws, view) = quick_text(cx, b"hello\n");
     send(cx, window, crate::actions::EditText);
@@ -994,7 +1003,7 @@ fn escape_leaves_edit_mode_and_warns_first(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn saving_keeps_windows_line_endings(cx: &mut TestAppContext) {
+pub(crate) fn saving_keeps_windows_line_endings(cx: &mut TestAppContext) {
     let _serial = serial();
     let (tmp, window, _ws, view) = quick_text(cx, b"one\r\ntwo\r\n");
     send(cx, window, crate::actions::EditText);
@@ -1007,7 +1016,7 @@ fn saving_keeps_windows_line_endings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_file_that_is_not_utf8_does_not_open_for_editing(cx: &mut TestAppContext) {
+pub(crate) fn a_file_that_is_not_utf8_does_not_open_for_editing(cx: &mut TestAppContext) {
     let _serial = serial();
     let (tmp, window, _ws, view) = quick_text(cx, &[0x61, 0xff, 0x62, 0x0a]);
     send(cx, window, crate::actions::EditText);
@@ -1021,7 +1030,7 @@ fn a_file_that_is_not_utf8_does_not_open_for_editing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn only_text_files_offer_an_edit_button(cx: &mut TestAppContext) {
+pub(crate) fn only_text_files_offer_an_edit_button(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, _ws, _view) = quick_text(cx, b"hello\n");
     frame(cx, window);
@@ -1301,7 +1310,7 @@ fn a_folder_that_fails_or_never_answers_shows_its_error(cx: &mut TestAppContext)
     assert_eq!(pane_path(cx, &ws, 0), a);
 }
 
-fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+pub(crate) fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     cx.update(|cx| {
         ws.read(cx)
             .pane_at(0)
@@ -1315,7 +1324,7 @@ fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
 }
 
 #[gpui_kit::test]
-fn folders_on_top_follows_the_setting_and_persists(cx: &mut TestAppContext) {
+pub(crate) fn folders_on_top_follows_the_setting_and_persists(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::create_dir(a.join("music")).unwrap();
@@ -1379,7 +1388,7 @@ impl crate::update::UpdateSource for FakeUpdates {
     }
 }
 
-fn automatic() -> oryn_core::update::Plan {
+pub(crate) fn automatic() -> oryn_core::update::Plan {
     oryn_core::update::Plan::Automatic(oryn_core::update::Target {
         asset: "a".into(),
         checksums: "s".into(),
@@ -1400,12 +1409,15 @@ fn with_updates(
     (tmp, window, ws)
 }
 
-fn prompt(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<(String, Option<String>)> {
+pub(crate) fn prompt(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+) -> Option<(String, Option<String>)> {
     cx.update(|cx| ws.read(cx).update_prompt())
 }
 
 #[gpui_kit::test]
-fn update_pill_offers_the_update_and_later_closes_it(cx: &mut TestAppContext) {
+pub(crate) fn update_pill_offers_the_update_and_later_closes_it(cx: &mut TestAppContext) {
     let _serial = serial();
     let fake = std::sync::Arc::new(FakeUpdates::new(automatic(), Vec::new()));
     let (_tmp, window, ws) = with_updates(cx, fake.clone());
@@ -1420,7 +1432,7 @@ fn update_pill_offers_the_update_and_later_closes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_failed_update_can_be_tried_again_and_then_restarts(cx: &mut TestAppContext) {
+pub(crate) fn a_failed_update_can_be_tried_again_and_then_restarts(cx: &mut TestAppContext) {
     let _serial = serial();
     let fake = std::sync::Arc::new(FakeUpdates::new(
         automatic(),
@@ -1455,7 +1467,7 @@ fn a_failed_update_can_be_tried_again_and_then_restarts(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn a_manual_install_only_opens_the_release_page(cx: &mut TestAppContext) {
+pub(crate) fn a_manual_install_only_opens_the_release_page(cx: &mut TestAppContext) {
     let _serial = serial();
     let fake = std::sync::Arc::new(FakeUpdates::new(
         oryn_core::update::Plan::Manual("Use your package manager."),
@@ -1525,7 +1537,11 @@ fn with_chrome(
     (tmp, window, ws, chrome)
 }
 
-fn press_and_drag(cx: &mut TestAppContext, window: AnyWindowHandle, at: Point<gpui_kit::Pixels>) {
+pub(crate) fn press_and_drag(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    at: Point<gpui_kit::Pixels>,
+) {
     let mut v = VisualTestContext::from_window(window, cx);
     v.simulate_mouse_move(at, None, Modifiers::none());
     v.simulate_event(MouseDownEvent {
@@ -1555,7 +1571,9 @@ fn press_and_drag(cx: &mut TestAppContext, window: AnyWindowHandle, at: Point<gp
 }
 
 #[gpui_kit::test]
-fn title_bar_buttons_take_clicks_instead_of_dragging_the_window(cx: &mut TestAppContext) {
+pub(crate) fn title_bar_buttons_take_clicks_instead_of_dragging_the_window(
+    cx: &mut TestAppContext,
+) {
     let _serial = serial();
     let (_tmp, window, _ws, chrome) = with_chrome(cx);
 
@@ -1580,7 +1598,7 @@ fn title_bar_buttons_take_clicks_instead_of_dragging_the_window(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn settings_open_from_the_title_bar_and_cover_the_drag_area(cx: &mut TestAppContext) {
+pub(crate) fn settings_open_from_the_title_bar_and_cover_the_drag_area(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, ws, chrome) = with_chrome(cx);
     click(cx, window, "btn-settings");
@@ -1598,7 +1616,7 @@ fn settings_open_from_the_title_bar_and_cover_the_drag_area(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn window_buttons_and_double_click_drive_the_window(cx: &mut TestAppContext) {
+pub(crate) fn window_buttons_and_double_click_drive_the_window(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, _ws, chrome) = with_chrome(cx);
     for sel in ["win-min", "win-max", "win-close"] {
@@ -1611,7 +1629,7 @@ fn window_buttons_and_double_click_drive_the_window(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn settings_fit_a_small_window_and_scroll(cx: &mut TestAppContext) {
+pub(crate) fn settings_fit_a_small_window_and_scroll(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -1631,7 +1649,7 @@ fn settings_fit_a_small_window_and_scroll(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn grid_cursor_stays_visible_after_mark_all(cx: &mut TestAppContext) {
+pub(crate) fn grid_cursor_stays_visible_after_mark_all(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("second.txt"), "x").unwrap();
@@ -1667,7 +1685,7 @@ fn grid_cursor_stays_visible_after_mark_all(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn tooltip_view_renders_its_text(cx: &mut TestAppContext) {
+pub(crate) fn tooltip_view_renders_its_text(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let window = cx.update(|cx| {
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
@@ -1692,7 +1710,7 @@ impl gpui_kit::Render for Holder {
     }
 }
 
-fn click_with(
+pub(crate) fn click_with(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     sel: &'static str,
@@ -1704,7 +1722,7 @@ fn click_with(
     v.run_until_parked();
 }
 
-fn toggle_key() -> Modifiers {
+pub(crate) fn toggle_key() -> Modifiers {
     if cfg!(target_os = "macos") {
         Modifiers::command()
     } else {
@@ -1715,14 +1733,14 @@ fn toggle_key() -> Modifiers {
     }
 }
 
-fn shift_key() -> Modifiers {
+pub(crate) fn shift_key() -> Modifiers {
     Modifiers {
         shift: true,
         ..Default::default()
     }
 }
 
-fn marked(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+pub(crate) fn marked(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     cx.update(|cx| {
         let pane = ws.read(cx).pane_at(0).read(cx);
         if !pane.has_marks() {
@@ -1735,7 +1753,7 @@ fn marked(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     })
 }
 
-fn letters() -> (tempfile::TempDir, PathBuf, PathBuf) {
+pub(crate) fn letters() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let (tmp, a, b) = dirs();
     for name in ["a1.txt", "b2.txt", "c3.txt", "d4.txt"] {
         std::fs::write(a.join(name), "x").unwrap();
@@ -1744,7 +1762,7 @@ fn letters() -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 #[gpui_kit::test]
-fn shift_arrows_mark_a_range_in_the_list(cx: &mut TestAppContext) {
+pub(crate) fn shift_arrows_mark_a_range_in_the_list(cx: &mut TestAppContext) {
     use crate::actions::*;
     let _serial = serial();
     let (_tmp, a, b) = letters();
@@ -1810,7 +1828,7 @@ fn shift_arrows_mark_a_range_in_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn command_and_shift_clicks_build_a_selection(cx: &mut TestAppContext) {
+pub(crate) fn command_and_shift_clicks_build_a_selection(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = letters();
     let (window, ws) = open(cx, &a, &b);
@@ -1837,7 +1855,7 @@ fn command_and_shift_clicks_build_a_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn columns_mark_items_in_the_focused_column(cx: &mut TestAppContext) {
+pub(crate) fn columns_mark_items_in_the_focused_column(cx: &mut TestAppContext) {
     use crate::actions::*;
     let _serial = serial();
     let (_tmp, a, b) = letters();
@@ -1895,7 +1913,7 @@ fn columns_mark_items_in_the_focused_column(cx: &mut TestAppContext) {
     assert!(marked(cx, &ws).is_empty());
 }
 
-fn run_git(dir: &Path, args: &[&str]) {
+pub(crate) fn run_git(dir: &Path, args: &[&str]) {
     let out = std::process::Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -1908,7 +1926,7 @@ fn run_git(dir: &Path, args: &[&str]) {
     );
 }
 
-fn repo_with_first_commit(dir: &Path) {
+pub(crate) fn repo_with_first_commit(dir: &Path) {
     run_git(dir, &["init", "-q", "-b", "main"]);
     run_git(dir, &["config", "user.name", "T"]);
     run_git(dir, &["config", "user.email", "t@example.com"]);
@@ -1917,13 +1935,16 @@ fn repo_with_first_commit(dir: &Path) {
     run_git(dir, &["commit", "-q", "-m", "init"]);
 }
 
-fn file_history(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Entity<FileHistoryTool> {
+pub(crate) fn file_history(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+) -> Entity<FileHistoryTool> {
     cx.update(|cx| ws.read(cx).tool_view::<FileHistoryTool>())
         .expect("File History is open")
 }
 
 #[gpui_kit::test]
-fn file_history_switches_between_history_blame_and_changes(cx: &mut TestAppContext) {
+pub(crate) fn file_history_switches_between_history_blame_and_changes(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("notes.txt"), "hello\n").unwrap();
@@ -1972,7 +1993,7 @@ fn file_history_switches_between_history_blame_and_changes(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn file_history_explains_a_folder_a_file_outside_git_and_an_untracked_file(
+pub(crate) fn file_history_explains_a_folder_a_file_outside_git_and_an_untracked_file(
     cx: &mut TestAppContext,
 ) {
     let _serial = serial();
@@ -2017,7 +2038,7 @@ fn file_history_explains_a_folder_a_file_outside_git_and_an_untracked_file(
     );
 }
 
-fn type_into_dialog(
+pub(crate) fn type_into_dialog(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     ws: &Entity<Workspace>,
@@ -2029,16 +2050,16 @@ fn type_into_dialog(
     .unwrap();
 }
 
-fn dialog_error(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
+pub(crate) fn dialog_error(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
     cx.update(|cx| ws.read(cx).dialog_error())
 }
 
-fn dialog_text(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
+pub(crate) fn dialog_text(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
     cx.update(|cx| ws.read(cx).dialog_input_value(cx))
 }
 
 #[gpui_kit::test]
-fn copy_clash_can_keep_both(cx: &mut TestAppContext) {
+pub(crate) fn copy_clash_can_keep_both(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(b.join("notes.txt"), "old").unwrap();
@@ -2059,8 +2080,354 @@ fn copy_clash_can_keep_both(cx: &mut TestAppContext) {
     );
 }
 
+fn stamp(path: &Path, secs: u64) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(secs))
+        .unwrap();
+}
+
+fn put(path: &Path, body: &str, secs: u64) {
+    std::fs::write(path, body).unwrap();
+    stamp(path, secs);
+}
+
+fn on_screen(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) -> bool {
+    frame(cx, window);
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.debug_bounds(sel).is_some()
+}
+
+fn clashes(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<oryn_core::clash::Clash> {
+    cx.update(|cx| ws.read(cx).dialog_clashes())
+}
+
+fn ask_to_copy(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+}
+
 #[gpui_kit::test]
-fn copy_clash_can_rename_the_copy(cx: &mut TestAppContext) {
+fn the_clash_dialog_shows_both_files_and_marks_the_newer_and_larger(cx: &mut TestAppContext) {
+    use oryn_core::clash::Side;
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "a longer and newer text", 2_000_000);
+    put(&b.join("notes.txt"), "old", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+
+    let found = clashes(cx, &ws);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].existing.size, 3);
+    assert_eq!(found[0].incoming.size, 23);
+    assert_eq!(
+        (found[0].newer, found[0].larger),
+        (Side::Incoming, Side::Incoming)
+    );
+    assert_eq!(
+        found[0].incoming.modified,
+        Some(std::time::UNIX_EPOCH + Duration::from_secs(2_000_000))
+    );
+    for sel in [
+        "conflict-existing",
+        "conflict-incoming",
+        "conflict-size-existing",
+        "conflict-date-incoming",
+        "conflict-newer-incoming",
+        "conflict-larger-incoming",
+        "conflict-replace-if-newer",
+    ] {
+        bounds_of(cx, window, sel);
+    }
+    assert!(!on_screen(cx, window, "conflict-newer-existing"));
+    assert!(!on_screen(cx, window, "conflict-larger-existing"));
+}
+
+#[gpui_kit::test]
+fn the_marks_follow_an_existing_file_that_is_newer_and_larger(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "old", 1_000_000);
+    put(&b.join("notes.txt"), "newer and larger", 2_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+
+    bounds_of(cx, window, "conflict-newer-existing");
+    bounds_of(cx, window, "conflict-larger-existing");
+    assert!(!on_screen(cx, window, "conflict-newer-incoming"));
+    assert!(!on_screen(cx, window, "conflict-larger-incoming"));
+}
+
+#[gpui_kit::test]
+fn the_text_preview_shows_the_first_lines(cx: &mut TestAppContext) {
+    use oryn_core::clash::Preview;
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let lines: Vec<String> = (1..=12).map(|n| format!("line {n}")).collect();
+    put(&a.join("notes.txt"), &lines.join("\n"), 2_000_000);
+    put(&b.join("notes.txt"), "just one", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+
+    let found = clashes(cx, &ws);
+    assert_eq!(
+        found[0].incoming.preview,
+        Some(Preview::Text(lines[..8].join("\n")))
+    );
+    assert_eq!(
+        found[0].existing.preview,
+        Some(Preview::Text("just one".into()))
+    );
+    bounds_of(cx, window, "conflict-preview-incoming");
+    bounds_of(cx, window, "conflict-preview-existing");
+}
+
+#[gpui_kit::test]
+fn an_image_clash_shows_a_picture_preview(cx: &mut TestAppContext) {
+    use oryn_core::clash::Preview;
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let png = |color: u8| {
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            4,
+            4,
+            image::Rgba([color, 0, 0, 255]),
+        ))
+        .write_to(
+            &mut std::io::Cursor::new(&mut bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        bytes
+    };
+    std::fs::write(a.join("pic.png"), png(200)).unwrap();
+    std::fs::write(b.join("pic.png"), png(10)).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "pic.png");
+    ask_to_copy(cx, window);
+
+    let found = clashes(cx, &ws);
+    assert_eq!(
+        found[0].incoming.preview,
+        Some(Preview::Image(a.join("pic.png")))
+    );
+    bounds_of(cx, window, "conflict-preview-incoming");
+    bounds_of(cx, window, "conflict-preview-existing");
+}
+
+#[gpui_kit::test]
+fn replace_if_newer_replaces_only_the_older_target(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "incoming notes", 2_000_000);
+    put(&b.join("notes.txt"), "old notes", 1_000_000);
+    put(&a.join("report.txt"), "incoming report", 1_000_000);
+    put(&b.join("report.txt"), "newer report", 2_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    ask_to_copy(cx, window);
+    assert_eq!(clashes(cx, &ws).len(), 2);
+
+    click(cx, window, "conflict-replace-if-newer");
+    cx.run_until_parked();
+
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "incoming notes"
+    );
+    assert_eq!(
+        std::fs::read_to_string(b.join("report.txt")).unwrap(),
+        "newer report"
+    );
+}
+
+#[gpui_kit::test]
+fn one_choice_covers_every_clash_in_the_job_and_nothing_is_asked_again(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("album")).unwrap();
+    std::fs::create_dir_all(b.join("album")).unwrap();
+    put(&a.join("notes.txt"), "incoming notes", 2_000_000);
+    put(&b.join("notes.txt"), "old notes", 1_000_000);
+    put(&a.join("album/fresh.txt"), "incoming fresh", 2_000_000);
+    put(&b.join("album/fresh.txt"), "old fresh", 1_000_000);
+    put(&a.join("album/stale.txt"), "incoming stale", 1_000_000);
+    put(&b.join("album/stale.txt"), "kept stale", 2_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    ask_to_copy(cx, window);
+
+    assert_eq!(clashes(cx, &ws).len(), 2);
+    assert!(on_screen(cx, window, "conflict-0"));
+    assert!(on_screen(cx, window, "conflict-1"));
+    assert!(!on_screen(cx, window, "conflict-more"));
+    let body = cx.update(|cx| ws.read(cx).dialog_subtitle());
+    assert!(
+        body.ends_with("Your choice applies to all 2 items."),
+        "{body}"
+    );
+
+    click(cx, window, "conflict-replace-if-newer");
+    cx.run_until_parked();
+
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    let read = |name: &str| std::fs::read_to_string(b.join(name)).unwrap();
+    assert_eq!(read("notes.txt"), "incoming notes");
+    assert_eq!(read("album/fresh.txt"), "incoming fresh");
+    assert_eq!(read("album/stale.txt"), "kept stale");
+}
+
+#[gpui_kit::test]
+fn a_long_list_of_clashes_shows_twenty_rows_and_a_count(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    for n in 0..23 {
+        put(&a.join(format!("f{n:02}.txt")), "incoming", 2_000_000);
+        put(&b.join(format!("f{n:02}.txt")), "old", 1_000_000);
+    }
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    ask_to_copy(cx, window);
+
+    assert_eq!(clashes(cx, &ws).len(), 23);
+    assert!(on_screen(cx, window, "conflict-19"));
+    assert!(!on_screen(cx, window, "conflict-20"));
+    assert!(on_screen(cx, window, "conflict-more"));
+    assert!(on_screen(cx, window, "conflict-0-newer-incoming"));
+    assert!(on_screen(cx, window, "conflict-0-larger-incoming"));
+}
+
+#[gpui_kit::test]
+fn compare_opens_the_diff_of_a_single_clash_and_keeps_the_dialog(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "same\nnew line\n", 2_000_000);
+    put(&b.join("notes.txt"), "same\nold line\n", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_diff()), None);
+
+    click(cx, window, "conflict-compare");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("transfer"));
+    let diff = cx.update(|cx| ws.read(cx).dialog_diff()).unwrap();
+    assert!(diff.iter().any(|l| l == "old line"), "{diff:?}");
+    assert!(diff.iter().any(|l| l == "new line"), "{diff:?}");
+    bounds_of(cx, window, "conflict-diff");
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "same\nold line\n"
+    );
+
+    click(cx, window, "conflict-compare");
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_diff()), None);
+    assert!(!on_screen(cx, window, "conflict-diff"));
+    click(cx, window, "conflict-replace-if-newer");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "same\nnew line\n"
+    );
+}
+
+#[gpui_kit::test]
+fn compare_reports_a_file_that_disappeared_and_keeps_the_dialog(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "x", 2_000_000);
+    put(&b.join("notes.txt"), "y", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+    std::fs::remove_file(b.join("notes.txt")).unwrap();
+
+    click(cx, window, "conflict-compare");
+
+    assert_eq!(dialog_kind_of(cx, &ws), Some("transfer"));
+    let diff = cx.update(|cx| ws.read(cx).dialog_diff()).unwrap();
+    assert_eq!(diff.len(), 1);
+    assert!(!diff[0].is_empty());
+}
+
+#[gpui_kit::test]
+fn a_closed_server_stops_the_copy_before_any_question(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    let gone = oryn_core::services::remote::mount::remote_path("gone", "/");
+    type_into_dialog(cx, window, &ws, &gone.to_string_lossy());
+    send(cx, window, crate::actions::ConfirmPrompt);
+
+    assert_eq!(dialog_kind_of(cx, &ws), Some("transfer"));
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some(oryn_core::vfs::CLOSED)
+    );
+    assert!(clashes(cx, &ws).is_empty());
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_diff()), None);
+}
+
+#[gpui_kit::test]
+fn compare_says_when_the_two_files_hold_the_same_text(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "same", 2_000_000);
+    put(&b.join("notes.txt"), "same", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    ask_to_copy(cx, window);
+
+    click(cx, window, "conflict-compare");
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).dialog_diff()),
+        Some(vec!["The two files have the same content.".to_string()])
+    );
+}
+
+#[gpui_kit::test]
+fn compare_is_not_offered_for_several_clashes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    put(&a.join("notes.txt"), "x", 2_000_000);
+    put(&b.join("notes.txt"), "y", 1_000_000);
+    put(&a.join("more.txt"), "x", 2_000_000);
+    put(&b.join("more.txt"), "y", 1_000_000);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    ask_to_copy(cx, window);
+
+    assert_eq!(clashes(cx, &ws).len(), 2);
+    assert!(!on_screen(cx, window, "conflict-compare"));
+    assert!(on_screen(cx, window, "conflict-replace-if-newer"));
+}
+
+#[gpui_kit::test]
+fn compare_is_not_offered_for_a_folder_clash(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("album")).unwrap();
+    std::fs::create_dir_all(b.join("album")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "album");
+    ask_to_copy(cx, window);
+
+    assert!(clashes(cx, &ws)[0].existing.is_dir);
+    assert!(!on_screen(cx, window, "conflict-compare"));
+    bounds_of(cx, window, "conflict-replace-if-newer");
+}
+
+#[gpui_kit::test]
+pub(crate) fn copy_clash_can_rename_the_copy(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(b.join("notes.txt"), "old").unwrap();
@@ -2088,7 +2455,7 @@ fn copy_clash_can_rename_the_copy(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn rename_step_rejects_an_invalid_name(cx: &mut TestAppContext) {
+pub(crate) fn rename_step_rejects_an_invalid_name(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(b.join("notes.txt"), "old").unwrap();
@@ -2113,7 +2480,7 @@ fn rename_step_rejects_an_invalid_name(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn rename_step_rejects_a_name_already_taken(cx: &mut TestAppContext) {
+pub(crate) fn rename_step_rejects_a_name_already_taken(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(b.join("notes.txt"), "old").unwrap();
@@ -2142,7 +2509,7 @@ fn rename_step_rejects_a_name_already_taken(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn show_stats_opens_a_live_snapshot(cx: &mut TestAppContext) {
+pub(crate) fn show_stats_opens_a_live_snapshot(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -2158,7 +2525,7 @@ fn show_stats_opens_a_live_snapshot(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn file_history_follows_the_cursor_not_the_marks(cx: &mut TestAppContext) {
+pub(crate) fn file_history_follows_the_cursor_not_the_marks(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("notes.txt"), "hello\n").unwrap();
@@ -2179,16 +2546,19 @@ fn file_history_follows_the_cursor_not_the_marks(cx: &mut TestAppContext) {
     assert!(!cx.update(|cx| tool.read(cx).shown().iter().any(|l| l.text == "elsewhere")));
 }
 
-fn launched() -> Vec<(String, Vec<String>)> {
+pub(crate) fn launched() -> Vec<(String, Vec<String>)> {
     crate::opener::LAUNCHED.lock().clone()
 }
 
-fn dialog_kind_of(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<&'static str> {
+pub(crate) fn dialog_kind_of(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+) -> Option<&'static str> {
     cx.update(|cx| ws.read(cx).dialog_kind())
 }
 
 #[gpui_kit::test]
-fn f4_opens_a_file_in_the_system_editor_and_skips_folders(cx: &mut TestAppContext) {
+pub(crate) fn f4_opens_a_file_in_the_system_editor_and_skips_folders(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::create_dir_all(a.join("sub")).unwrap();
@@ -2208,7 +2578,7 @@ fn f4_opens_a_file_in_the_system_editor_and_skips_folders(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn a_custom_editor_is_saved_and_used_by_f4(cx: &mut TestAppContext) {
+pub(crate) fn a_custom_editor_is_saved_and_used_by_f4(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -2236,7 +2606,7 @@ fn a_custom_editor_is_saved_and_used_by_f4(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn set_editor_rejects_an_unclosed_quote(cx: &mut TestAppContext) {
+pub(crate) fn set_editor_rejects_an_unclosed_quote(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -2256,7 +2626,7 @@ fn set_editor_rejects_an_unclosed_quote(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn open_with_shows_a_launch_error_and_keeps_the_dialog(cx: &mut TestAppContext) {
+pub(crate) fn open_with_shows_a_launch_error_and_keeps_the_dialog(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -2285,7 +2655,7 @@ fn open_with_shows_a_launch_error_and_keeps_the_dialog(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn open_with_launches_remembers_the_app_and_offers_it_again(cx: &mut TestAppContext) {
+pub(crate) fn open_with_launches_remembers_the_app_and_offers_it_again(cx: &mut TestAppContext) {
     use oryn_core::tools::launch::{Os, open_with_command};
     let _serial = serial();
     let (_tmp, a, b) = dirs();
@@ -2316,7 +2686,7 @@ fn open_with_launches_remembers_the_app_and_offers_it_again(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn f4_inside_an_archive_asks_to_extract_first(cx: &mut TestAppContext) {
+pub(crate) fn f4_inside_an_archive_asks_to_extract_first(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     make_zip(&a.join("bundle.zip"));
@@ -2334,7 +2704,7 @@ fn f4_inside_an_archive_asks_to_extract_first(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn sidebar_drive_rows_open_each_mounted_volume(cx: &mut TestAppContext) {
+pub(crate) fn sidebar_drive_rows_open_each_mounted_volume(cx: &mut TestAppContext) {
     let _serial = serial();
     let (tmp, a, b) = dirs();
     let one = tmp.path().join("one");
@@ -2356,7 +2726,7 @@ fn sidebar_drive_rows_open_each_mounted_volume(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn sidebar_shows_the_system_drive_without_volumes(cx: &mut TestAppContext) {
+pub(crate) fn sidebar_shows_the_system_drive_without_volumes(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, _ws) = open(cx, &a, &b);
@@ -2364,7 +2734,7 @@ fn sidebar_shows_the_system_drive_without_volumes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_text_file_inside_an_archive_is_not_editable(cx: &mut TestAppContext) {
+pub(crate) fn a_text_file_inside_an_archive_is_not_editable(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     make_zip(&a.join("bundle.zip"));
@@ -2381,13 +2751,13 @@ fn a_text_file_inside_an_archive_is_not_editable(cx: &mut TestAppContext) {
     );
 }
 
-struct HomeGuard {
+pub(crate) struct HomeGuard {
     old: Option<std::ffi::OsString>,
     _dir: tempfile::TempDir,
 }
 
 impl HomeGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let old = std::env::var_os("HOME");
         unsafe { std::env::set_var("HOME", dir.path()) };
@@ -2406,9 +2776,9 @@ impl Drop for HomeGuard {
     }
 }
 
-struct TestServer {
+pub(crate) struct TestServer {
     child: std::process::Child,
-    profile: oryn_core::services::remote::profile::RemoteProfile,
+    pub(crate) profile: oryn_core::services::remote::profile::RemoteProfile,
 }
 
 impl Drop for TestServer {
@@ -2418,7 +2788,7 @@ impl Drop for TestServer {
     }
 }
 
-fn keygen(dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn keygen(dir: &Path, name: &str) -> PathBuf {
     let key = dir.join(name);
     let ok = std::process::Command::new("ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-f"])
@@ -2430,7 +2800,7 @@ fn keygen(dir: &Path, name: &str) -> PathBuf {
     key
 }
 
-fn host_fingerprint(host_pub: &Path) -> String {
+pub(crate) fn host_fingerprint(host_pub: &Path) -> String {
     let out = std::process::Command::new("ssh-keygen")
         .arg("-lf")
         .arg(host_pub)
@@ -2444,7 +2814,7 @@ fn host_fingerprint(host_pub: &Path) -> String {
         .to_string()
 }
 
-fn test_server(dir: &Path) -> Option<TestServer> {
+pub(crate) fn test_server(dir: &Path) -> Option<TestServer> {
     use oryn_core::services::remote::profile::{AuthMethod, RemoteProfile};
     use std::net::{TcpListener, TcpStream};
     use std::time::{Duration, Instant};
@@ -2533,7 +2903,11 @@ const SERVER_BETWEEN_COPY: &str = "Copying between server folders is not support
 const SERVER_NO_CHANGES: &str =
     "This is a server folder. You can copy and move to and from it, but not change it here yet.";
 
-fn notice_of(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> Option<String> {
+pub(crate) fn notice_of(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+    side: usize,
+) -> Option<String> {
     cx.update(|cx| {
         ws.read(cx)
             .pane_at(side)
@@ -2544,18 +2918,18 @@ fn notice_of(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> Op
     })
 }
 
-fn bookmarks(
+pub(crate) fn bookmarks(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,
 ) -> Vec<oryn_core::bookmarks::Bookmark> {
     cx.update(|cx| ws.read(cx).bookmark_list())
 }
 
-fn saved_bookmarks() -> oryn_core::bookmarks::Bookmarks {
+pub(crate) fn saved_bookmarks() -> oryn_core::bookmarks::Bookmarks {
     oryn_core::bookmarks::Bookmarks::load_from(&data_dir().join("bookmarks.json"))
 }
 
-fn cursor_name(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
+pub(crate) fn cursor_name(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
     cx.update(|cx| {
         let pane = ws.read(cx).pane_at(0);
         let pane = pane.read(cx);
@@ -2563,7 +2937,7 @@ fn cursor_name(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
     })
 }
 
-fn pane_notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
+pub(crate) fn pane_notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
     cx.update(|cx| {
         ws.read(cx)
             .pane_at(0)
@@ -2574,7 +2948,12 @@ fn pane_notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String
     })
 }
 
-fn navigate_pane(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, path: PathBuf) {
+pub(crate) fn navigate_pane(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+    side: usize,
+    path: PathBuf,
+) {
     cx.update(|cx| {
         ws.read(cx)
             .pane_at(side)
@@ -2595,7 +2974,7 @@ fn settle(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) {
 }
 
 #[gpui_kit::test]
-fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppContext) {
+pub(crate) fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppContext) {
     let _serial = serial();
     let _home = HomeGuard::new();
     let (_tmp, a, b) = dirs();
@@ -2743,7 +3122,7 @@ fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_bookmark_opens_its_folder_and_selects_its_item(cx: &mut TestAppContext) {
+pub(crate) fn a_bookmark_opens_its_folder_and_selects_its_item(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::create_dir(a.join("projects")).unwrap();
@@ -2769,7 +3148,7 @@ fn a_bookmark_opens_its_folder_and_selects_its_item(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn bookmarks_are_renamed_and_removed_from_their_rows(cx: &mut TestAppContext) {
+pub(crate) fn bookmarks_are_renamed_and_removed_from_their_rows(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -2795,7 +3174,7 @@ fn bookmarks_are_renamed_and_removed_from_their_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_bookmark_whose_folder_is_gone_reports_it_and_stays_put(cx: &mut TestAppContext) {
+pub(crate) fn a_bookmark_whose_folder_is_gone_reports_it_and_stays_put(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let gone = a.join("gone");
@@ -2818,7 +3197,7 @@ fn a_bookmark_whose_folder_is_gone_reports_it_and_stays_put(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn a_duplicate_bookmark_name_keeps_the_dialog_open(cx: &mut TestAppContext) {
+pub(crate) fn a_duplicate_bookmark_name_keeps_the_dialog_open(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
@@ -2838,7 +3217,7 @@ fn a_duplicate_bookmark_name_keeps_the_dialog_open(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_local_item_uploads_and_moves_into_a_server_folder(cx: &mut TestAppContext) {
+pub(crate) fn a_local_item_uploads_and_moves_into_a_server_folder(cx: &mut TestAppContext) {
     let _serial = serial();
     let _home = HomeGuard::new();
     let (_tmp, a, b) = dirs();
@@ -2937,7 +3316,7 @@ fn a_local_item_uploads_and_moves_into_a_server_folder(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn pasting_local_items_into_a_server_folder_uploads_them(cx: &mut TestAppContext) {
+pub(crate) fn pasting_local_items_into_a_server_folder_uploads_them(cx: &mut TestAppContext) {
     let _serial = serial();
     let _home = HomeGuard::new();
     let (_tmp, a, b) = dirs();
@@ -3513,6 +3892,546 @@ fn each_folder_keeps_its_own_view_and_sort_across_panes_and_a_restart(cx: &mut T
     settle(cx, &ws, 1);
     assert_eq!(folder_view(cx, &ws, 0), defaults);
     assert_eq!(folder_view(cx, &ws, 1), list_by_name_desc);
+}
+
+const ARCHIVE_REFUSED: &str =
+    "This is inside an archive, so it can't be changed. Extract it first.";
+const SAVE_FIRST_NOTICE: &str = "Copy the file to your computer first to open it in another app.";
+
+pub(crate) fn mount_server(server: &TestServer) -> String {
+    let session =
+        oryn_core::services::remote::session::RemoteSession::connect(&server.profile).unwrap();
+    oryn_core::services::remote::mount::mount(
+        &server.profile.id,
+        &server.profile.name,
+        std::sync::Arc::new(parking_lot::Mutex::new(session)),
+    );
+    server.profile.id.clone()
+}
+
+#[gpui_kit::test]
+fn the_tag_list_falls_back_to_the_built_in_tags(cx: &mut TestAppContext) {
+    let tags = cx.update(|cx| crate::theme::tag_list(cx));
+    assert_eq!(tags, oryn_core::tools::tag_defs::TagDefs::default().list);
+}
+
+#[gpui_kit::test]
+fn going_up_from_a_server_root_stays_at_the_root(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let Some(server) = test_server(_tmp.path()) else {
+        return;
+    };
+    let id = mount_server(&server);
+    let (window, ws) = open(cx, &a, &b);
+    let root = oryn_core::services::remote::mount::remote_path(&id, "/");
+    navigate_pane(cx, &ws, 0, root.clone());
+    send(cx, window, crate::actions::GoParent);
+    assert_eq!(pane_path(cx, &ws, 0), root);
+    oryn_core::services::remote::mount::unmount(&id);
+}
+
+#[gpui_kit::test]
+fn the_system_drive_row_opens_the_root_when_no_volumes_are_listed(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "system-drive");
+    let root = if cfg!(windows) {
+        PathBuf::from("C:\\")
+    } else {
+        PathBuf::from("/")
+    };
+    assert_eq!(pane_path(cx, &ws, 0), root);
+}
+
+#[gpui_kit::test]
+fn the_bookmarks_plus_button_starts_a_new_bookmark(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "bookmarks-add");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("add-bookmark"));
+    assert_eq!(dialog_text(cx, &ws), "a");
+    type_into_dialog(cx, window, &ws, "Work");
+    click(cx, window, "dialog-Add");
+    assert_eq!(bookmarks(cx, &ws)[0].name, "Work");
+}
+
+#[gpui_kit::test]
+fn an_empty_bookmark_section_renders_its_hint(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    assert!(bookmarks(cx, &ws).is_empty());
+    bounds_of(cx, window, "section-bookmarks");
+}
+
+#[gpui_kit::test]
+fn a_watched_window_lists_the_drives_and_stops_when_closed(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, _ws) = open_with_watch(cx, &a, &b, true);
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    bounds_of(cx, window, "drive-0");
+    cx.update_window(window, |_, w, _| w.remove_window())
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn clicking_outside_the_quick_view_closes_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MoveDown);
+    send(cx, window, crate::actions::QuickLook);
+    assert_eq!(overlays(cx, &ws), ["quick"]);
+    frame(cx, window);
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_click(Point::new(px(5.0), px(5.0)), Modifiers::none());
+    v.run_until_parked();
+    assert!(overlays(cx, &ws).is_empty());
+}
+
+#[gpui_kit::test]
+fn the_mask_dialog_selects_and_deselects_by_name(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.md"), "x").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::SelectByMask);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("mask"));
+    type_into_dialog(cx, window, &ws, "*.txt");
+    click(cx, window, "dialog-Select");
+    assert_eq!(marked(cx, &ws), vec!["notes.txt".to_string()]);
+    send(cx, window, crate::actions::DeselectByMask);
+    type_into_dialog(cx, window, &ws, "*.txt");
+    click(cx, window, "dialog-Deselect");
+    assert!(marked(cx, &ws).is_empty());
+}
+
+#[gpui_kit::test]
+fn new_folder_and_new_file_dialogs_create_on_confirm(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::NewFolder);
+    type_into_dialog(cx, window, &ws, "docs");
+    click(cx, window, "dialog-Create");
+    assert!(a.join("docs").is_dir());
+    send(cx, window, crate::actions::NewFile);
+    type_into_dialog(cx, window, &ws, "todo.md");
+    click(cx, window, "dialog-Create");
+    assert!(a.join("todo.md").is_file());
+}
+
+#[gpui_kit::test]
+fn the_rename_dialog_button_renames_the_item(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "renamed.txt");
+    click(cx, window, "dialog-Rename");
+    assert!(a.join("renamed.txt").is_file());
+    assert!(!a.join("notes.txt").exists());
+}
+
+#[gpui_kit::test]
+fn delete_dialogs_name_their_action(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::DeleteItems);
+    assert!(overlays(cx, &ws).contains(&"dialog"));
+    bounds_of(cx, window, "dialog-Move to Trash");
+    send(cx, window, crate::actions::CancelPrompt);
+    assert!(!overlays(cx, &ws).contains(&"dialog"));
+
+    send(cx, window, crate::actions::DeletePermanently);
+    assert!(overlays(cx, &ws).contains(&"dialog"));
+    bounds_of(cx, window, "dialog-Delete");
+    send(cx, window, crate::actions::CancelPrompt);
+    assert!(a.join("notes.txt").is_file());
+}
+
+#[gpui_kit::test]
+fn a_server_name_clash_can_be_renamed_to_a_free_name(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let Some(server) = test_server(_tmp.path()) else {
+        return;
+    };
+    let served = _tmp.path().join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    std::fs::write(served.join("hello.txt"), "hello server").unwrap();
+    std::fs::write(served.join("clash.txt"), "server copy").unwrap();
+    std::fs::write(a.join("clash.txt"), "local copy").unwrap();
+    let id = mount_server(&server);
+    let folder = oryn_core::services::remote::mount::remote_path(&id, &served.to_string_lossy());
+
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 1, folder);
+    cursor_to(cx, &ws, "clash.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("transfer"));
+    click(cx, window, "dialog-Rename\u{2026}");
+    type_into_dialog(cx, window, &ws, "hello.txt");
+    click(cx, window, "dialog-Copy");
+    assert!(overlays(cx, &ws).contains(&"dialog"));
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some("\u{201c}hello.txt\u{201d} already exists.")
+    );
+    assert_eq!(
+        std::fs::read_to_string(served.join("hello.txt")).unwrap(),
+        "hello server"
+    );
+    oryn_core::services::remote::mount::unmount(&id);
+}
+
+#[gpui_kit::test]
+fn a_copy_to_a_server_that_has_closed_is_refused_with_its_error(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let Some(server) = test_server(_tmp.path()) else {
+        return;
+    };
+    let served = _tmp.path().join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    let id = mount_server(&server);
+    let folder = oryn_core::services::remote::mount::remote_path(&id, &served.to_string_lossy());
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 1, folder);
+    oryn_core::services::remote::mount::unmount(&id);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("transfer"));
+    assert!(
+        dialog_error(cx, &ws)
+            .unwrap_or_default()
+            .contains("connection to this server was closed")
+    );
+    assert!(!served.join("notes.txt").exists());
+}
+
+#[gpui_kit::test]
+fn a_bookmark_whose_item_is_gone_opens_its_folder(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::AddBookmark);
+    click(cx, window, "dialog-Add");
+    navigate_pane(cx, &ws, 0, b.clone());
+    std::fs::remove_file(a.join("notes.txt")).unwrap();
+    click(cx, window, "bookmark-0");
+    assert_eq!(pane_path(cx, &ws, 0), a);
+    assert_eq!(pane_notice(cx, &ws), None);
+}
+
+#[gpui_kit::test]
+fn a_renamed_bookmark_clashing_with_another_keeps_the_dialog_open(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::AddBookmark);
+    type_into_dialog(cx, window, &ws, "Home");
+    click(cx, window, "dialog-Add");
+    send(cx, window, crate::actions::AddBookmark);
+    type_into_dialog(cx, window, &ws, "Desk");
+    click(cx, window, "dialog-Add");
+    click(cx, window, "bookmark-rename-1");
+    type_into_dialog(cx, window, &ws, "home");
+    click(cx, window, "dialog-Rename");
+    assert!(overlays(cx, &ws).contains(&"dialog"));
+    assert_eq!(
+        dialog_error(cx, &ws),
+        Some("A bookmark named \u{201c}home\u{201d} already exists.".to_string())
+    );
+    let names: Vec<String> = bookmarks(cx, &ws).into_iter().map(|b| b.name).collect();
+    assert_eq!(names, vec!["Home".to_string(), "Desk".to_string()]);
+}
+
+#[gpui_kit::test]
+fn add_bookmark_is_refused_inside_an_archive(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    make_zip(&a.join("bundle.zip"));
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-bundle.zip");
+    send(cx, window, crate::actions::AddBookmark);
+    assert!(!overlays(cx, &ws).contains(&"dialog"));
+    assert_eq!(pane_notice(cx, &ws).as_deref(), Some(ARCHIVE_REFUSED));
+    assert!(bookmarks(cx, &ws).is_empty());
+}
+
+#[gpui_kit::test]
+fn moving_out_of_an_archive_is_refused(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = a.join("bundle.zip");
+    make_zip(&zip);
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-bundle.zip");
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::MoveToOther);
+    assert!(!overlays(cx, &ws).contains(&"dialog"));
+    assert_eq!(pane_notice(cx, &ws).as_deref(), Some(ARCHIVE_REFUSED));
+    assert!(zip.is_file());
+}
+
+#[gpui_kit::test]
+fn open_with_asks_to_extract_an_archive_member_first(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    make_zip(&a.join("bundle.zip"));
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-bundle.zip");
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::OpenWith);
+    assert!(!overlays(cx, &ws).contains(&"dialog"));
+    assert_eq!(
+        pane_notice(cx, &ws).as_deref(),
+        Some("Extract the file first to open it in another app.")
+    );
+}
+
+#[gpui_kit::test]
+fn open_with_does_nothing_for_a_folder(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("sub")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "sub");
+    send(cx, window, crate::actions::OpenWith);
+    assert!(!overlays(cx, &ws).contains(&"dialog"));
+    assert_eq!(pane_notice(cx, &ws), None);
+}
+
+#[gpui_kit::test]
+fn a_server_file_that_vanished_cannot_be_copied_for_another_app(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let Some(server) = test_server(_tmp.path()) else {
+        return;
+    };
+    let served = _tmp.path().join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    std::fs::write(served.join("hello.txt"), "hello server").unwrap();
+    let id = mount_server(&server);
+    let folder = oryn_core::services::remote::mount::remote_path(&id, &served.to_string_lossy());
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 0, folder);
+    cursor_to(cx, &ws, "hello.txt");
+    std::fs::remove_file(served.join("hello.txt")).unwrap();
+    send(cx, window, crate::actions::OpenWith);
+    assert!(!overlays(cx, &ws).contains(&"dialog"));
+    assert_eq!(pane_notice(cx, &ws).as_deref(), Some(SAVE_FIRST_NOTICE));
+    send(cx, window, crate::actions::OpenInEditor);
+    assert!(launched().is_empty());
+    assert_eq!(pane_notice(cx, &ws).as_deref(), Some(SAVE_FIRST_NOTICE));
+    oryn_core::services::remote::mount::unmount(&id);
+}
+
+#[gpui_kit::test]
+fn f4_reports_when_the_editor_cannot_start(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::SetEditor);
+    type_into_dialog(cx, window, &ws, "missing-app");
+    click(cx, window, "dialog-Save");
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::OpenInEditor);
+    assert_eq!(
+        pane_notice(cx, &ws).as_deref(),
+        Some("Could not start missing-app: not found")
+    );
+}
+
+#[gpui_kit::test]
+fn f4_on_a_server_file_opens_a_local_copy(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let Some(server) = test_server(_tmp.path()) else {
+        return;
+    };
+    let served = _tmp.path().join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    std::fs::write(served.join("hello.txt"), "hello server").unwrap();
+    let id = mount_server(&server);
+    let folder = oryn_core::services::remote::mount::remote_path(&id, &served.to_string_lossy());
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 0, folder);
+    cursor_to(cx, &ws, "hello.txt");
+    send(cx, window, crate::actions::OpenInEditor);
+    let last = launched().last().cloned().expect("the editor was launched");
+    let file = last.1.last().cloned().unwrap();
+    assert!(file.ends_with("hello.txt"));
+    assert!(crate::opener::is_temp_copy(Path::new(&file)));
+
+    send(cx, window, crate::actions::SetEditor);
+    type_into_dialog(cx, window, &ws, "missing-app");
+    click(cx, window, "dialog-Save");
+    send(cx, window, crate::actions::OpenInEditor);
+    assert_eq!(
+        pane_notice(cx, &ws).as_deref(),
+        Some("Could not start missing-app: not found")
+    );
+    oryn_core::services::remote::mount::unmount(&id);
+}
+
+#[gpui_kit::test]
+fn an_archive_cannot_be_copied_to_a_server_folder_without_extracting(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let Some(server) = test_server(_tmp.path()) else {
+        return;
+    };
+    let served = _tmp.path().join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    make_zip(&a.join("bundle.zip"));
+    let id = mount_server(&server);
+    let folder = oryn_core::services::remote::mount::remote_path(&id, &served.to_string_lossy());
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 1, folder);
+    double_click(cx, window, "row-bundle.zip");
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(
+        notice_of(cx, &ws, 0).as_deref(),
+        Some("Extract the files first to copy them to a server.")
+    );
+    assert!(!served.join("top.txt").exists());
+    oryn_core::services::remote::mount::unmount(&id);
+}
+
+#[gpui_kit::test]
+fn the_file_context_menu_offers_open_with_and_the_editor(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::OpenContextMenu);
+    assert!(cx.update(|cx| ws.read(cx).menu_has("Open With\u{2026}")));
+    click(cx, window, "menu-Open With\u{2026}");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("open-with"));
+    send(cx, window, crate::actions::CancelPrompt);
+
+    send(cx, window, crate::actions::OpenContextMenu);
+    assert!(cx.update(|cx| ws.read(cx).menu_has("Open in Editor")));
+    click(cx, window, "menu-Open in Editor");
+    assert!(!launched().is_empty());
+}
+
+#[gpui_kit::test]
+fn the_file_context_menu_opens_git_history(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    repo_with_first_commit(&a);
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::OpenContextMenu);
+    click(cx, window, "menu-Git History\u{2026}");
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).tool_kind()),
+        Some(ToolKind::FileHistory)
+    );
+}
+
+#[gpui_kit::test]
+fn the_archive_context_menu_offers_copy_but_not_open_with(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    make_zip(&a.join("bundle.zip"));
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-bundle.zip");
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::OpenContextMenu);
+    assert!(cx.update(|cx| ws.read(cx).menu_has("Copy to Other Pane")));
+    assert!(!cx.update(|cx| ws.read(cx).menu_has("Open With\u{2026}")));
+}
+
+#[gpui_kit::test]
+fn the_settings_editor_row_shows_a_saved_editor(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::SetEditor);
+    type_into_dialog(cx, window, &ws, "code --wait");
+    click(cx, window, "dialog-Save");
+    send(cx, window, crate::actions::OpenSettings);
+    bounds_of(cx, window, "editor-row");
+    assert_eq!(saved_editor(), "code --wait");
+}
+
+pub(crate) fn saved_editor() -> String {
+    oryn_core::settings::Settings::load_from(&oryn_core::settings::Settings::path().unwrap()).editor
+}
+
+#[gpui_kit::test]
+fn open_loads_the_tag_definitions_from_the_data_dir(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let mut defs = oryn_core::tools::tag_defs::TagDefs::default();
+    defs.add("Urgent", 0xff0000).unwrap();
+    defs.save();
+    let (_tmp, a, b) = dirs();
+    let _ = open(cx, &a, &b);
+    let names: Vec<String> = cx.update(|cx| {
+        cx.global::<crate::theme::TagStyles>()
+            .0
+            .list
+            .iter()
+            .map(|t| t.name.clone())
+            .collect()
+    });
+    assert!(names.contains(&"Urgent".to_string()));
+}
+
+#[gpui_kit::test]
+fn reporting_the_same_drives_again_keeps_their_rows(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, a, b) = dirs();
+    let one = tmp.path().join("one");
+    let two = tmp.path().join("two");
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&two).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let volumes = vec![
+        oryn_core::stats::Volume {
+            name: "One".into(),
+            mount: one.clone(),
+            total: 100,
+            free: 40,
+            removable: false,
+        },
+        oryn_core::stats::Volume {
+            name: "Two".into(),
+            mount: two.clone(),
+            total: 100,
+            free: 40,
+            removable: false,
+        },
+    ];
+    cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes.clone(), cx)));
+    cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes, cx)));
+    click(cx, window, "drive-1");
+    assert_eq!(pane_path(cx, &ws, 0), two);
 }
 
 fn start_copy(

@@ -949,3 +949,166 @@ impl Workspace {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+    use oryn_core::batch::{BatchKind, Progress};
+    use oryn_core::services::fs_transfer::OverwritePolicy;
+    use oryn_core::services::remote::mount;
+
+    #[cfg(unix)]
+    use crate::ui_tests::{HomeGuard, mount_server, test_server};
+    use crate::ui_tests::{dirs, make_zip, open, pane_notice, serial};
+
+    use super::copy_out_job;
+    #[cfg(unix)]
+    use super::upload_job;
+
+    #[test]
+    fn moving_archive_members_out_keeps_the_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("bundle.zip");
+        make_zip(&zip);
+        let dest = tmp.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        let report = copy_out_job(
+            BatchKind::Move,
+            &[zip.join("top.txt")],
+            &dest,
+            OverwritePolicy::Overwrite,
+            &[],
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 1);
+        assert!(report.failed.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dest.join("top.txt")).unwrap(),
+            "top"
+        );
+        assert!(zip.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_out_of_a_server_reports_a_file_the_server_will_not_let_go_of() {
+        use std::os::unix::fs::PermissionsExt;
+        let _serial = serial();
+        let _home = HomeGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let _ = test_server(tmp.path()).map(|server| {
+            let served = tmp.path().join("served");
+            std::fs::create_dir_all(&served).unwrap();
+            std::fs::write(served.join("hello.txt"), "hello server").unwrap();
+            let id = mount_server(&server);
+            let src = mount::remote_path(&id, &served.join("hello.txt").to_string_lossy());
+            let dest = tmp.path().join("out");
+            std::fs::create_dir(&dest).unwrap();
+            std::fs::set_permissions(&served, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let report = copy_out_job(
+                BatchKind::Move,
+                &[src],
+                &dest,
+                OverwritePolicy::Overwrite,
+                &[],
+                &Progress::default(),
+            );
+            std::fs::set_permissions(&served, std::fs::Permissions::from_mode(0o755)).unwrap();
+            mount::unmount(&id);
+            assert_eq!(report.done, 1);
+            assert_eq!(report.failed.len(), 1);
+            assert_eq!(report.failed[0].0, "hello.txt");
+            assert_eq!(
+                std::fs::read_to_string(dest.join("hello.txt")).unwrap(),
+                "hello server"
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_up_reports_a_local_file_it_cannot_remove() {
+        use std::os::unix::fs::PermissionsExt;
+        let _serial = serial();
+        let _home = HomeGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let _ = test_server(tmp.path()).map(|server| {
+            let served = tmp.path().join("served");
+            std::fs::create_dir_all(&served).unwrap();
+            let local = tmp.path().join("local");
+            std::fs::create_dir_all(&local).unwrap();
+            std::fs::write(local.join("cut.txt"), "cut bytes").unwrap();
+            let id = mount_server(&server);
+            std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o555)).unwrap();
+            let report = upload_job(
+                BatchKind::Move,
+                &id,
+                &served.to_string_lossy(),
+                &[local.join("cut.txt")],
+                OverwritePolicy::Overwrite,
+                &[],
+                &Progress::default(),
+            );
+            std::fs::set_permissions(&local, std::fs::Permissions::from_mode(0o755)).unwrap();
+            mount::unmount(&id);
+            assert_eq!(report.failed.len(), 1);
+            assert_eq!(report.failed[0].0, "cut.txt");
+            assert_eq!(
+                std::fs::read_to_string(served.join("cut.txt")).unwrap(),
+                "cut bytes"
+            );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_server_item_cannot_be_trashed_from_the_batch_runner(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (_window, ws) = open(cx, &a, &b);
+        let remote = mount::remote_path("nope", "/x/y.txt");
+        cx.update(|cx| {
+            ws.update(cx, |ws, cx| {
+                ws.start_batch_renamed(
+                    BatchKind::Trash,
+                    vec![remote],
+                    None,
+                    OverwritePolicy::Overwrite,
+                    Vec::new(),
+                    cx,
+                )
+            })
+        });
+        assert_eq!(
+            pane_notice(cx, &ws).as_deref(),
+            Some(
+                "This is a server folder. You can copy and move to and from it, but not change it here yet."
+            )
+        );
+    }
+
+    #[gpui_kit::test]
+    fn an_archive_member_cannot_be_moved_to_a_local_folder(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        make_zip(&a.join("bundle.zip"));
+        let (_window, ws) = open(cx, &a, &b);
+        let member = a.join("bundle.zip").join("top.txt");
+        cx.update(|cx| {
+            ws.update(cx, |ws, cx| {
+                ws.start_batch_renamed(
+                    BatchKind::Move,
+                    vec![member],
+                    Some(b.clone()),
+                    OverwritePolicy::Overwrite,
+                    Vec::new(),
+                    cx,
+                )
+            })
+        });
+        assert_eq!(
+            pane_notice(cx, &ws).as_deref(),
+            Some("Files inside an archive can only be copied out.")
+        );
+        assert!(!b.join("top.txt").exists());
+    }
+}
