@@ -49,15 +49,11 @@ fn show_shelf(cx: &mut TestAppContext, window: AnyWindowHandle) {
 }
 
 fn finish_jobs(cx: &mut TestAppContext, ws: &Entity<Workspace>) {
-    let mut idle = false;
-    for _ in 0..1000 {
+    let idle = (0..1000).any(|_| {
         cx.run_until_parked();
         std::thread::sleep(Duration::from_millis(5));
-        idle = running(cx, ws) == 0 && waiting(cx, ws).is_empty();
-        if idle {
-            break;
-        }
-    }
+        running(cx, ws) == 0 && waiting(cx, ws).is_empty()
+    });
     assert!(idle, "the job never finished");
 }
 
