@@ -82,10 +82,10 @@ fn join(error: &str, sentence: &str) -> String {
 }
 
 fn subject(path: &Path, folder: bool) -> String {
-    let name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
+    let name = path
+        .file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy();
     if folder {
         format!("Files in {name} are")
     } else {
@@ -118,10 +118,7 @@ fn find(path: &Path, need: Need, budget: &Budget) -> Found {
         let owned = path.to_path_buf();
         std::thread::spawn(move || {
             let folder = owned.is_dir();
-            let programs = match lookup {
-                Some(custom) => custom(&owned, need),
-                None => platform(&owned, need),
-            };
+            let programs = lookup.unwrap_or(platform)(&owned, need);
             let _ = tx.send(Found { folder, programs });
         });
         rx.recv_timeout(left).ok()
