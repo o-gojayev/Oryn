@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -17,6 +19,7 @@ pub struct Menu {
     entries: Vec<Entry>,
     selected: Option<usize>,
     focus: FocusHandle,
+    pub(super) drive: Option<PathBuf>,
 }
 
 enum Entry {
@@ -361,8 +364,27 @@ impl Workspace {
             entries,
             selected: None,
             focus,
+            drive: None,
         });
         cx.notify();
+    }
+
+    pub(super) fn open_drive_menu(
+        &mut self,
+        mount: PathBuf,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_menu(
+            position,
+            vec![item("eject", "Eject", "", EjectDrive)],
+            window,
+            cx,
+        );
+        if let Some(menu) = &mut self.menu {
+            menu.drive = Some(mount);
+        }
     }
 
     pub(super) fn open_more_menu(
@@ -415,7 +437,9 @@ impl Workspace {
             Some(Entry::Item { action, .. }) => action.boxed_clone(),
             _ => return,
         };
+        let drive = self.menu.as_ref().and_then(|m| m.drive.clone());
         self.close_menu(window, cx);
+        self.picked_drive = drive;
         window.dispatch_action(action, cx);
     }
 

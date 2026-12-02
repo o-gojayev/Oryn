@@ -110,11 +110,13 @@ fn removable_volumes_are_labelled_as_removable() {
         total: GIB,
         free: GIB / 2,
         removable: true,
+        network: false,
     };
     assert_eq!(volume_label(&usb), "USB (removable)");
     let internal = Volume {
         name: "Macintosh HD".to_string(),
         removable: false,
+        network: false,
         ..usb
     };
     assert_eq!(volume_label(&internal), "Macintosh HD");

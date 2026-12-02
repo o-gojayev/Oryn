@@ -2721,6 +2721,7 @@ pub(crate) fn sidebar_drive_rows_open_each_mounted_volume(cx: &mut TestAppContex
         total: 100,
         free: 40,
         removable: false,
+        network: false,
     };
     let volumes = vec![volume("One", &one), volume("Two", &two)];
     cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes, cx)));
@@ -5000,6 +5001,7 @@ fn reporting_the_same_drives_again_keeps_their_rows(cx: &mut TestAppContext) {
             total: 100,
             free: 40,
             removable: false,
+            network: false,
         },
         oryn_core::stats::Volume {
             name: "Two".into(),
@@ -5007,6 +5009,7 @@ fn reporting_the_same_drives_again_keeps_their_rows(cx: &mut TestAppContext) {
             total: 100,
             free: 40,
             removable: false,
+            network: false,
         },
     ];
     cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes.clone(), cx)));
@@ -5377,6 +5380,7 @@ fn cancel_stops_a_job_that_is_waiting_to_start(cx: &mut TestAppContext) {
 }
 
 mod cloud;
+mod eject;
 mod folder_sizes;
 mod home;
 mod jump;

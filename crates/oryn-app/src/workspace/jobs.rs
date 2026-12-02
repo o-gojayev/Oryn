@@ -154,6 +154,7 @@ pub struct Target {
     key: DriveKey,
     subject: String,
     destination: String,
+    paths: Vec<PathBuf>,
 }
 
 fn target_of(dest: Option<&std::path::Path>, sources: &[PathBuf]) -> Target {
@@ -166,6 +167,11 @@ fn target_of(dest: Option<&std::path::Path>, sources: &[PathBuf]) -> Target {
         destination: dest
             .map(|d| d.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        paths: dest
+            .into_iter()
+            .chain(sources.iter().map(|s| s.as_path()))
+            .map(PathBuf::from)
+            .collect(),
     }
 }
 
@@ -183,6 +189,8 @@ pub struct Queued {
 pub struct Job {
     id: JobId,
     label: String,
+    text: String,
+    paths: Vec<PathBuf>,
     key: DriveKey,
     progress: Arc<Progress>,
 }
@@ -265,17 +273,21 @@ fn job_view(label: &str, progress: &Progress) -> JobView {
     }
 }
 
-fn queue_text(queued: &Queued) -> String {
+fn job_text(label: &str, target: &Target) -> String {
     let Target {
         subject,
         destination,
         ..
-    } = &queued.target;
+    } = target;
     if destination.is_empty() {
-        format!("{} {subject}", queued.label)
+        format!("{label} {subject}")
     } else {
-        format!("{} {subject} to {destination}", queued.label)
+        format!("{label} {subject} to {destination}")
     }
+}
+
+fn queue_text(queued: &Queued) -> String {
+    job_text(&queued.label, &queued.target)
 }
 
 fn failed_selector(index: usize, base: &str) -> String {
@@ -337,10 +349,20 @@ impl Workspace {
         }
     }
 
-    fn notify_active(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn notify_active(&mut self, text: String, cx: &mut Context<Self>) {
         self.active_pane()
             .clone()
             .update(cx, |p, cx| p.report(text, cx));
+    }
+
+    pub(super) fn job_paths(&self) -> Vec<(String, Vec<PathBuf>)> {
+        let running = self.jobs.iter().map(|j| (j.text.clone(), j.paths.clone()));
+        let waiting = self
+            .queue
+            .waiting()
+            .into_iter()
+            .map(|(_, q)| (queue_text(q), q.target.paths.clone()));
+        running.chain(waiting).collect()
     }
 
     pub(super) fn has_jobs(&self) -> bool {
@@ -540,6 +562,8 @@ impl Workspace {
         progress.set_verify(self.settings.verify_copies);
         self.jobs.push(Job {
             id,
+            text: job_text(&label, &target),
+            paths: target.paths.clone(),
             label,
             key,
             progress: progress.clone(),
@@ -1471,6 +1495,7 @@ mod tests {
                     key: oryn_core::job_queue::DriveKey::Device(key),
                     subject: String::new(),
                     destination: out.to_string_lossy().into_owned(),
+                    paths: Vec::new(),
                 };
                 ws.run_job(
                     "Copying".into(),
