@@ -5423,6 +5423,7 @@ mod folder_with_selection;
 mod history_list;
 mod home;
 mod icons;
+mod inspector_fit;
 mod jump;
 mod links;
 mod media_columns;
