@@ -111,6 +111,24 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn set_batch_rule_for_test(
+        &mut self,
+        find: &str,
+        replace: &str,
+        regex: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(b) = &mut self.batch else {
+            return;
+        };
+        b.regex = regex;
+        let (f, r) = (b.find.clone(), b.replace.clone());
+        f.update(cx, |s, cx| s.set_value(find.to_string(), window, cx));
+        r.update(cx, |s, cx| s.set_value(replace.to_string(), window, cx));
+    }
+
     fn close_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.batch = None;
         self.focus_pane(self.active, window, cx);
@@ -121,19 +139,26 @@ impl Workspace {
             return;
         };
         let planned = plan(&b.names, &b.options(cx), Day::today(), &b.others);
-        match apply_plan(&b.dir, &planned) {
-            Ok(n) => {
+        let (renamed, error) = apply_plan(&b.dir, &planned);
+        let moves: Vec<(PathBuf, PathBuf)> = renamed
+            .iter()
+            .map(|(old, new)| (b.dir.join(old), b.dir.join(new)))
+            .collect();
+        self.tags_follow(&moves);
+        match error {
+            None => {
                 let focus = planned.first().map(|p| p.new.clone());
                 self.close_batch(window, cx);
                 self.active_pane()
                     .clone()
                     .update(cx, |p, _| p.clear_marks());
                 self.refresh_all(focus.as_deref(), cx);
+                let n = renamed.len();
                 self.active_pane()
                     .clone()
                     .update(cx, |p, cx| p.report(format!("Renamed {n} item(s)."), cx));
             }
-            Err(e) => {
+            Some(e) => {
                 if let Some(b) = &mut self.batch {
                     b.error = Some(e.into());
                 }
@@ -483,6 +508,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("batch-apply")
+                                        .debug_selector(|| "batch-apply".to_string())
                                         .role(Role::Button)
                                         .aria_label("Rename")
                                         .px(px(16.0))

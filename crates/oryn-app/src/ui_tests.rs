@@ -3786,6 +3786,7 @@ fn a_move_to_trash_is_undone_and_redone(cx: &mut TestAppContext) {
 }
 
 mod tags;
+mod tags_follow;
 
 mod file_history;
 

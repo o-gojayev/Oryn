@@ -103,24 +103,34 @@ impl Tags {
         self.map.retain(|_, v| !v.is_empty());
     }
 
-    pub fn moved(&mut self, from: &Path, to: &Path) {
-        let prefix = key(from);
-        let moved: Vec<(String, Vec<String>)> = self
-            .map
-            .iter()
-            .filter(|(k, _)| {
-                k.as_str() == prefix
-                    || k.strip_prefix(&prefix)
-                        .is_some_and(|r| r.starts_with(['/', '\\']))
-            })
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        for (k, v) in moved {
-            self.map.remove(&k);
-            let rest = &k[prefix.len()..];
-            self.map.insert(format!("{}{}", key(to), rest), v);
+    pub fn moved(&mut self, pairs: &[(PathBuf, PathBuf)]) {
+        let mut carried = Vec::new();
+        for (from, to) in pairs {
+            let prefix = key(from);
+            let found: Vec<String> = self
+                .map
+                .keys()
+                .filter(|k| is_within(k, &prefix))
+                .cloned()
+                .collect();
+            for k in found {
+                if let Some(v) = self.map.remove(&k) {
+                    carried.push((format!("{}{}", key(to), &k[prefix.len()..]), v));
+                }
+            }
         }
+        for (_, to) in pairs {
+            let prefix = key(to);
+            self.map.retain(|k, _| !is_within(k, &prefix));
+        }
+        self.map.extend(carried);
     }
+}
+
+fn is_within(k: &str, prefix: &str) -> bool {
+    k == prefix
+        || k.strip_prefix(prefix)
+            .is_some_and(|r| r.starts_with(['/', '\\']))
 }
 
 #[cfg(test)]
@@ -146,9 +156,39 @@ mod tests {
         let file = tmp.path().join("cfg/tags.json");
         t.save_to(&file).unwrap();
         assert_eq!(Tags::load_from(&file), t);
-        t.moved(&a, &tmp.path().join("c"));
+        t.moved(&[(a.clone(), tmp.path().join("c"))]);
         assert!(t.of(&a).is_empty());
         assert_eq!(t.of(&tmp.path().join("c")), ["Green"]);
+    }
+
+    #[test]
+    fn a_swap_trades_the_tags_of_the_two_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        let mut t = Tags::default();
+        t.toggle(std::slice::from_ref(&a), "Red");
+        t.toggle(std::slice::from_ref(&b), "Blue");
+        t.moved(&[(a.clone(), b.clone()), (b.clone(), a.clone())]);
+        assert_eq!(t.of(&a), ["Blue"]);
+        assert_eq!(t.of(&b), ["Red"]);
+    }
+
+    #[test]
+    fn a_folder_move_carries_the_tags_below_it_and_a_stale_tag_at_the_new_name_goes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("dir");
+        let moved = tmp.path().join("moved");
+        let old_file = tmp.path().join("old.txt");
+        let mut t = Tags::default();
+        t.toggle(std::slice::from_ref(&dir.join("x.txt")), "Green");
+        t.toggle(std::slice::from_ref(&moved.join("x.txt")), "Red");
+        t.moved(&[(dir.clone(), moved.clone())]);
+        assert_eq!(t.of(&moved.join("x.txt")), ["Green"]);
+        assert!(t.of(&dir.join("x.txt")).is_empty());
+        t.toggle(std::slice::from_ref(&old_file), "Blue");
+        t.moved(&[(tmp.path().join("gone.txt"), old_file.clone())]);
+        assert!(t.of(&old_file).is_empty());
     }
 
     #[test]

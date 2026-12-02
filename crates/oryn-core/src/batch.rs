@@ -260,6 +260,7 @@ pub struct BatchReport {
     pub retry: Vec<RetryItem>,
     pub cancelled: bool,
     pub changes: Vec<Change>,
+    pub moved_over: Vec<(PathBuf, PathBuf)>,
 }
 
 impl BatchReport {
@@ -389,6 +390,34 @@ fn record_failures(report: &mut BatchReport, src: &Path, name: &str, failures: V
     }
 }
 
+fn landings_of(src: &Path, dst: &Path) -> Vec<(PathBuf, PathBuf)> {
+    walkdir::WalkDir::new(src)
+        .follow_links(false)
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            let rel = e.path().strip_prefix(src).unwrap_or(Path::new(""));
+            let to = if rel.as_os_str().is_empty() {
+                dst.to_path_buf()
+            } else {
+                dst.join(rel)
+            };
+            (e, to)
+        })
+        .filter(|(e, to)| !e.file_type().is_dir() || to.symlink_metadata().is_err())
+        .map(|(e, to)| (e.into_path(), to))
+        .collect()
+}
+
+fn moved_landings(landings: &[(PathBuf, PathBuf)], report: &mut BatchReport) {
+    report.moved_over.extend(
+        landings
+            .iter()
+            .filter(|(from, _)| from.symlink_metadata().is_err())
+            .cloned(),
+    );
+}
+
 fn run_steps(
     kind: BatchKind,
     steps: &[Step],
@@ -420,6 +449,7 @@ fn run_steps(
         let before = progress.done.load(Ordering::Relaxed);
         let mut moved_to: Option<PathBuf> = None;
         let mut replaced = false;
+        let mut landings: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut trashed: Option<Change> = None;
         let result: Result<Option<TransferOut>, String> = match (kind, dest_dir) {
             (BatchKind::Copy | BatchKind::Move, Some(dir)) => {
@@ -429,6 +459,9 @@ fn run_steps(
                 } else {
                     replaced = dst.symlink_metadata().is_ok();
                     moved_to = Some(dst.clone());
+                    if replaced && kind == BatchKind::Move {
+                        landings = landings_of(src, &dst);
+                    }
                     if kind == BatchKind::Copy {
                         Ok(Some(copy(progress, src, &dst, policy)))
                     } else {
@@ -455,6 +488,7 @@ fn run_steps(
                     .map_err(|e| e.to_string())
             }
         };
+        moved_landings(&landings, &mut report);
         match result {
             Ok(Some(mut out)) => {
                 let clean = out.failures.is_empty();
@@ -1511,5 +1545,71 @@ mod tests {
             fs::read_to_string(dst.join("folder/old.txt")).unwrap(),
             "kept"
         );
+    }
+
+    #[test]
+    fn a_move_that_merges_reports_each_item_it_landed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(src.join("folder/sub")).unwrap();
+        fs::create_dir_all(dst.join("folder")).unwrap();
+        fs::write(src.join("folder/new.txt"), "n").unwrap();
+        fs::write(src.join("folder/clash.txt"), "c").unwrap();
+        fs::write(dst.join("folder/clash.txt"), "old").unwrap();
+        fs::write(dst.join("folder/keep.txt"), "k").unwrap();
+        let report = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        let mut landed = report.moved_over.clone();
+        landed.sort();
+        assert_eq!(
+            landed,
+            [
+                (src.join("folder/clash.txt"), dst.join("folder/clash.txt")),
+                (src.join("folder/new.txt"), dst.join("folder/new.txt")),
+                (src.join("folder/sub"), dst.join("folder/sub")),
+            ]
+        );
+        assert!(report.changes.is_empty());
+    }
+
+    #[test]
+    fn a_skipped_move_reports_nothing_for_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("a.txt"), "new").unwrap();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        let report = run(
+            BatchKind::Move,
+            &[src.join("a.txt")],
+            Some(&dst),
+            OverwritePolicy::Skip,
+            &Progress::default(),
+        );
+        assert!(report.moved_over.is_empty());
+    }
+
+    #[test]
+    fn a_copy_over_a_file_reports_nothing_for_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("a.txt"), "new").unwrap();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("a.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert!(report.moved_over.is_empty());
     }
 }
