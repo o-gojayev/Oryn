@@ -89,6 +89,7 @@ pub struct Conflicts {
 }
 
 const CLASH_ROWS: usize = 20;
+const GOTO_ROWS: usize = 8;
 
 impl Conflicts {
     fn new(dir: PathBuf, sources: &[PathBuf], clashes: Vec<Clash>) -> Self {
@@ -564,8 +565,30 @@ impl Workspace {
         self.open_dialog(Dialog::Mask { selecting }, "*", window, cx);
     }
 
+    pub(super) fn refresh_goto(&mut self, cx: &App) {
+        let text = self.dialog_input.read(cx).value().to_string();
+        let typing = matches!(self.dialog, Some(Dialog::GoTo))
+            && !super::palette::expand(&text).is_some_and(|p| p.is_dir());
+        self.goto = if typing {
+            self.frecency
+                .query(&text, oryn_core::recent::now_ms(), GOTO_ROWS)
+        } else {
+            Vec::new()
+        };
+        self.goto_sel = None;
+    }
+
+    fn step_goto(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let last = self.goto.len() as isize - 1;
+        let at = self.goto_sel.map_or(-1, |s| s as isize) + delta;
+        self.goto_sel = usize::try_from(at.min(last)).ok();
+        cx.notify();
+    }
+
     pub(super) fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog = None;
+        self.goto.clear();
+        self.goto_sel = None;
         self.dialog_error = None;
         self.focus_pane(self.active, window, cx);
         cx.notify();
@@ -815,7 +838,10 @@ impl Workspace {
             },
             Dialog::GoTo => {
                 let here = self.active_pane().read(cx).path.clone();
-                let target = super::palette::expand(&value).unwrap_or_else(|| here.join(&value));
+                let picked = self.goto_sel.and_then(|i| self.goto.get(i)).cloned();
+                let target = picked.unwrap_or_else(|| {
+                    super::palette::expand(&value).unwrap_or_else(|| here.join(&value))
+                });
                 if target.is_dir()
                     || oryn_core::vfs::is_archive_file(&target)
                     || virtual_dir(&target)
@@ -1015,6 +1041,17 @@ impl Workspace {
                 .track_focus(&self.dialog_focus)
                 .on_action(cx.listener(Self::cancel_prompt))
                 .on_action(cx.listener(Self::confirm_prompt))
+                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                    if !matches!(this.dialog, Some(Dialog::GoTo)) {
+                        return;
+                    }
+                    match ev.keystroke.key.as_str() {
+                        "up" => this.step_goto(-1, cx),
+                        "down" => this.step_goto(1, cx),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                }))
                 .occlude()
                 .absolute()
                 .inset_0()
@@ -1131,6 +1168,47 @@ impl Workspace {
                                     ),
                             )
                         })
+                        .children(self.goto.iter().enumerate().map(|(i, path)| {
+                            let on = self.goto_sel == Some(i);
+                            let name = path
+                                .file_name()
+                                .unwrap_or(path.as_os_str())
+                                .to_string_lossy()
+                                .into_owned();
+                            let parent = path.parent().map(|d| d.display().to_string());
+                            let selector = format!("goto-suggestion-{i}");
+                            div()
+                                .id(("goto-suggestion", i))
+                                .debug_selector(move || selector.clone())
+                                .role(Role::ListBoxOption)
+                                .aria_label(name.clone())
+                                .aria_selected(on)
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .mt(px(2.0))
+                                .px(px(10.0))
+                                .h(px(28.0))
+                                .rounded(px(6.0))
+                                .text_size(px(13.0))
+                                .cursor_pointer()
+                                .text_color(if on { p.on_accent } else { p.text })
+                                .when(on, |d| d.bg(p.accent))
+                                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.06))))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.goto_sel = Some(i);
+                                    this.choose(Choice::Confirm, w, cx);
+                                }))
+                                .child(div().flex_none().child(name))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(if on { p.on_accent } else { p.text_muted })
+                                        .children(parent),
+                                )
+                        }))
                         .child(
                             div()
                                 .h(px(18.0))

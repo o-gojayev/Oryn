@@ -98,6 +98,9 @@ pub struct Workspace {
     instant: Option<instant::Instant>,
     opens: std::collections::HashMap<PathBuf, u32>,
     recent: oryn_core::recent::Recent,
+    frecency: oryn_core::frecency::Frecency,
+    goto: Vec<PathBuf>,
+    goto_sel: Option<usize>,
     volumes: Vec<Volume>,
     _volumes_task: Option<Task<()>>,
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
@@ -254,6 +257,8 @@ impl Workspace {
             |this, _, ev: &InputEvent, window, cx| {
                 if matches!(ev, InputEvent::PressEnter { .. }) {
                     this.confirm_prompt(&ConfirmPrompt, window, cx);
+                } else if matches!(ev, InputEvent::Change) {
+                    this.refresh_goto(cx);
                 }
             },
         )
@@ -302,6 +307,9 @@ impl Workspace {
             instant: None,
             opens: std::collections::HashMap::new(),
             recent: oryn_core::recent::Recent::load(),
+            frecency: oryn_core::frecency::Frecency::load(),
+            goto: Vec::new(),
+            goto_sel: None,
             volumes: Vec::new(),
             _volumes_task: None,
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
@@ -1871,6 +1879,8 @@ impl Workspace {
             .on_action(cx.listener(Self::copy_items))
             .on_action(cx.listener(Self::paste_items))
             .on_action(cx.listener(Self::go_to_path))
+            .on_action(cx.listener(Self::open_jump))
+            .on_action(cx.listener(Self::clear_folder_history))
             .flex()
             .size_full()
             .bg(p.bg)
