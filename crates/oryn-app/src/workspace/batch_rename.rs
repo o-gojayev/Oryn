@@ -481,6 +481,9 @@ impl Workspace {
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .debug_selector(|| "batch-status".to_string())
                                         .text_size(px(12.0))
                                         .text_color(if problems > 0 || b.error.is_some() {
                                             hex(0xff6961)
@@ -492,6 +495,8 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("batch-cancel")
+                                        .debug_selector(|| "batch-cancel".to_string())
+                                        .flex_none()
                                         .role(Role::Button)
                                         .aria_label("Cancel")
                                         .px(px(16.0))
@@ -515,6 +520,7 @@ impl Workspace {
                                     div()
                                         .id("batch-apply")
                                         .debug_selector(|| "batch-apply".to_string())
+                                        .flex_none()
                                         .role(Role::Button)
                                         .aria_label("Rename")
                                         .px(px(16.0))

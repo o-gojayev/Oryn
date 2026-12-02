@@ -128,3 +128,81 @@ fn a_change_of_upper_and_lower_case_only_renames_the_file(cx: &mut TestAppContex
     );
     assert!(!on_screen(cx, window, "batch-dialog"));
 }
+
+fn long_pair(a: &std::path::Path) -> String {
+    let long = format!("a{}.txt", "~".repeat(200));
+    std::fs::write(a.join("a.txt"), "first").unwrap();
+    std::fs::write(a.join(&long), "second").unwrap();
+    long
+}
+
+fn inside(
+    inner: gpui_kit::Bounds<gpui_kit::Pixels>,
+    outer: gpui_kit::Bounds<gpui_kit::Pixels>,
+) -> bool {
+    inner.left() >= outer.left()
+        && inner.right() <= outer.right()
+        && inner.top() >= outer.top()
+        && inner.bottom() <= outer.bottom()
+}
+
+#[gpui_kit::test]
+fn the_rename_button_stays_on_screen_after_a_long_error(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let long = long_pair(&a);
+    let (window, ws) = open(cx, &a, &b);
+    mark(cx, window, &ws, &["a.txt", long.as_str()]);
+    send(cx, window, crate::actions::MultiRename);
+    set_batch_rule(
+        cx,
+        window,
+        &ws,
+        "a",
+        &format!("a{}", "~".repeat(200)),
+        false,
+    );
+    click(cx, window, "batch-apply");
+    cx.run_until_parked();
+
+    assert!(batch_error(cx, &ws).unwrap().contains(&long));
+    let dialog = bounds_of(cx, window, "batch-dialog");
+    assert!(inside(bounds_of(cx, window, "batch-apply"), dialog));
+    assert!(inside(bounds_of(cx, window, "batch-cancel"), dialog));
+    assert!(inside(bounds_of(cx, window, "batch-status"), dialog));
+}
+
+#[gpui_kit::test]
+fn a_corrected_rule_applies_after_a_long_error(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    long_pair(&a);
+    let (window, ws) = open(cx, &a, &b);
+    mark(
+        cx,
+        window,
+        &ws,
+        &["a.txt", format!("a{}.txt", "~".repeat(200)).as_str()],
+    );
+    send(cx, window, crate::actions::MultiRename);
+    set_batch_rule(
+        cx,
+        window,
+        &ws,
+        "a",
+        &format!("a{}", "~".repeat(200)),
+        false,
+    );
+    click(cx, window, "batch-apply");
+    cx.run_until_parked();
+    set_batch_rule(cx, window, &ws, "a", "z", false);
+    click(cx, window, "batch-apply");
+    cx.run_until_parked();
+
+    assert_eq!(std::fs::read_to_string(a.join("z.txt")).unwrap(), "first");
+    assert_eq!(
+        std::fs::read_to_string(a.join(format!("z{}.txt", "~".repeat(200)))).unwrap(),
+        "second"
+    );
+    assert!(!on_screen(cx, window, "batch-dialog"));
+}
