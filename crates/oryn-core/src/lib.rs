@@ -11,6 +11,7 @@ pub mod disk_space;
 pub mod eject;
 pub mod events;
 pub mod favorites;
+pub mod file_types;
 pub mod flat;
 pub mod folder_sizes;
 pub mod folder_views;

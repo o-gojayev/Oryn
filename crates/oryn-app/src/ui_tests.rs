@@ -5391,3 +5391,4 @@ mod jump;
 mod queue;
 mod scale_zoom;
 mod shelf;
+mod type_chips;
