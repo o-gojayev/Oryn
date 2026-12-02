@@ -96,6 +96,15 @@ impl TerminalView {
         view
     }
 
+    #[cfg(test)]
+    pub(crate) fn text(&self) -> String {
+        self.term
+            .renderable_content()
+            .display_iter
+            .map(|cell| cell.cell.c)
+            .collect()
+    }
+
     fn advance(&mut self, bytes: &[u8]) {
         self.parser.advance(&mut self.term, bytes);
         while let Ok(reply) = self.replies.try_recv() {
