@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The first two rows of the grid view sat closer together than the rows below them. All rows now have the same spacing.
 - The context menu and the more menu showed the Mac shift symbol on Windows and Linux (⇧F5). They now read Shift+F5, Shift+Del and Shift+F7 there, and keep the symbol on macOS.
 - In a narrow pane the list view hid the file sizes, and the dates did not line up with their header. The columns now shrink together, long dates are shortened and the size always stays visible.
+- Select All, Invert, Select by Mask and Select by Extension marked files hidden by a text filter or a type chip, so Delete, Copy or Move could act on files you could not see. They now work only on the rows you can see, in the list, Flat View and the first column of columns view. A second Select All clears only the visible marks, and marks made before the filter stay.
 - Messages about copied, renamed and selected files say "1 item" and "2 items" instead of "1 item(s)".
 - In columns view a narrow pane cut off the details panel (preview, kind, size, date) at its edge. The panel now shrinks to the width of the pane and its text stays inside, and a new folder column is scrolled into view when you select it.
 

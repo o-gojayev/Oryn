@@ -5434,6 +5434,7 @@ mod queue;
 mod rename_stem;
 mod saved_searches;
 mod scale_zoom;
+mod select_visible;
 mod shelf;
 mod spring_folders;
 mod tab_fields;
