@@ -62,8 +62,7 @@ fn host_fingerprint(host_pub: &Path) -> String {
 
 fn start_sshd(dir: &Path) -> Option<(Sshd, RemoteProfile)> {
     let sshd = Path::new("/usr/sbin/sshd");
-    let have_keygen = Command::new("ssh-keygen").arg("-V").output().is_ok();
-    if !sshd.exists() || !have_keygen {
+    if !sshd.exists() || Command::new("ssh-keygen").arg("-V").output().is_err() {
         eprintln!("skipped: sshd or ssh-keygen is not available on this machine");
         return None;
     }

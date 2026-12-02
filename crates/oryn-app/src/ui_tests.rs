@@ -2826,11 +2826,12 @@ pub(crate) fn test_server(dir: &Path) -> Option<TestServer> {
     use std::net::{TcpListener, TcpStream};
     use std::time::{Duration, Instant};
     let sshd = Path::new("/usr/sbin/sshd");
-    let have_keygen = std::process::Command::new("ssh-keygen")
-        .arg("-V")
-        .output()
-        .is_ok();
-    if !sshd.exists() || !have_keygen {
+    if !sshd.exists()
+        || std::process::Command::new("ssh-keygen")
+            .arg("-V")
+            .output()
+            .is_err()
+    {
         eprintln!("skipped: sshd or ssh-keygen is not available on this machine");
         return None;
     }
