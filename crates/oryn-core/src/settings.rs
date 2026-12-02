@@ -27,6 +27,7 @@ pub struct Settings {
     pub editor: String,
     pub open_with: Vec<String>,
     pub ui_scale: u16,
+    pub type_chips: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +51,7 @@ impl Default for Settings {
             editor: String::new(),
             open_with: Vec::new(),
             ui_scale: DEFAULT_UI_SCALE,
+            type_chips: true,
         }
     }
 }
@@ -225,5 +227,23 @@ mod tests {
             assert_eq!(loaded.ui_scale, 100, "{bad}");
             assert_eq!(loaded.tray, 2);
         }
+    }
+
+    #[test]
+    fn type_chips_are_shown_until_turned_off_and_old_files_keep_them_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        assert!(Settings::default().type_chips);
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert!(Settings::load_from(&path).type_chips);
+        let off = Settings {
+            type_chips: false,
+            ..Default::default()
+        };
+        off.save_to(&path).unwrap();
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains(r#""typeChips": false"#));
+        assert!(!Settings::load_from(&path).type_chips);
     }
 }

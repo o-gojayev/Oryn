@@ -9,6 +9,7 @@ use oryn_core::recent::now_ms;
 use oryn_core::ui::arrange::fuzzy_score;
 
 use super::Workspace;
+use super::history_list::HistoryList;
 use crate::actions::*;
 use crate::icons::icon;
 use crate::theme::{Palette, black_alpha, hex, white_alpha};
@@ -20,6 +21,7 @@ pub struct CommandPalette {
     selected: usize,
     focus: FocusHandle,
     jump: Option<Vec<PathBuf>>,
+    history: Option<HistoryList>,
 }
 
 const JUMP_ROWS: usize = 12;
@@ -59,6 +61,7 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     }),
     ("package-open", "Extract Here", "", || Box::new(ExtractHere)),
     ("clipboard", "Copy Path", "", || Box::new(CopyPath)),
+    ("clipboard", "Copy Contents", "", || Box::new(CopyContents)),
     ("clipboard", "Copy Path: Name", "", || {
         Box::new(CopyPathName)
     }),
@@ -216,6 +219,12 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("folder-clock", "Jump to Folder", "Ctrl+J", || {
         Box::new(JumpToFolder)
     }),
+    ("arrow-left", "Go Back To\u{2026}", "", || {
+        Box::new(GoBackTo)
+    }),
+    ("arrow-right", "Go Forward To\u{2026}", "", || {
+        Box::new(GoForwardTo)
+    }),
     ("trash", "Clear Folder History", "", || {
         Box::new(ClearFolderHistory)
     }),
@@ -238,7 +247,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_picker(false, window, cx);
+        self.open_picker(false, None, window, cx);
     }
 
     pub(super) fn open_jump(
@@ -247,7 +256,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_picker(true, window, cx);
+        self.open_picker(true, None, window, cx);
     }
 
     pub(super) fn clear_folder_history(
@@ -267,7 +276,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_picker(false, window, cx);
+        self.open_picker(false, None, window, cx);
         let input = self
             .palette
             .as_ref()
@@ -277,8 +286,26 @@ impl Workspace {
         input.update(cx, |s, cx| s.set_value(query.to_string(), window, cx));
     }
 
-    fn open_picker(&mut self, jump: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let hint = if jump {
+    pub(super) fn open_history_picker(
+        &mut self,
+        back: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let list = self.history_list(back, cx);
+        self.open_picker(false, Some(list), window, cx);
+    }
+
+    fn open_picker(
+        &mut self,
+        jump: bool,
+        history: Option<HistoryList>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let hint = if history.is_some() {
+            "Pick a folder with Up, Down and Enter"
+        } else if jump {
             "Type part of a folder name"
         } else {
             "Type a command, or a path to jump to"
@@ -309,6 +336,7 @@ impl Workspace {
             selected: 0,
             focus: cx.focus_handle(),
             jump: jump.then(Vec::new),
+            history,
         });
         self.refresh_jump(cx);
         cx.notify();
@@ -359,6 +387,17 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn history_picker(&self) -> Option<Vec<(PathBuf, bool)>> {
+        let list = self.palette.as_ref()?.history.as_ref()?;
+        Some(
+            list.rows
+                .iter()
+                .map(|r| (r.path.clone(), r.missing))
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
     pub fn goto_list(&self) -> Vec<PathBuf> {
         self.goto.clone()
     }
@@ -385,6 +424,15 @@ impl Workspace {
         let Some(p) = &self.palette else {
             return;
         };
+        if let Some(list) = &p.history {
+            if !list.rows.get(p.selected).is_some_and(|r| !r.missing) {
+                return;
+            }
+            let (back, steps) = (list.back, p.selected + 1);
+            self.close_palette(window, cx);
+            self.go_history(back, steps, window, cx);
+            return;
+        }
         if let Some(hits) = &p.jump {
             let Some(path) = hits.get(p.selected).cloned() else {
                 return;
@@ -410,9 +458,15 @@ impl Workspace {
     }
 
     fn step_palette(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let n = match self.palette.as_ref().and_then(|p| p.jump.as_ref()) {
-            Some(hits) => hits.len(),
-            None => self.matches(cx).len(),
+        let n = match self.palette.as_ref() {
+            Some(CommandPalette {
+                history: Some(list),
+                ..
+            }) => list.rows.len(),
+            Some(CommandPalette {
+                jump: Some(hits), ..
+            }) => hits.len(),
+            _ => self.matches(cx).len(),
         };
         if let Some(p) = &mut self.palette
             && n > 0
@@ -437,13 +491,25 @@ impl Workspace {
     pub(super) fn render_palette(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pal = self.palette.as_ref()?;
         let query = pal.input.read(cx).value().to_string();
-        let jump = expand(&query).filter(|_| pal.jump.is_none());
+        let history = pal.history.is_some();
+        let folders: Option<Vec<(PathBuf, bool)>> = match (&pal.history, &pal.jump) {
+            (Some(list), _) => Some(
+                list.rows
+                    .iter()
+                    .map(|r| (r.path.clone(), r.missing))
+                    .collect(),
+            ),
+            (None, Some(hits)) => Some(hits.iter().map(|p| (p.clone(), false)).collect()),
+            (None, None) => None,
+        };
+        let jump = expand(&query).filter(|_| folders.is_none());
         let hits = self.matches(cx);
-        let rows: Vec<AnyElement> = if let Some(found) = &pal.jump {
+        let rows: Vec<AnyElement> = if let Some(found) = &folders {
             found
                 .iter()
                 .enumerate()
-                .map(|(row, path)| {
+                .map(|(row, (path, missing))| {
+                    let missing = *missing;
                     let on = row == pal.selected;
                     let name = path
                         .file_name()
@@ -452,8 +518,14 @@ impl Workspace {
                         .into_owned();
                     let parent = path.parent().map(|d| d.display().to_string());
                     let target = path.clone();
-                    let (row_id, remove_id) =
-                        (format!("jump-row-{row}"), format!("jump-remove-{row}"));
+                    let (row_id, remove_id) = (
+                        match (history, missing) {
+                            (false, _) => format!("jump-row-{row}"),
+                            (true, false) => format!("history-row-{row}"),
+                            (true, true) => format!("history-missing-{row}"),
+                        },
+                        format!("jump-remove-{row}"),
+                    );
                     div()
                         .id(("jump", row))
                         .debug_selector(move || row_id.clone())
@@ -469,6 +541,7 @@ impl Workspace {
                         .text_size(px(13.0))
                         .cursor_pointer()
                         .text_color(if on { p.on_accent } else { p.text })
+                        .when(missing, |d| d.opacity(0.4))
                         .when(on, |d| d.bg(p.accent))
                         .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.06))))
                         .on_click(cx.listener(move |this, _, w, cx| {
@@ -496,28 +569,30 @@ impl Workspace {
                                         .children(parent),
                                 ),
                         )
-                        .child(
-                            div()
-                                .id(("jump-remove", row))
-                                .debug_selector(move || remove_id.clone())
-                                .role(Role::Button)
-                                .aria_label("Remove from history")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(22.0))
-                                .rounded(px(4.0))
-                                .hover(|s| s.bg(black_alpha(0.2)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.remove_jump(&target, cx);
-                                }))
-                                .child(icon(
-                                    "x",
-                                    12.0,
-                                    if on { p.on_accent } else { p.text_muted },
-                                )),
-                        )
+                        .when(!history, |d| {
+                            d.child(
+                                div()
+                                    .id(("jump-remove", row))
+                                    .debug_selector(move || remove_id.clone())
+                                    .role(Role::Button)
+                                    .aria_label("Remove from history")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(22.0))
+                                    .rounded(px(4.0))
+                                    .hover(|s| s.bg(black_alpha(0.2)))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.remove_jump(&target, cx);
+                                    }))
+                                    .child(icon(
+                                        "x",
+                                        12.0,
+                                        if on { p.on_accent } else { p.text_muted },
+                                    )),
+                            )
+                        })
                         .into_any_element()
                 })
                 .collect()

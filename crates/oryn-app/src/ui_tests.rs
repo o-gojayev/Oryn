@@ -5383,14 +5383,17 @@ fn cancel_stops_a_job_that_is_waiting_to_start(cx: &mut TestAppContext) {
 
 mod closed_tabs;
 mod cloud;
+mod copy_contents;
 mod copy_path;
 mod eject;
 mod flat_view;
 mod folder_sizes;
 mod folder_with_selection;
+mod history_list;
 mod home;
 mod jump;
 mod paste_file;
 mod queue;
 mod scale_zoom;
 mod shelf;
+mod type_chips;

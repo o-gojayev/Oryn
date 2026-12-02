@@ -29,6 +29,7 @@ mod batch_rename;
 mod dialog;
 mod eject;
 mod extras;
+mod history_list;
 mod home;
 mod instant;
 mod jobs;
@@ -117,6 +118,7 @@ pub struct Workspace {
     _volumes_task: Option<Task<()>>,
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
     drag_armed: bool,
+    hold: Option<Task<()>>,
 }
 
 struct Place {
@@ -236,6 +238,7 @@ impl Workspace {
             pane.update(cx, |p, cx| {
                 p.default_view = view;
                 p.auto_sizes = settings.auto_folder_sizes;
+                p.type_chips = settings.type_chips;
                 p.set_folders_on_top(settings.folders_on_top, cx);
                 if !settings.show_hidden {
                     p.show_hidden = false;
@@ -328,6 +331,7 @@ impl Workspace {
             _volumes_task: None,
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
             drag_armed: false,
+            hold: None,
         };
         if std::env::var_os("ORYN_NO_WATCH").is_none() {
             this.watch = Some(Self::start_watch(cx));
@@ -418,10 +422,12 @@ impl Workspace {
         let hidden = self.settings.show_hidden;
         let folders = self.settings.folders_on_top;
         let auto_sizes = self.settings.auto_folder_sizes;
+        let chips = self.settings.type_chips;
         let synced = self.sync.is_some().then_some(side);
         pane.update(cx, |p, cx| {
             p.sync_side = synced;
             p.auto_sizes = auto_sizes;
+            p.type_chips = chips;
             p.default_view = view;
             p.set_folders_on_top(folders, cx);
             if !hidden {
@@ -1571,18 +1577,26 @@ impl Workspace {
             .child(
                 Self::group()
                     .child(
-                        Self::tool("back", "nav-back", "Back", false, p)
-                            .when(!back, |d| d.opacity(0.45))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.with_pane(w, cx, |p, cx| p.go_back(cx))
-                            })),
+                        self.history_button(
+                            Self::tool("back", "nav-back", "Back", false, p),
+                            true,
+                            cx,
+                        )
+                        .when(!back, |d| d.opacity(0.45))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.with_pane(w, cx, |p, cx| p.go_back(cx))
+                        })),
                     )
                     .child(
-                        Self::tool("forward", "nav-forward", "Forward", false, p)
-                            .when(!fwd, |d| d.opacity(0.45))
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.with_pane(w, cx, |p, cx| p.go_forward(cx))
-                            })),
+                        self.history_button(
+                            Self::tool("forward", "nav-forward", "Forward", false, p),
+                            false,
+                            cx,
+                        )
+                        .when(!fwd, |d| d.opacity(0.45))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.with_pane(w, cx, |p, cx| p.go_forward(cx))
+                        })),
                     )
                     .child(
                         Self::tool("up", "nav-up", "Parent folder", false, p).on_click(
@@ -1820,6 +1834,11 @@ impl Workspace {
             notice.to_string()
         } else if n > 0 {
             format!("{n} of {total} selected ({}){note}", fmt_size(Some(bytes)))
+        } else if let Some(all) = pane.type_filter_total() {
+            format!(
+                "{total} of {all} items \u{2014} {}{note}",
+                fmt_size(Some(total_bytes))
+            )
         } else {
             format!(
                 "{total} items \u{2014} {}{note}",
@@ -1957,6 +1976,7 @@ impl Workspace {
             .on_action(cx.listener(Self::delete_permanently))
             .on_action(cx.listener(Self::refresh_panes))
             .on_action(cx.listener(Self::copy_path))
+            .on_action(cx.listener(Self::copy_contents))
             .on_action(cx.listener(Self::pick_path_format))
             .on_action(cx.listener(Self::copy_path_as_name))
             .on_action(cx.listener(Self::copy_path_as_stem))
@@ -2040,6 +2060,8 @@ impl Workspace {
             .on_action(cx.listener(Self::paste_as_file))
             .on_action(cx.listener(Self::go_to_path))
             .on_action(cx.listener(Self::open_jump))
+            .on_action(cx.listener(Self::go_back_to))
+            .on_action(cx.listener(Self::go_forward_to))
             .on_action(cx.listener(Self::clear_folder_history))
             .flex()
             .size_full()
