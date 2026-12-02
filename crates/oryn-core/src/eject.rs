@@ -91,7 +91,7 @@ pub fn plan(v: &Volume, os: Os, device: Option<&str>, has_udisks: bool) -> Vec<C
             let target = windows_target(&mount);
             if v.removable {
                 let script = format!(
-                    "(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{target}').InvokeVerb('Eject')"
+                    "(New-Object -ComObject Shell.Application).Namespace(17).ParseName('{target}').InvokeVerb('Eject'); Start-Sleep -Seconds 2; if (Test-Path '{target}\\') {{ [Console]::Error.WriteLine('The drive is still in use'); exit 1 }}"
                 );
                 vec![Cmd::new("powershell", &["-NoProfile", "-Command", &script])]
             } else {
@@ -253,7 +253,7 @@ mod tests {
 
     #[test]
     fn windows_ejects_removable_and_disconnects_network_drives() {
-        let script = "(New-Object -ComObject Shell.Application).Namespace(17).ParseName('E:').InvokeVerb('Eject')";
+        let script = "(New-Object -ComObject Shell.Application).Namespace(17).ParseName('E:').InvokeVerb('Eject'); Start-Sleep -Seconds 2; if (Test-Path 'E:\\') { [Console]::Error.WriteLine('The drive is still in use'); exit 1 }";
         assert_eq!(
             plan(&vol("E:\\", true, false), Os::Windows, None, false),
             [cmd("powershell", &["-NoProfile", "-Command", script])]
