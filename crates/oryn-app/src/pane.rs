@@ -19,6 +19,7 @@ use oryn_core::format::{fmt_count, fmt_size, list_date_text, rfc3339_millis, row
 use oryn_core::history;
 use oryn_core::links::LinkState;
 use oryn_core::services::remote::mount;
+use oryn_core::spring::{Delay, SpringTimer};
 pub use oryn_core::ui::arrange::ViewMode;
 use oryn_core::ui::arrange::{
     ArrangeEntry, FoldersOnTop, SortField, SortOrder, arrange, short_extension,
@@ -147,6 +148,14 @@ impl Entry for Row {
     }
 }
 
+struct Spring {
+    timer: SpringTimer,
+    enabled: bool,
+    delay: Delay,
+    task: Option<Task<()>>,
+    origin: Option<(PathBuf, usize)>,
+}
+
 pub enum PaneEvent {
     ContextMenu(Point<Pixels>, bool),
     Drop { paths: Vec<PathBuf>, dir: PathBuf },
@@ -156,8 +165,7 @@ pub enum PaneEvent {
 
 #[derive(Clone)]
 pub struct DragItem {
-    source: WeakEntity<FilePane>,
-    dir: PathBuf,
+    paths: Vec<PathBuf>,
     name: SharedString,
     is_dir: bool,
 }
@@ -165,8 +173,7 @@ pub struct DragItem {
 impl DragItem {
     pub(crate) fn of(path: &Path, is_dir: bool) -> Self {
         Self {
-            source: WeakEntity::new_invalid(),
-            dir: path.parent().unwrap_or(Path::new("")).to_path_buf(),
+            paths: vec![path.to_path_buf()],
             name: path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -177,14 +184,8 @@ impl DragItem {
         }
     }
 
-    pub(crate) fn paths(&self, cx: &App) -> Vec<PathBuf> {
-        if let Some(pane) = self.source.upgrade() {
-            let pane = pane.read(cx);
-            if pane.marked_in(&self.dir, &self.name) {
-                return pane.targets();
-            }
-        }
-        vec![self.dir.join(self.name.as_ref())]
+    pub(crate) fn paths(&self) -> Vec<PathBuf> {
+        self.paths.clone()
     }
 }
 
@@ -439,6 +440,23 @@ fn git_badge(mark: char) -> AnyElement {
         .into_any_element()
 }
 
+pub(crate) fn spring_pulse(name: &str, accent: Hsla) -> AnyElement {
+    let name = name.to_string();
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(px(8.0))
+        .debug_selector(move || format!("spring-pulse-{name}"))
+        .with_animation(
+            "spring-pulse",
+            Animation::new(Duration::from_millis(500))
+                .repeat()
+                .with_easing(pulsating_between(0.1, 0.45)),
+            move |d, t| d.bg(with_alpha(accent, t)),
+        )
+        .into_any_element()
+}
+
 fn cloud_badge(row: &Row, p: &Palette) -> Option<AnyElement> {
     let name = row.name.clone();
     match row.cloud {
@@ -550,6 +568,7 @@ pub struct FilePane {
     flat_cap: usize,
     flat_throttle: Duration,
     flat_applies: usize,
+    spring: Spring,
 }
 
 const SIZING_PARALLEL: usize = 3;
@@ -621,6 +640,13 @@ impl FilePane {
             flat_cap: flat::CAP,
             flat_throttle: FLAT_THROTTLE,
             flat_applies: 0,
+            spring: Spring {
+                timer: SpringTimer::default(),
+                enabled: true,
+                delay: Delay::Normal,
+                task: None,
+                origin: None,
+            },
         };
         pane.load(path, None, cx);
         pane
@@ -1760,10 +1786,14 @@ impl FilePane {
         }
     }
 
-    fn drag_item(&self, dir: PathBuf, row: &Row, cx: &Context<Self>) -> DragItem {
+    fn drag_item(&self, dir: PathBuf, row: &Row) -> DragItem {
+        let paths = if self.marked_in(&dir, &row.name) {
+            self.targets()
+        } else {
+            vec![dir.join(row.name.as_ref())]
+        };
         DragItem {
-            source: cx.entity().downgrade(),
-            dir,
+            paths,
             name: row.name.clone(),
             is_dir: row.is_dir,
         }
@@ -1775,7 +1805,7 @@ impl FilePane {
         _: &mut Window,
         cx: &mut App,
     ) -> Entity<DragPreview> {
-        let n = item.paths(cx).len();
+        let n = item.paths.len();
         let label: SharedString = if n > 1 {
             format!("{n} items").into()
         } else {
@@ -1788,8 +1818,68 @@ impl FilePane {
         })
     }
 
+    pub fn set_spring(&mut self, enabled: bool, delay: Delay, cx: &mut Context<Self>) {
+        self.spring.enabled = enabled;
+        self.spring.delay = delay;
+        if !enabled {
+            self.spring_end(cx);
+        }
+    }
+
+    pub fn spring_target(&self) -> Option<&Path> {
+        self.spring.timer.target()
+    }
+
+    pub(crate) fn spring_move(&mut self, dir: &Path, inside: bool, cx: &mut Context<Self>) {
+        if !inside {
+            if self.spring.timer.leave(dir) {
+                self.spring.task = None;
+                cx.notify();
+            }
+            return;
+        }
+        if !self.spring.enabled || !self.spring.timer.hover(dir) {
+            return;
+        }
+        let wait = self.spring.delay.duration();
+        self.spring.task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| this.spring_open(cx)).ok();
+        }));
+        cx.notify();
+    }
+
+    fn spring_open(&mut self, cx: &mut Context<Self>) {
+        self.spring.task = None;
+        if let Some(dir) = self.spring.timer.take()
+            && cx.has_active_drag()
+        {
+            let from = (self.destination().to_path_buf(), self.back.len());
+            self.spring.origin.get_or_insert(from);
+            self.navigate(dir, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn spring_end(&mut self, cx: &mut Context<Self>) {
+        self.spring.timer.clear();
+        self.spring.task = None;
+        self.spring.origin = None;
+        cx.notify();
+    }
+
+    pub fn spring_cancel(&mut self, cx: &mut Context<Self>) {
+        let origin = self.spring.origin.take();
+        self.spring_end(cx);
+        if let Some((path, depth)) = origin {
+            self.back.truncate(depth);
+            self.forward.clear();
+            self.load(path, None, cx);
+        }
+    }
+
     fn drop_into(&mut self, dir: PathBuf, item: &DragItem, cx: &mut Context<Self>) {
-        let paths: Vec<PathBuf> = item.paths(cx).into_iter().filter(|p| p != &dir).collect();
+        let paths: Vec<PathBuf> = item.paths().into_iter().filter(|p| p != &dir).collect();
         if !paths.is_empty() {
             cx.emit(PaneEvent::Drop { paths, dir });
         }
@@ -2455,21 +2545,27 @@ impl FilePane {
                 }),
             )
             .when(!row.is_parent, |d| {
-                d.on_drag(
-                    self.drag_item(self.path.clone(), row, cx),
-                    Self::drag_preview,
-                )
+                d.on_drag(self.drag_item(self.path.clone(), row), Self::drag_preview)
             })
             .when(row.is_dir && !row.is_parent, |d| {
                 let dir = self.path.join(row.name.as_ref());
+                let armed = self.spring_target() == Some(dir.as_path());
+                let watch = dir.clone();
                 d.drag_over::<DragItem>(|s, _, _, cx| {
                     let p = palette(cx);
                     s.bg(with_alpha(p.accent, 0.35))
                 })
+                .on_drag_move::<DragItem>(cx.listener(
+                    move |this, ev: &DragMoveEvent<DragItem>, _, cx| {
+                        let inside = ev.bounds.contains(&ev.event.position);
+                        this.spring_move(&watch, inside, cx);
+                    },
+                ))
                 .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
                     cx.stop_propagation();
                     this.drop_into(dir.clone(), item, cx);
                 }))
+                .when(armed, |d| d.child(spring_pulse(&row.name, p.accent)))
             })
             .relative()
             .children(cloud_badge(row, p).map(|badge| {
@@ -2642,10 +2738,7 @@ impl FilePane {
                     cx.emit(PaneEvent::ContextMenu(ev.position, true));
                 }),
             )
-            .on_drag(
-                self.drag_item(col.path.clone(), row, cx),
-                Self::drag_preview,
-            )
+            .on_drag(self.drag_item(col.path.clone(), row), Self::drag_preview)
             .child(file_icon(&row.name, row.is_dir, false, p))
             .child(
                 div()
@@ -2898,21 +2991,27 @@ impl FilePane {
                 }),
             )
             .when(!row.is_parent, |d| {
-                d.on_drag(
-                    self.drag_item(self.path.clone(), row, cx),
-                    Self::drag_preview,
-                )
+                d.on_drag(self.drag_item(self.path.clone(), row), Self::drag_preview)
             })
             .when(row.is_dir && !row.is_parent, |d| {
                 let dir = self.path.join(row.name.as_ref());
+                let armed = self.spring_target() == Some(dir.as_path());
+                let watch = dir.clone();
                 d.drag_over::<DragItem>(|s, _, _, cx| {
                     let p = palette(cx);
                     s.bg(with_alpha(p.accent, 0.35))
                 })
+                .on_drag_move::<DragItem>(cx.listener(
+                    move |this, ev: &DragMoveEvent<DragItem>, _, cx| {
+                        let inside = ev.bounds.contains(&ev.event.position);
+                        this.spring_move(&watch, inside, cx);
+                    },
+                ))
                 .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
                     cx.stop_propagation();
                     this.drop_into(dir.clone(), item, cx);
                 }))
+                .when(armed, |d| d.child(spring_pulse(&row.name, p.accent)))
             })
             .child(
                 div()

@@ -5399,4 +5399,5 @@ mod queue;
 mod saved_searches;
 mod scale_zoom;
 mod shelf;
+mod spring_folders;
 mod type_chips;
