@@ -2,7 +2,6 @@ use std::fs;
 
 use super::*;
 
-#[cfg(unix)]
 #[gpui_kit::test]
 fn deleting_a_name_with_a_trailing_space_keeps_its_neighbour(cx: &mut TestAppContext) {
     let _serial = serial();
@@ -18,7 +17,6 @@ fn deleting_a_name_with_a_trailing_space_keeps_its_neighbour(cx: &mut TestAppCon
     assert!(!a.join("report ").exists());
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
 fn deleting_a_name_ending_in_a_backslash_keeps_the_name_without_it(cx: &mut TestAppContext) {
     let _serial = serial();
