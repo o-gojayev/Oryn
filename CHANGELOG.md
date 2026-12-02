@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The Sync browsing button in the title bar showed an empty square, and some commands had no icon: File History, Empty Folders and System Stats in the tools list, and Open With, Open in Editor, Set Editor, Add Bookmark, Paste as File, Eject and Flat View in menus and the command palette. They now show their icons on every system.
+
 ## [0.0.14] - 2026-12-02
 
 ### Added
