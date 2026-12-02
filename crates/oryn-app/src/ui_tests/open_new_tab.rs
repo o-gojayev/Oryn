@@ -23,20 +23,20 @@ fn tab_at(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> usize {
     cx.update(|cx| ws.read(cx).tab_index(0))
 }
 
-fn middle_click(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
+fn press(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str, button: MouseButton) {
     let at = bounds_of(cx, window, sel).center();
     let mut v = VisualTestContext::from_window(window, cx);
-    v.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
-    v.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+    v.simulate_mouse_down(at, button, Modifiers::none());
+    v.simulate_mouse_up(at, button, Modifiers::none());
     v.run_until_parked();
 }
 
+fn middle_click(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
+    press(cx, window, sel, MouseButton::Middle);
+}
+
 fn right_click(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
-    let at = bounds_of(cx, window, sel).center();
-    let mut v = VisualTestContext::from_window(window, cx);
-    v.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
-    v.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
-    v.run_until_parked();
+    press(cx, window, sel, MouseButton::Right);
 }
 
 fn run_palette_command(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
@@ -374,4 +374,31 @@ pub(crate) fn middle_click_on_a_bookmark_of_a_file_or_a_gone_folder_opens_nothin
     middle_click(cx, window, "bookmark-0");
     middle_click(cx, window, "bookmark-1");
     assert_eq!(tab_paths(cx, &ws), vec![root.clone()]);
+}
+
+#[gpui_kit::test]
+pub(crate) fn a_side_button_opens_and_closes_no_tab(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, root) = tree();
+    let other = tempfile::tempdir().unwrap();
+    Bookmarks {
+        list: vec![Bookmark {
+            name: "Why".into(),
+            dir: root.join("y"),
+            item: None,
+        }],
+    }
+    .save();
+    let (window, ws) = open(cx, &root, other.path());
+    send(cx, window, NewTab);
+    let side = MouseButton::Navigate(gpui_kit::NavigationDirection::Forward);
+    for sel in ["row-x", "fav-0", "bookmark-0", "tab-0"] {
+        press(cx, window, sel, side);
+    }
+    send(cx, window, ViewGrid);
+    press(cx, window, "row-x", side);
+    send(cx, window, ViewColumns);
+    press(cx, window, "col-0-x", side);
+    assert_eq!(tab_paths(cx, &ws), [root.clone(), root.clone()]);
+    assert_eq!(tab_at(cx, &ws), 1);
 }
