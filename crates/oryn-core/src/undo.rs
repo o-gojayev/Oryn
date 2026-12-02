@@ -7,6 +7,7 @@ use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
 use crate::batch::Progress;
+use crate::links::{make_link, remove_link};
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
 
@@ -199,6 +200,11 @@ pub enum Change {
         folder: bool,
         stamp: u64,
     },
+    Linked {
+        target: PathBuf,
+        link: PathBuf,
+        stamp: u64,
+    },
     #[cfg(not(target_os = "macos"))]
     Trashed {
         path: PathBuf,
@@ -238,6 +244,15 @@ impl Change {
         })
     }
 
+    pub fn linked(target: &Path, link: &Path) -> Option<Change> {
+        let stamp = stamp(link)?;
+        Some(Change::Linked {
+            target: target.to_path_buf(),
+            link: link.to_path_buf(),
+            stamp,
+        })
+    }
+
     #[cfg(target_os = "macos")]
     pub fn trashed(_path: &Path) -> Option<Change> {
         None
@@ -269,6 +284,7 @@ impl Change {
             }
             Change::Copied { dst, dst_stamp, .. } => expect_stamp(dst, *dst_stamp),
             Change::Created { path, stamp, .. } => expect_stamp(path, *stamp),
+            Change::Linked { link, stamp, .. } => expect_stamp(link, *stamp),
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, since, .. } => {
                 expect_free(path)?;
@@ -290,6 +306,7 @@ impl Change {
             }
             Change::Copied { dst, .. } => remove(dst, false)?,
             Change::Created { path, .. } => remove(path, false)?,
+            Change::Linked { link, .. } => remove_link(link).map_err(|e| e.to_string())?,
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, since, .. } => trash_restore(path, *since)?,
         }
@@ -309,6 +326,7 @@ impl Change {
                 expect_free(dst)
             }
             Change::Created { path, .. } => expect_free(path),
+            Change::Linked { link, .. } => expect_free(link),
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, stamp, .. } => expect_stamp(path, *stamp),
         }
@@ -345,6 +363,14 @@ impl Change {
                     fs::File::create_new(&*path).map_err(|e| e.to_string())?;
                 }
                 *stamp = stamp_now(path)?;
+            }
+            Change::Linked {
+                target,
+                link,
+                stamp,
+            } => {
+                make_link(target, link)?;
+                *stamp = stamp_now(link)?;
             }
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, since, .. } => {
@@ -791,6 +817,37 @@ mod tests {
         j.redo().unwrap();
         j.redo().unwrap();
         assert!(dir.is_dir() && file.is_file());
+    }
+
+    #[test]
+    fn a_link_is_removed_and_made_again_and_its_target_stays() {
+        let t = tmp();
+        let (dir, file) = (t.path().join("d"), t.path().join("f.txt"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("inside"), "x").unwrap();
+        fs::write(&file, "x").unwrap();
+        let (ld, lf) = (t.path().join("d link"), t.path().join("f link.txt"));
+        if make_link(&dir, &ld).is_err() {
+            return;
+        }
+        make_link(&file, &lf).unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "Link to 2 items",
+            vec![
+                Change::linked(&dir, &ld).unwrap(),
+                Change::linked(&file, &lf).unwrap(),
+            ],
+        );
+        j.undo().unwrap();
+        assert!(ld.symlink_metadata().is_err() && lf.symlink_metadata().is_err());
+        assert!(dir.join("inside").exists() && file.exists());
+        j.redo().unwrap();
+        assert_eq!(fs::read_link(&ld).unwrap(), dir);
+        assert_eq!(fs::read_link(&lf).unwrap(), file);
+        fs::remove_file(&lf).unwrap();
+        fs::write(&lf, "not a link").unwrap();
+        assert!(j.undo().is_err());
     }
 
     #[test]

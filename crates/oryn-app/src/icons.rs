@@ -109,6 +109,8 @@ gpui_kit::assets::icon_assets!(
         SquareTerminal,
         Check,
         Cloud,
+        CornerUpRight,
+        Link,
         Music,
         Play,
         Pause

@@ -38,6 +38,10 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("copy-plus", "Duplicate", "Shift+F5", || {
         Box::new(DuplicateItems)
     }),
+    ("link", "Make Link", "", || Box::new(MakeLink)),
+    ("corner-up-right", "Show Link Target", "", || {
+        Box::new(ShowLinkTarget)
+    }),
     ("pencil", "Rename", "F2", || Box::new(RenameItem)),
     ("text-cursor-input", "Batch Rename", "Ctrl+M", || {
         Box::new(MultiRename)
