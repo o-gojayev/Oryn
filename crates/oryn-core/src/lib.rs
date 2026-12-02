@@ -4,6 +4,7 @@ pub mod archive;
 pub mod batch;
 pub mod bookmarks;
 pub mod clash;
+pub mod closed_tabs;
 pub mod cloud;
 pub mod compare;
 pub mod disk_space;
