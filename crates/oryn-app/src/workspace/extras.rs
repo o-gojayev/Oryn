@@ -166,13 +166,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.picked_search.take() else {
-            return;
-        };
-        let Some(name) = self.saved_searches.list.get(index).map(|s| s.name.clone()) else {
-            return;
-        };
-        self.open_dialog(Dialog::RenameSearch { index }, &name, window, cx);
+        let picked = self.picked_search.take().and_then(|index| {
+            let saved = self.saved_searches.list.get(index)?;
+            Some((index, saved.name.clone()))
+        });
+        picked.into_iter().for_each(|(index, name)| {
+            self.open_dialog(Dialog::RenameSearch { index }, &name, window, cx)
+        });
     }
 
     pub(super) fn edit_saved_search(
@@ -181,9 +181,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(index) = self.picked_search.take() {
-            self.open_saved_search(index, false, window, cx);
-        }
+        let picked = self.picked_search.take();
+        picked
+            .into_iter()
+            .for_each(|index| self.open_saved_search(index, false, window, cx));
     }
 
     pub(super) fn remove_saved_search(
@@ -192,10 +193,10 @@ impl Workspace {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(index) = self.picked_search.take() else {
-            return;
-        };
-        self.saved_searches.remove(index);
+        let picked = self.picked_search.take();
+        picked
+            .into_iter()
+            .for_each(|index| self.saved_searches.remove(index));
         self.saved_searches.save();
         cx.notify();
     }

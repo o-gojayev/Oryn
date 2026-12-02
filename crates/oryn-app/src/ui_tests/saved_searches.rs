@@ -296,3 +296,29 @@ fn the_searches_section_plus_opens_the_search_panel(cx: &mut TestAppContext) {
         Some(ToolKind::Search)
     );
 }
+
+#[gpui_kit::test]
+fn a_rename_to_a_name_in_use_keeps_the_prompt_and_the_old_name(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = folder();
+    let (window, ws) = open(cx, &a, &b);
+    recent_texts(cx, window, &ws);
+    click(cx, window, "save-search");
+    click(cx, window, "dialog-Save");
+    assert_eq!(saved(cx, &ws).len(), 2);
+    send(cx, window, crate::actions::CancelPrompt);
+
+    right_click(cx, window, "saved-search-1");
+    click(cx, window, "menu-Rename\u{2026}");
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.set_dialog_value("RECENT texts", w, cx))
+    })
+    .unwrap();
+    click(cx, window, "dialog-Rename");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("rename-search"));
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some("A saved search named \u{201c}RECENT texts\u{201d} already exists.")
+    );
+    assert_eq!(saved(cx, &ws)[1].name, "txt");
+}

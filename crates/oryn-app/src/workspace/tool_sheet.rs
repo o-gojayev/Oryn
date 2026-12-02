@@ -163,13 +163,12 @@ impl Workspace {
             return;
         };
         self.open_tool(ToolKind::Search, window, cx);
-        if let Some(tool) = self
+        let tool = self
             .tool
             .as_ref()
-            .and_then(|t| t.view::<search::SearchTool>())
-        {
-            tool.update(cx, |t, cx| t.load(&search, run, window, cx));
-        }
+            .and_then(|t| t.view::<search::SearchTool>());
+        tool.into_iter()
+            .for_each(|tool| tool.update(cx, |t, cx| t.load(&search, run, window, cx)));
     }
 
     fn close_tool(&mut self, window: &mut Window, cx: &mut Context<Self>) {

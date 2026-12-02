@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::input::InputState;
 use oryn_core::format::fmt_size;
-use oryn_core::saved_searches::{RESULT_LIMIT, SavedSearch};
+use oryn_core::saved_searches::SavedSearch;
 use oryn_core::tools::find::{Hit, find};
 use parking_lot::Mutex;
 
@@ -140,9 +140,7 @@ impl SearchTool {
                 let n = t.hits.lock().len();
                 t.status = Some(match res {
                     Ok(_) if n == 0 => ("Nothing found.".into(), false),
-                    Ok(_) if n >= RESULT_LIMIT => {
-                        ("Showing the first 5,000 matches.".into(), false)
-                    }
+                    Ok(_) if n >= 5000 => ("Showing the first 5,000 matches.".into(), false),
                     Ok(_) => (
                         format!("{n} match{}.", if n == 1 { "" } else { "es" }),
                         false,

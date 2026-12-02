@@ -7,7 +7,7 @@ use crate::bookmarks::check_name;
 use crate::tools::filter::{parse_modified_at, parse_size};
 use crate::tools::find::FindQuery;
 
-pub const RESULT_LIMIT: usize = 5000;
+const RESULT_LIMIT: usize = 5000;
 
 const BLANK: &str = "Type a name, some text, a size or a date to search for.";
 
