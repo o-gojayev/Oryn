@@ -1,3 +1,4 @@
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -340,7 +341,7 @@ impl Workspace {
                         .child(
                             div()
                                 .id("tool-body")
-                                .track_focus(&host.focus)
+                                .focus_trap("tool", &host.focus)
                                 .flex_1()
                                 .min_w_0()
                                 .h_full()
