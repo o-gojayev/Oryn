@@ -51,6 +51,7 @@ impl Recent {
         };
         match serde_json::from_str::<Vec<Entry>>(&text) {
             Ok(mut entries) => {
+                entries.sort_by_key(|e| std::cmp::Reverse(e.at));
                 entries.truncate(LIMIT);
                 Self { entries }
             }
@@ -84,8 +85,9 @@ impl Recent {
             return;
         }
         self.entries.retain(|e| e.path.as_path() != path);
+        let place = self.entries.partition_point(|e| e.at > at);
         self.entries.insert(
-            0,
+            place,
             Entry {
                 path: path.to_path_buf(),
                 kind,
@@ -234,6 +236,37 @@ mod tests {
     }
 
     #[test]
+    fn out_of_order_timestamps_still_list_newest_first_and_the_cap_drops_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            touch(dir.path(), "a"),
+            touch(dir.path(), "b"),
+            touch(dir.path(), "c"),
+        );
+        let mut recent = Recent::default();
+        recent.push(&a, RecentKind::File, Reason::Opened, 2000);
+        recent.push(&c, RecentKind::File, Reason::Changed, 3000);
+        recent.push(&b, RecentKind::File, Reason::Opened, 1000);
+        assert_eq!(names(&recent.files()), ["c", "a", "b"]);
+
+        let mut full = Recent::default();
+        for n in 1..=200 {
+            full.push(
+                Path::new(&format!("item{n}")),
+                RecentKind::File,
+                Reason::Opened,
+                n,
+            );
+        }
+        full.push(Path::new("older"), RecentKind::File, Reason::Opened, 0);
+        assert_eq!(full.len(), 200);
+        assert!(full.entries.iter().all(|e| e.path != Path::new("older")));
+        full.push(Path::new("tie"), RecentKind::File, Reason::Opened, 200);
+        assert_eq!(full.entries[0].path, Path::new("tie"));
+        assert_eq!(full.entries[1].path, Path::new("item200"));
+    }
+
+    #[test]
     fn clear_empties_the_store() {
         let dir = tempfile::tempdir().unwrap();
         let mut recent = Recent::default();
@@ -288,7 +321,8 @@ mod tests {
         recent.save_to(&path).unwrap();
         let loaded = Recent::load_from(&path);
         assert_eq!(loaded.len(), 200);
-        assert_eq!(loaded.entries[0].path, Path::new("item0"));
+        assert_eq!(loaded.entries[0].path, Path::new("item200"));
+        assert_eq!(loaded.entries[199].path, Path::new("item1"));
     }
 
     #[test]
