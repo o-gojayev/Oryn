@@ -745,7 +745,7 @@ impl FilePane {
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |this, cx| {
             while let Some(mut batch) = rx.next().await {
-                while let Ok(Some(more)) = rx.try_next() {
+                while let Ok(more) = rx.try_recv() {
                     batch.extend(more);
                 }
                 let _ = this.update(cx, |p, cx| p.add_flat(batch, cx));
