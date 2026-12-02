@@ -1811,7 +1811,7 @@ impl FilePane {
         let in_columns = self.view == ViewMode::Columns && ci > 0;
         match self.columns.get_mut(ci) {
             Some(col) if in_columns => (&col.rows, &mut col.selection),
-            _ => (&self.all_rows, &mut self.selection),
+            _ => (&self.rows, &mut self.selection),
         }
     }
 
@@ -2585,7 +2585,7 @@ impl FilePane {
         let (rows, selection) = self.marks_mut();
         let sum = selection.summary(rows);
         if sum.sel_count == sum.total_files + sum.total_dirs {
-            selection.clear();
+            selection.deselect_all(rows);
         } else {
             selection.select_all(rows);
         }

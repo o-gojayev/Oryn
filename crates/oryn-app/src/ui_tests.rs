@@ -5404,6 +5404,7 @@ mod pinned_tabs;
 mod queue;
 mod saved_searches;
 mod scale_zoom;
+mod select_visible;
 mod shelf;
 mod spring_folders;
 mod type_chips;
