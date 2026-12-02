@@ -336,6 +336,7 @@ fn tag_dots(tags: &[String], cx: &App) -> AnyElement {
 }
 
 pub struct FilePane {
+    thumbs: crate::thumbs::Thumbs,
     pub path: PathBuf,
     pub rows: Vec<Row>,
     all_rows: Vec<Row>,
@@ -384,6 +385,11 @@ struct Bench {
 impl FilePane {
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut pane = Self {
+            thumbs: crate::thumbs::Thumbs::new(
+                oryn_core::services::fs_config::data_dir()
+                    .ok()
+                    .map(|d| oryn_core::thumbs::dir_under(&d)),
+            ),
             path: PathBuf::new(),
             rows: Vec::new(),
             all_rows: Vec::new(),
@@ -1567,6 +1573,76 @@ impl FilePane {
             )
     }
 
+    fn thumb_key(&self, row: &Row, dir: &Path, edge: u32) -> Option<oryn_core::thumbs::Key> {
+        (!row.is_dir && !row.is_parent)
+            .then(|| {
+                crate::thumbs::key_for(&dir.join(row.name.as_ref()), row.size, row.mtime_ms, edge)
+            })
+            .flatten()
+    }
+
+    fn ready_thumb(
+        &self,
+        row: &Row,
+        dir: &Path,
+        edge: u32,
+    ) -> Option<std::sync::Arc<gpui_kit::RenderImage>> {
+        self.thumb_key(row, dir, edge)
+            .and_then(|k| self.thumbs.ready(&k))
+    }
+
+    fn want_grid_thumbs(
+        &mut self,
+        lines: std::ops::Range<usize>,
+        cols: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let keys: Vec<_> = lines
+            .flat_map(|line| line * cols..((line + 1) * cols).min(self.rows.len()))
+            .filter_map(|ix| self.thumb_key(&self.rows[ix], &self.path, crate::thumbs::GRID_EDGE))
+            .collect();
+        self.thumbs.want(keys);
+        self.start_thumbs(cx);
+    }
+
+    fn want_inspector_thumb(&mut self, cx: &mut Context<Self>) {
+        let keys: Vec<_> = self
+            .columns
+            .last()
+            .and_then(|c| {
+                c.selected()
+                    .and_then(|r| self.thumb_key(r, &c.path, crate::thumbs::INSPECTOR_EDGE))
+            })
+            .into_iter()
+            .collect();
+        self.thumbs.want(keys);
+        self.start_thumbs(cx);
+    }
+
+    fn start_thumbs(&mut self, cx: &mut Context<Self>) {
+        while let Some(key) = self.thumbs.next() {
+            let dir = self.thumbs.dir().map(Path::to_path_buf);
+            let job = key.clone();
+            cx.spawn(async move |this, cx| {
+                let loaded = cx
+                    .background_spawn(async move { crate::thumbs::load(&job, dir.as_deref()) })
+                    .await;
+                this.update(cx, |pane, cx| {
+                    pane.thumbs.finish(key, loaded);
+                    pane.start_thumbs(cx);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn thumb_pixel(&self, path: &Path) -> Option<[u8; 4]> {
+        self.thumbs.pixel(path)
+    }
+
     fn render_tile(
         &self,
         ix: usize,
@@ -1644,11 +1720,11 @@ impl FilePane {
                 }))
             })
             .child(thumbnail(
-                &self.path.join(row.name.as_ref()),
                 &row.name,
                 row.is_dir || row.is_parent,
                 36.0,
                 44.0,
+                self.ready_thumb(row, &self.path, crate::thumbs::GRID_EDGE),
                 p,
             ))
             .child(
@@ -1703,6 +1779,7 @@ impl FilePane {
                     cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                         let p = palette(cx);
                         let active = this.focus.contains_focused(window, cx);
+                        this.want_grid_thumbs(range.clone(), cols, cx);
                         range
                             .map(|line| {
                                 let start = line * cols;
@@ -1910,11 +1987,11 @@ impl FilePane {
                     .items_center()
                     .justify_center()
                     .child(thumbnail(
-                        &dir.join(row.name.as_ref()),
                         &row.name,
                         false,
                         48.0,
                         120.0,
+                        self.ready_thumb(row, dir, crate::thumbs::INSPECTOR_EDGE),
                         p,
                     )),
             )
@@ -2119,6 +2196,9 @@ impl FilePane {
 impl Render for FilePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.bench_tick(window);
+        if self.view == ViewMode::Columns {
+            self.want_inspector_thumb(cx);
+        }
         let p = palette(cx);
         let active = self.focus.contains_focused(window, cx);
         let highlight = active && self.dual;

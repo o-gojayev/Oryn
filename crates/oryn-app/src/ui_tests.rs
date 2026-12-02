@@ -2985,3 +2985,92 @@ fn pasting_local_items_into_a_server_folder_uploads_them(cx: &mut TestAppContext
     assert_eq!(notice_of(cx, &ws, 1).as_deref(), Some(SERVER_NO_CHANGES));
     oryn_core::services::remote::mount::unmount(&id);
 }
+
+fn solid_png(path: &std::path::Path, w: u32, h: u32, rgb: [u8; 3]) {
+    image::RgbaImage::from_pixel(w, h, image::Rgba([rgb[0], rgb[1], rgb[2], 255]))
+        .save(path)
+        .unwrap();
+}
+
+fn thumb_pixel(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+    path: &std::path::Path,
+) -> Option<[u8; 4]> {
+    cx.update(|cx| ws.read(cx).pane_at(0).read(cx).thumb_pixel(path))
+}
+
+fn grid_thumb_key(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+    path: &std::path::Path,
+) -> oryn_core::thumbs::Key {
+    let name = path.file_name().unwrap().to_string_lossy().to_string();
+    let row = cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(0);
+        let pane = pane.read(cx);
+        pane.rows
+            .iter()
+            .find(|r| r.name.as_ref() == name)
+            .cloned()
+            .unwrap()
+    });
+    oryn_core::thumbs::Key {
+        path: path.to_path_buf(),
+        len: row.size.unwrap(),
+        mtime_ms: row.mtime_ms,
+        edge: crate::thumbs::GRID_EDGE,
+    }
+}
+
+#[gpui_kit::test]
+fn grid_thumbnails_arrive_from_disk_cache_and_refresh_on_change(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let red = a.join("red.png");
+    let blue = a.join("blue.png");
+    solid_png(&red, 800, 600, [255, 0, 0]);
+    solid_png(&blue, 640, 480, [0, 0, 255]);
+    let tiny = a.join("tiny.png");
+    solid_png(&tiny, 16, 16, [0, 255, 255]);
+    let broken = a.join("broken.png");
+    std::fs::write(&broken, b"not a picture").unwrap();
+    let cache = oryn_core::thumbs::dir_under(data_dir());
+    let cache_store = oryn_core::thumbs::Cache::new(&cache, oryn_core::thumbs::CAP_BYTES);
+
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ViewGrid);
+    frame(cx, window);
+    cx.run_until_parked();
+    frame(cx, window);
+    assert_eq!(thumb_pixel(cx, &ws, &red), Some([255, 0, 0, 255]));
+    assert_eq!(thumb_pixel(cx, &ws, &blue), Some([0, 0, 255, 255]));
+    assert_eq!(thumb_pixel(cx, &ws, &tiny), Some([0, 255, 255, 255]));
+    assert_eq!(thumb_pixel(cx, &ws, &broken), None);
+    let red_key = grid_thumb_key(cx, &ws, &red);
+    assert!(cache_store.path_of(&red_key).exists());
+    assert!(
+        cache_store
+            .path_of(&grid_thumb_key(cx, &ws, &blue))
+            .exists()
+    );
+
+    solid_png(&cache_store.path_of(&red_key), 4, 4, [0, 255, 0]);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ViewGrid);
+    frame(cx, window);
+    cx.run_until_parked();
+    frame(cx, window);
+    assert_eq!(thumb_pixel(cx, &ws, &red), Some([0, 255, 0, 255]));
+
+    solid_png(&red, 300, 200, [255, 255, 0]);
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ViewGrid);
+    frame(cx, window);
+    cx.run_until_parked();
+    frame(cx, window);
+    assert_eq!(thumb_pixel(cx, &ws, &red), Some([255, 255, 0, 255]));
+    let new_key = grid_thumb_key(cx, &ws, &red);
+    assert_ne!(new_key, red_key);
+    assert!(cache_store.path_of(&new_key).exists());
+}

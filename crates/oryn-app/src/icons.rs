@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use gpui_kit::*;
 use oryn_core::icons::{icon_color, icon_key};
@@ -18,38 +19,23 @@ pub fn oryn_icon(name: &str, size: f32, color: Hsla) -> Svg {
 }
 
 pub fn thumbnail(
-    path: &std::path::Path,
     name: &str,
     is_dir: bool,
     size: f32,
     image: f32,
+    ready: Option<Arc<RenderImage>>,
     p: &Palette,
 ) -> AnyElement {
-    let raster = matches!(
-        oryn_core::preview::extension(path).as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp"
-    );
-    let small = raster && std::fs::metadata(path).is_ok_and(|m| m.len() < 40 * 1024 * 1024);
-    if is_dir || !small {
-        return file_icon(name, is_dir, false, p)
+    match ready {
+        Some(ready) if !is_dir => img(ready)
+            .size(px(image))
+            .rounded(px(4.0))
+            .object_fit(ObjectFit::Contain)
+            .into_any_element(),
+        _ => file_icon(name, is_dir, false, p)
             .size(px(size))
-            .into_any_element();
+            .into_any_element(),
     }
-    let fallback = {
-        let name = name.to_string();
-        let p = *p;
-        move || {
-            file_icon(&name, false, false, &p)
-                .size(px(size))
-                .into_any_element()
-        }
-    };
-    img(path.to_path_buf())
-        .size(px(image))
-        .rounded(px(4.0))
-        .object_fit(ObjectFit::Contain)
-        .with_fallback(fallback)
-        .into_any_element()
 }
 
 pub fn file_icon(name: &str, is_dir: bool, on_accent: bool, p: &Palette) -> Svg {

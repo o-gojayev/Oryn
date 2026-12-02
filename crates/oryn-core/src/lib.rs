@@ -21,6 +21,7 @@ pub mod search;
 pub mod services;
 pub mod settings;
 pub mod stats;
+pub mod thumbs;
 pub mod tools;
 pub mod ui;
 pub mod update;
