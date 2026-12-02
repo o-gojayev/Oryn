@@ -22,6 +22,7 @@ pub struct Menu {
     selected: Option<usize>,
     focus: FocusHandle,
     pub(super) drive: Option<PathBuf>,
+    history: Option<bool>,
 }
 
 enum Entry {
@@ -32,7 +33,21 @@ enum Entry {
         danger: bool,
         action: Box<dyn Action>,
     },
+    Folder {
+        name: String,
+        parent: String,
+        missing: bool,
+    },
     Separator,
+}
+
+impl Entry {
+    fn pickable(&self) -> bool {
+        matches!(
+            self,
+            Entry::Item { .. } | Entry::Folder { missing: false, .. }
+        )
+    }
 }
 
 fn item(icon: &'static str, label: &'static str, keys: &'static str, action: impl Action) -> Entry {
@@ -381,6 +396,7 @@ impl Workspace {
             selected: None,
             focus,
             drive: None,
+            history: None,
         });
         cx.notify();
     }
@@ -401,6 +417,32 @@ impl Workspace {
         self.menu
             .iter_mut()
             .for_each(|menu| menu.drive = Some(mount.clone()));
+    }
+
+    pub(super) fn open_history_menu(
+        &mut self,
+        back: bool,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let list = self.history_list(back, cx);
+        if list.rows.is_empty() {
+            return;
+        }
+        let entries = list
+            .rows
+            .iter()
+            .map(|row| Entry::Folder {
+                name: row.name(),
+                parent: row.parent(),
+                missing: row.missing,
+            })
+            .collect();
+        self.show_menu(position, entries, window, cx);
+        self.menu
+            .iter_mut()
+            .for_each(|menu| menu.history = Some(back));
     }
 
     pub(super) fn open_more_menu(
@@ -452,6 +494,12 @@ impl Workspace {
     fn run_entry(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let action = match self.menu.as_ref().and_then(|m| m.entries.get(ix)) {
             Some(Entry::Item { action, .. }) => action.boxed_clone(),
+            Some(Entry::Folder { missing: false, .. }) => {
+                let back = self.menu.as_ref().and_then(|m| m.history).unwrap_or(true);
+                self.close_menu(window, cx);
+                self.go_history(back, ix + 1, window, cx);
+                return;
+            }
             _ => return,
         };
         let drive = self.menu.as_ref().and_then(|m| m.drive.clone());
@@ -468,7 +516,7 @@ impl Workspace {
             .entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| matches!(e, Entry::Item { .. }))
+            .filter(|(_, e)| e.pickable())
             .map(|(i, _)| i)
             .collect();
         if items.is_empty() {
@@ -598,6 +646,27 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn menu_folders(&self) -> Vec<(String, String, bool)> {
+        self.menu
+            .iter()
+            .flat_map(|m| m.entries.iter())
+            .filter_map(|e| match e {
+                Entry::Folder {
+                    name,
+                    parent,
+                    missing,
+                } => Some((name.clone(), parent.clone(), *missing)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn menu_selected(&self) -> Option<usize> {
+        self.menu.as_ref()?.selected
+    }
+
+    #[cfg(test)]
     pub(super) fn has_menu_item(&self, label: &str) -> bool {
         self.menu.as_ref().is_some_and(|m| {
             m.entries
@@ -619,6 +688,61 @@ impl Workspace {
                     .mx(px(6.0))
                     .bg(white_alpha(0.08))
                     .into_any_element(),
+                Entry::Folder {
+                    name,
+                    parent,
+                    missing,
+                } => {
+                    let selected = menu.selected == Some(ix);
+                    let missing = *missing;
+                    let id = if missing {
+                        format!("history-missing-{ix}")
+                    } else {
+                        format!("history-row-{ix}")
+                    };
+                    div()
+                        .id(("menu-item", ix))
+                        .debug_selector(move || id.clone())
+                        .role(Role::MenuItem)
+                        .aria_label(name.clone())
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .text_size(px(12.5))
+                        .text_color(if selected { p.accent } else { p.text })
+                        .when(missing, |d| d.opacity(0.4))
+                        .when(!missing, |d| {
+                            d.cursor_pointer()
+                                .when(selected, |d| d.bg(white_alpha(0.08)))
+                                .hover(|s| s.bg(white_alpha(0.08)))
+                                .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                                    if let Some(m) = &mut this.menu
+                                        && m.selected != Some(ix)
+                                    {
+                                        m.selected = Some(ix);
+                                        cx.notify();
+                                    }
+                                }))
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| this.run_entry(ix, w, cx)),
+                                )
+                        })
+                        .child(icon("folder", 13.0, p.text_muted))
+                        .child(div().flex_none().child(name.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(p.text_muted)
+                                .child(parent.clone()),
+                        )
+                        .into_any_element()
+                }
                 Entry::Item {
                     icon: name,
                     label,
