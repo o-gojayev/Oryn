@@ -385,3 +385,17 @@ fn values_that_arrive_while_sorted_by_dimensions_move_their_rows(cx: &mut TestAp
     settled(cx, &ws);
     assert_eq!(order(cx, &ws)[..3], ["tiny.png", "mid.png", "wide.png"]);
 }
+
+#[gpui_kit::test]
+fn names_keep_a_minimum_width_in_dual_pane_with_both_columns_on(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = media_folder();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ToggleDimensionsColumn);
+    send(cx, window, crate::actions::ToggleLengthColumn);
+    settled(cx, &ws);
+    let head = bounds_of(cx, window, "head-name").size.width;
+    let name = bounds_of(cx, window, "name-cell-mid.png").size.width;
+    assert!(head >= px(120.0), "{head:?}");
+    assert!(name >= px(120.0), "{name:?}");
+}

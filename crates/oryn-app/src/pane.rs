@@ -49,6 +49,7 @@ const INSPECTOR_WIDTH: f32 = 280.0;
 const DATE_COL: f32 = 180.0;
 const SIZE_COL: f32 = 85.0;
 const FOLDER_COL: f32 = 240.0;
+const NAME_MIN: f32 = 120.0;
 const DIMS_COL: f32 = 100.0;
 const LENGTH_COL: f32 = 70.0;
 const MEDIA_PARALLEL: usize = 3;
@@ -2471,13 +2472,13 @@ impl FilePane {
                     cx.emit(PaneEvent::HeaderMenu(ev.position));
                 }),
             )
-            .child(div().flex_1().child(self.header_cell(
-                "sort-name",
-                "Name",
-                SortField::Name,
-                p,
-                cx,
-            )))
+            .child(
+                div()
+                    .debug_selector(|| "head-name".into())
+                    .flex_1()
+                    .min_w(px(NAME_MIN))
+                    .child(self.header_cell("sort-name", "Name", SortField::Name, p, cx)),
+            )
             .when(self.is_flat(), |d| {
                 d.child(
                     div()
@@ -3122,9 +3123,10 @@ impl FilePane {
             })
             .child(
                 div()
+                    .debug_selector(|| format!("name-cell-{}", row.name))
                     .flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(NAME_MIN))
                     .items_center()
                     .gap(px(8.0))
                     .text_size(px(13.0))
