@@ -29,6 +29,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         "tag_defs.json",
         "folder_views.json",
         "recent.json",
+        "frecency.json",
     ] {
         let _ = std::fs::remove_file(data.join(name));
     }
@@ -5377,5 +5378,6 @@ fn cancel_stops_a_job_that_is_waiting_to_start(cx: &mut TestAppContext) {
 mod cloud;
 mod folder_sizes;
 mod home;
+mod jump;
 mod queue;
 mod scale_zoom;

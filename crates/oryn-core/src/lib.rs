@@ -12,6 +12,7 @@ pub mod favorites;
 pub mod folder_sizes;
 pub mod folder_views;
 pub mod format;
+pub mod frecency;
 pub mod fs_safe;
 pub mod git;
 pub mod icons;

@@ -287,6 +287,7 @@ impl Workspace {
             PaneEvent::Opened(path) => {
                 self.remember_path(path, RecentKind::Folder, Reason::Opened);
                 self.count_open(path.clone());
+                self.visit_folder(path);
                 if let Some(side) = side {
                     self.mirror(side, path, cx);
                 }

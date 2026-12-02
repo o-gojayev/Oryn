@@ -107,6 +107,8 @@ actions!(
         CopyItems,
         PasteItems,
         GoToPath,
+        JumpToFolder,
+        ClearFolderHistory,
         OpenMoreMenu,
     ]
 );
@@ -241,6 +243,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(sec("c"), CopyItems, Some("FilePane")),
         KeyBinding::new(sec("v"), PasteItems, Some("FilePane")),
         KeyBinding::new(sec("l"), GoToPath, None),
+        KeyBinding::new(sec("j"), JumpToFolder, None),
     ]);
 }
 
