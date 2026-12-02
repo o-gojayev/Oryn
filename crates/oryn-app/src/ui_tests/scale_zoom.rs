@@ -9,26 +9,18 @@ fn width_of(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str)
     bounds_of(cx, window, sel).size.width.as_f32()
 }
 
+const SECONDARY: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "ctrl"
+};
+
 fn zoom_in_key() -> String {
-    format!(
-        "{}-=",
-        if cfg!(target_os = "macos") {
-            "cmd"
-        } else {
-            "ctrl"
-        }
-    )
+    format!("{SECONDARY}-=")
 }
 
 fn zoom_out_key() -> String {
-    format!(
-        "{}--",
-        if cfg!(target_os = "macos") {
-            "cmd"
-        } else {
-            "ctrl"
-        }
-    )
+    format!("{SECONDARY}--")
 }
 
 fn wheel(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str, y: f32, ctrl: bool) {
