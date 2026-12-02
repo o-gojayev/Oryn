@@ -56,7 +56,7 @@ impl Workspace {
         self.tags_follow(
             &changes
                 .iter()
-                .filter_map(Change::moved_pair)
+                .flat_map(Change::moved_pairs)
                 .collect::<Vec<_>>(),
         );
         let at = now_ms();

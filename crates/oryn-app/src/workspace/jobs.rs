@@ -33,7 +33,7 @@ fn name_of(path: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
-fn items(n: usize) -> String {
+pub(super) fn items(n: usize) -> String {
     if n == 1 {
         "1 item".into()
     } else {

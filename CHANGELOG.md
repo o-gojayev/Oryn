@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In columns view a narrow pane cut off the details panel (preview, kind, size, date) at its edge. The panel now shrinks to the width of the pane and its text stays inside, and a new folder column is scrolled into view when you select it.
 - Tags now follow a file when you rename or move it, and when you rename or move a folder the tags of everything inside follow it. Batch Rename keeps each file's tags, also when two names swap, Undo and Redo bring them back with the file, a move that replaces a file or merges into a folder gives the tags to the files that landed, and an open Tags panel no longer brings back the old name.
 - Batch Rename can no longer overwrite a file. When one rename fails, every file gets its old name back, and when a new name was taken after the dialog opened, nothing is renamed and the dialog names the file in the way.
+- Undo after Batch Rename gives every file its old name back in one step, and Redo gives the new names again, also when names swap or move up by one or only the case changes. The step is named "Batch Rename of 3 items" (or "1 item"), and when a file was changed or removed, or an old or new name is taken, Undo or Redo changes nothing and names the file in the way.
 
 ## [0.0.14] - 2026-12-02
 
