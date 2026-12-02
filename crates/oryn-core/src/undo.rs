@@ -146,11 +146,8 @@ fn resolved(path: &Path) -> PathBuf {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn same_path(a: &Path, b: &Path) -> bool {
     let (a, b) = (a.to_string_lossy(), b.to_string_lossy());
-    if cfg!(windows) {
-        a.to_lowercase() == b.to_lowercase()
-    } else {
-        a == b
-    }
+    let fold = cfg!(windows);
+    a == b || (fold && a.to_lowercase() == b.to_lowercase())
 }
 
 #[cfg(not(target_os = "macos"))]
