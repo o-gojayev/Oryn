@@ -587,6 +587,7 @@ impl Workspace {
                         retry,
                     });
                 }
+                ws.shelf_forget_moved(&changes);
                 ws.record_changes(history_label(kind, changes.len()), changes);
                 ws.active_pane().clone().update(cx, |p, _| {
                     if !report.cancelled && report.failed.is_empty() {

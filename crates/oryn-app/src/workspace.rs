@@ -15,7 +15,7 @@ use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label};
 use oryn_core::tools::launch::Os;
 
 use crate::actions::*;
-use crate::icons::{icon, oryn_icon};
+use crate::icons::{file_icon, icon, oryn_icon};
 use crate::pane::{FilePane, ViewMode};
 use crate::terminal::TerminalView;
 use crate::theme::{
@@ -34,6 +34,7 @@ mod menu;
 pub(crate) mod palette;
 mod quick;
 mod settings_view;
+mod shelf;
 mod sync;
 mod title_bar;
 mod tool_sheet;
@@ -54,6 +55,8 @@ use dialog::Dialog;
 use jobs::Job;
 #[cfg(test)]
 pub use jobs::{JobView, hold_next_job};
+#[cfg(test)]
+pub(crate) use shelf::offered_files;
 
 const TRAFFIC_LIGHTS: f32 = 78.0;
 
@@ -74,6 +77,8 @@ pub struct Workspace {
     sidebar: bool,
     terminal: Option<Entity<TerminalView>>,
     show_terminal: bool,
+    shelf: oryn_core::shelf::Shelf,
+    show_shelf: bool,
     search: Entity<InputState>,
     dialog_input: Entity<InputState>,
     dialog: Option<Dialog>,
@@ -285,6 +290,8 @@ impl Workspace {
             sidebar: settings.sidebar,
             terminal: None,
             show_terminal: false,
+            shelf: oryn_core::shelf::Shelf::load(),
+            show_shelf: false,
             search,
             dialog_input,
             dialog: None,
@@ -1297,6 +1304,14 @@ impl Workspace {
                         })),
                     )
                     .child(
+                        Self::icon_button("shelf", "shelf", "Toggle Shelf", self.show_shelf, p)
+                            .on_click(
+                                cx.listener(|this, _, w, cx| {
+                                    this.toggle_shelf(&ToggleShelf, w, cx)
+                                }),
+                            ),
+                    )
+                    .child(
                         Self::icon_button("settings", "settings", "Settings", false, p).on_click(
                             cx.listener(|this, _, w, cx| this.open_settings(&OpenSettings, w, cx)),
                         ),
@@ -1809,6 +1824,10 @@ impl Workspace {
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_terminal))
+            .on_action(cx.listener(Self::toggle_shelf))
+            .on_action(cx.listener(Self::add_to_shelf))
+            .on_action(cx.listener(Self::copy_shelf_here))
+            .on_action(cx.listener(Self::move_shelf_here))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::cycle_tray))
             .on_action(cx.listener(|this, _: &SelectByMask, w, cx| this.open_mask(true, w, cx)))
@@ -1942,6 +1961,7 @@ impl Workspace {
                     })
                     .child(self.render_status(&p, cx)),
             )
+            .children(self.render_shelf(&p, cx))
             .children(self.render_job(&p, cx))
             .children(self.render_failed(&p, cx))
             .children(self.render_batch_rename(&p, cx))
