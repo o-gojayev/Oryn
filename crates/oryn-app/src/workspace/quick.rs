@@ -87,3 +87,45 @@ impl Workspace {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{
+        AppContext, InputEvent, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Point,
+        TestAppContext, px,
+    };
+
+    use crate::ui_tests::{dirs, frame, open, overlays, send, serial};
+
+    #[gpui_kit::test]
+    fn a_backdrop_click_after_the_quick_view_closed_changes_nothing(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        send(cx, window, crate::actions::MoveDown);
+        send(cx, window, crate::actions::QuickLook);
+        frame(cx, window);
+        let at = Point::new(px(5.0), px(5.0));
+        cx.update_window(window, |_, w, cx| {
+            ws.update(cx, |ws, cx| ws.close_quick(w, cx));
+            let down = MouseDownEvent {
+                position: at,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+                first_mouse: false,
+            };
+            let up = MouseUpEvent {
+                position: at,
+                modifiers: Modifiers::none(),
+                button: MouseButton::Left,
+                click_count: 1,
+            };
+            w.dispatch_event(down.to_platform_input(), cx);
+            w.dispatch_event(up.to_platform_input(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(overlays(cx, &ws).is_empty());
+    }
+}

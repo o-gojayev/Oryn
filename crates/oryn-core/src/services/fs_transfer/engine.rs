@@ -2,6 +2,7 @@ use serde_json::json;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::services::fs_transfer::sink::ProgressSink;
 use crate::vfs::{VfsRouter, VirtualFileSystem};
@@ -12,6 +13,7 @@ pub enum OverwritePolicy {
     Overwrite,
     Skip,
     KeepBoth,
+    ReplaceIfNewer,
 }
 
 impl OverwritePolicy {
@@ -19,12 +21,33 @@ impl OverwritePolicy {
         self != OverwritePolicy::Overwrite
     }
 
+    pub fn keeps_path(self, src: &Path, dst: &Path) -> bool {
+        let Ok(dst_meta) = fs::symlink_metadata(dst) else {
+            return false;
+        };
+        if self != OverwritePolicy::ReplaceIfNewer {
+            return self.keeps_existing();
+        }
+        let Ok(src_meta) = fs::symlink_metadata(src) else {
+            return true;
+        };
+        if src_meta.is_dir() && dst_meta.is_dir() {
+            return false;
+        }
+        !is_newer(src_meta.modified().ok(), dst_meta.modified().ok())
+    }
+
     pub fn parse(raw: Option<&str>) -> Self {
         match raw {
             Some("skip") => OverwritePolicy::Skip,
+            Some("replace_if_newer") => OverwritePolicy::ReplaceIfNewer,
             _ => OverwritePolicy::Overwrite,
         }
     }
+}
+
+pub fn is_newer(incoming: Option<SystemTime>, existing: Option<SystemTime>) -> bool {
+    matches!((incoming, existing), (Some(new), Some(old)) if new > old)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -173,13 +196,13 @@ impl<'a> CopyEngine<'a> {
 
     fn copy_symlink(&mut self, src: &Path, dst: &Path) -> Result<(), CopyError> {
         let target = fs::read_link(src)?;
+        if self.policy.keeps_path(src, dst) {
+            self.stats.skipped_existing += 1;
+            self.sink
+                .emit(json!({"type": "skip", "path": self.rel_of(src)}));
+            return Ok(());
+        }
         if fs::symlink_metadata(dst).is_ok() {
-            if self.policy.keeps_existing() {
-                self.stats.skipped_existing += 1;
-                self.sink
-                    .emit(json!({"type": "skip", "path": self.rel_of(src)}));
-                return Ok(());
-            }
             remove_existing(dst)?;
         }
 
@@ -206,7 +229,7 @@ impl<'a> CopyEngine<'a> {
         dst: &Path,
         meta: &fs::Metadata,
     ) -> Result<(), CopyError> {
-        if fs::symlink_metadata(dst).is_ok() && self.policy.keeps_existing() {
+        if self.policy.keeps_path(src, dst) {
             self.stats.skipped_existing += 1;
             self.sink
                 .emit(json!({"type": "skip", "path": self.rel_of(src)}));
@@ -428,6 +451,179 @@ mod tests {
             "must not clobber"
         );
         assert!(!stats.is_complete());
+    }
+
+    fn stamp(path: &Path, secs: i64) {
+        filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(secs, 0)).unwrap();
+    }
+
+    fn clash(src_secs: i64, dst_secs: i64) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("f.txt"), b"incoming").unwrap();
+        fs::write(dst.join("f.txt"), b"existing").unwrap();
+        stamp(&src.join("f.txt"), src_secs);
+        stamp(&dst.join("f.txt"), dst_secs);
+        (tmp, src, dst)
+    }
+
+    #[test]
+    fn replace_if_newer_replaces_an_older_target() {
+        let (_tmp, src, dst) = clash(2_000, 1_000);
+
+        let stats = run_copy(&src, &dst, OverwritePolicy::ReplaceIfNewer);
+
+        assert_eq!(stats.copied, 1);
+        assert_eq!(stats.skipped_existing, 0);
+        assert_eq!(fs::read(dst.join("f.txt")).unwrap(), b"incoming");
+    }
+
+    #[test]
+    fn replace_if_newer_keeps_a_newer_target() {
+        let (_tmp, src, dst) = clash(1_000, 2_000);
+
+        let stats = run_copy(&src, &dst, OverwritePolicy::ReplaceIfNewer);
+
+        assert_eq!(stats.copied, 0);
+        assert_eq!(stats.skipped_existing, 1);
+        assert_eq!(fs::read(dst.join("f.txt")).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn replace_if_newer_keeps_a_target_with_the_same_time() {
+        let (_tmp, src, dst) = clash(1_500, 1_500);
+
+        let stats = run_copy(&src, &dst, OverwritePolicy::ReplaceIfNewer);
+
+        assert_eq!(stats.skipped_existing, 1);
+        assert_eq!(fs::read(dst.join("f.txt")).unwrap(), b"existing");
+    }
+
+    #[test]
+    fn replace_if_newer_decides_per_file_when_folders_merge() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(dst.join("sub")).unwrap();
+        for (root, name, body, secs) in [
+            (&src, "old.txt", "incoming-old", 1_000),
+            (&src, "new.txt", "incoming-new", 3_000),
+            (&src, "sub/deep.txt", "incoming-deep", 3_000),
+            (&dst, "old.txt", "existing-old", 2_000),
+            (&dst, "new.txt", "existing-new", 2_000),
+            (&dst, "sub/deep.txt", "existing-deep", 2_000),
+            (&dst, "only-here.txt", "untouched", 2_000),
+        ] {
+            fs::write(root.join(name), body).unwrap();
+            stamp(&root.join(name), secs);
+        }
+        stamp(&src, 9_000);
+        stamp(&dst, 1);
+
+        let stats = run_copy(&src, &dst, OverwritePolicy::ReplaceIfNewer);
+
+        assert_eq!(stats.copied, 2);
+        assert_eq!(stats.skipped_existing, 1);
+        assert_eq!(fs::read(dst.join("old.txt")).unwrap(), b"existing-old");
+        assert_eq!(fs::read(dst.join("new.txt")).unwrap(), b"incoming-new");
+        assert_eq!(
+            fs::read(dst.join("sub/deep.txt")).unwrap(),
+            b"incoming-deep"
+        );
+        assert_eq!(fs::read(dst.join("only-here.txt")).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn replace_if_newer_new_target_is_just_copied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("f.txt");
+        fs::write(&src, b"fresh").unwrap();
+
+        let stats = run_copy(
+            &src,
+            &tmp.path().join("copy.txt"),
+            OverwritePolicy::ReplaceIfNewer,
+        );
+
+        assert_eq!(stats.copied, 1);
+        assert_eq!(fs::read(tmp.path().join("copy.txt")).unwrap(), b"fresh");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_if_newer_decides_for_symlinks_by_the_link_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        std::os::unix::fs::symlink("a.txt", src.join("link")).unwrap();
+        std::os::unix::fs::symlink("b.txt", dst.join("link")).unwrap();
+        filetime::set_symlink_file_times(
+            src.join("link"),
+            filetime::FileTime::from_unix_time(1_000, 0),
+            filetime::FileTime::from_unix_time(1_000, 0),
+        )
+        .unwrap();
+        filetime::set_symlink_file_times(
+            dst.join("link"),
+            filetime::FileTime::from_unix_time(2_000, 0),
+            filetime::FileTime::from_unix_time(2_000, 0),
+        )
+        .unwrap();
+
+        let kept = run_copy(&src, &dst, OverwritePolicy::ReplaceIfNewer);
+        assert_eq!(kept.skipped_existing, 1);
+        assert_eq!(fs::read_link(dst.join("link")).unwrap(), Path::new("b.txt"));
+
+        filetime::set_symlink_file_times(
+            dst.join("link"),
+            filetime::FileTime::from_unix_time(500, 0),
+            filetime::FileTime::from_unix_time(500, 0),
+        )
+        .unwrap();
+        let replaced = run_copy(&src, &dst, OverwritePolicy::ReplaceIfNewer);
+        assert_eq!(replaced.symlinks, 1);
+        assert_eq!(fs::read_link(dst.join("link")).unwrap(), Path::new("a.txt"));
+    }
+
+    #[test]
+    fn keeps_path_answers_for_every_policy() {
+        let (tmp, src, dst) = clash(2_000, 1_000);
+        let (s, d) = (src.join("f.txt"), dst.join("f.txt"));
+        let missing = tmp.path().join("missing");
+
+        assert!(!OverwritePolicy::Overwrite.keeps_path(&s, &d));
+        assert!(OverwritePolicy::Skip.keeps_path(&s, &d));
+        assert!(OverwritePolicy::KeepBoth.keeps_path(&s, &d));
+        assert!(!OverwritePolicy::ReplaceIfNewer.keeps_path(&s, &d));
+        assert!(!OverwritePolicy::Skip.keeps_path(&s, &missing));
+        assert!(OverwritePolicy::ReplaceIfNewer.keeps_path(&missing, &d));
+        assert!(!OverwritePolicy::ReplaceIfNewer.keeps_path(&src, &dst));
+    }
+
+    #[test]
+    fn newer_needs_both_times_and_a_strict_gap() {
+        let at = |s| Some(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s));
+        assert!(is_newer(at(2), at(1)));
+        assert!(!is_newer(at(1), at(1)));
+        assert!(!is_newer(at(1), at(2)));
+        assert!(!is_newer(None, at(1)));
+        assert!(!is_newer(at(1), None));
+    }
+
+    #[test]
+    fn parse_knows_the_policy_names() {
+        assert_eq!(OverwritePolicy::parse(Some("skip")), OverwritePolicy::Skip);
+        assert_eq!(
+            OverwritePolicy::parse(Some("replace_if_newer")),
+            OverwritePolicy::ReplaceIfNewer
+        );
+        assert_eq!(OverwritePolicy::parse(None), OverwritePolicy::Overwrite);
     }
 
     #[test]

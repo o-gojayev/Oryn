@@ -11,6 +11,7 @@ use crate::vfs::types::FileItem;
 pub struct RemoteEntry {
     pub path: PathBuf,
     pub link: bool,
+    pub modified: Option<u64>,
     pub item: FileItem,
 }
 
@@ -51,6 +52,7 @@ pub fn list_entries(session: &RemoteSession, remote_path: &str) -> Result<Vec<Re
         out.push(RemoteEntry {
             path,
             link,
+            modified: stat.mtime,
             item: FileItem {
                 display: filename.clone(),
                 base: filename,

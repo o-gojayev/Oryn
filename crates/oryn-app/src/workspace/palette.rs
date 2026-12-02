@@ -463,3 +463,102 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod ui_tests {
+    use crate::tools::ToolKind;
+    use crate::ui_tests::{
+        cursor_to, dialog_kind_of, dirs, launched, open, overlays, send, serial,
+    };
+    use gpui_kit::AppContext;
+    use gpui_kit::{AnyWindowHandle, Entity, TestAppContext};
+
+    use super::super::Workspace;
+
+    fn run_command(
+        cx: &mut TestAppContext,
+        window: AnyWindowHandle,
+        ws: &Entity<Workspace>,
+        query: &str,
+    ) {
+        send(cx, window, crate::actions::OpenPalette);
+        cx.update_window(window, |_, w, cx| {
+            ws.update(cx, |ws, cx| {
+                let input = ws
+                    .palette
+                    .as_ref()
+                    .expect("the palette is open")
+                    .input
+                    .clone();
+                input.update(cx, |s, cx| s.set_value(query.to_string(), w, cx));
+                ws.run_palette(w, cx);
+            })
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_opens_the_app_picker_for_a_file(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        cursor_to(cx, &ws, "notes.txt");
+        run_command(cx, window, &ws, "Open With\u{2026}");
+        assert_eq!(dialog_kind_of(cx, &ws), Some("open-with"));
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_opens_the_file_in_the_editor(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        cursor_to(cx, &ws, "notes.txt");
+        run_command(cx, window, &ws, "Open in Editor");
+        assert!(!launched().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_opens_the_editor_setting(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        run_command(cx, window, &ws, "Set Editor\u{2026}");
+        assert_eq!(dialog_kind_of(cx, &ws), Some("set-editor"));
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_opens_file_history(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        cursor_to(cx, &ws, "notes.txt");
+        run_command(cx, window, &ws, "File History");
+        assert_eq!(
+            cx.update(|cx| ws.read(cx).tool_kind()),
+            Some(ToolKind::FileHistory)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_opens_system_stats(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        run_command(cx, window, &ws, "System Stats");
+        assert_eq!(
+            cx.update(|cx| ws.read(cx).tool_kind()),
+            Some(ToolKind::Stats)
+        );
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_starts_a_bookmark(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        run_command(cx, window, &ws, "Add Bookmark\u{2026}");
+        assert_eq!(dialog_kind_of(cx, &ws), Some("add-bookmark"));
+        assert!(overlays(cx, &ws).contains(&"dialog"));
+    }
+}
