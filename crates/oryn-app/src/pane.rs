@@ -90,7 +90,21 @@ pub struct DragItem {
 }
 
 impl DragItem {
-    fn paths(&self, cx: &App) -> Vec<PathBuf> {
+    pub(crate) fn of(path: &Path, is_dir: bool) -> Self {
+        Self {
+            source: WeakEntity::new_invalid(),
+            dir: path.parent().unwrap_or(Path::new("")).to_path_buf(),
+            name: path
+                .file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+                .into(),
+            is_dir,
+        }
+    }
+
+    pub(crate) fn paths(&self, cx: &App) -> Vec<PathBuf> {
         if let Some(pane) = self.source.upgrade() {
             let pane = pane.read(cx);
             if pane.marked_in(&self.dir, &self.name) {
@@ -1162,7 +1176,7 @@ impl FilePane {
         }
     }
 
-    fn drag_preview(
+    pub(crate) fn drag_preview(
         item: &DragItem,
         _: Point<Pixels>,
         _: &mut Window,

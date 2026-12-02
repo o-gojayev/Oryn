@@ -85,6 +85,10 @@ actions!(
         ToggleSyncBrowsing,
         ToggleSidebar,
         ToggleTerminal,
+        ToggleShelf,
+        AddToShelf,
+        CopyShelfHere,
+        MoveShelfHere,
         FocusSearch,
         CycleTray,
         NewTab,
@@ -240,6 +244,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(sec("c"), CopyItems, Some("FilePane")),
         KeyBinding::new(sec("v"), PasteItems, Some("FilePane")),
         KeyBinding::new(sec("l"), GoToPath, None),
+        KeyBinding::new(sec("shift-e"), ToggleShelf, None),
     ]);
 }
 

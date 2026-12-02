@@ -87,6 +87,14 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("terminal", "Toggle Terminal", "Ctrl+`", || {
         Box::new(ToggleTerminal)
     }),
+    ("files", "Show or Hide Shelf", "Ctrl+Shift+E", || {
+        Box::new(ToggleShelf)
+    }),
+    ("files", "Add to Shelf", "", || Box::new(AddToShelf)),
+    ("copy", "Copy Shelf Here", "", || Box::new(CopyShelfHere)),
+    ("folder-input", "Move Shelf Here", "", || {
+        Box::new(MoveShelfHere)
+    }),
     ("search", "Filter Files", "Ctrl+F", || Box::new(FocusSearch)),
     ("search", "Search Files", "Ctrl+Shift+F", || {
         Box::new(ShowSearch)
