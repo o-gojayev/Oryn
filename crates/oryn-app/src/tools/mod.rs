@@ -16,6 +16,7 @@ pub mod disk;
 pub mod duplicates;
 pub mod file_history;
 pub mod git;
+pub mod home;
 pub mod replace;
 pub mod search;
 pub mod sftp;
@@ -35,10 +36,12 @@ pub enum ToolKind {
     Tags,
     Sftp,
     Stats,
+    Home,
 }
 
 impl ToolKind {
-    pub const ALL: [ToolKind; 11] = [
+    pub const ALL: [ToolKind; 12] = [
+        ToolKind::Home,
         ToolKind::Search,
         ToolKind::Replace,
         ToolKind::Git,
@@ -65,6 +68,7 @@ impl ToolKind {
             ToolKind::Tags => "Tags",
             ToolKind::Sftp => "SFTP",
             ToolKind::Stats => "System Stats",
+            ToolKind::Home => "Home",
         }
     }
 
@@ -81,6 +85,7 @@ impl ToolKind {
             ToolKind::Tags => "tag",
             ToolKind::Sftp => "server",
             ToolKind::Stats => "activity",
+            ToolKind::Home => "house",
         }
     }
 }
@@ -97,6 +102,8 @@ pub struct ToolContext {
 pub enum ToolEvent {
     Reveal(PathBuf),
     Open(PathBuf),
+    OpenFile(PathBuf),
+    ClearRecent,
     Changed,
 }
 

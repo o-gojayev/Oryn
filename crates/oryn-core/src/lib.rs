@@ -20,6 +20,7 @@ pub mod office;
 pub mod paths;
 pub mod pdf;
 pub mod preview;
+pub mod recent;
 pub mod replace;
 pub mod search;
 pub mod services;
