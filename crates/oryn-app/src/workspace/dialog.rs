@@ -1170,10 +1170,11 @@ impl Workspace {
                         })
                         .children(self.goto.iter().enumerate().map(|(i, path)| {
                             let on = self.goto_sel == Some(i);
-                            let name = path.file_name().map_or_else(
-                                || path.display().to_string(),
-                                |n| n.to_string_lossy().into_owned(),
-                            );
+                            let name = path
+                                .file_name()
+                                .unwrap_or(path.as_os_str())
+                                .to_string_lossy()
+                                .into_owned();
                             let parent = path.parent().map(|d| d.display().to_string());
                             let selector = format!("goto-suggestion-{i}");
                             div()

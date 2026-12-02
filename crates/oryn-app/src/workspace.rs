@@ -254,10 +254,12 @@ impl Workspace {
         cx.subscribe_in(
             &dialog_input,
             window,
-            |this, _, ev: &InputEvent, window, cx| match ev {
-                InputEvent::PressEnter { .. } => this.confirm_prompt(&ConfirmPrompt, window, cx),
-                InputEvent::Change => this.refresh_goto(cx),
-                _ => {}
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.confirm_prompt(&ConfirmPrompt, window, cx);
+                } else if matches!(ev, InputEvent::Change) {
+                    this.refresh_goto(cx);
+                }
             },
         )
         .detach();

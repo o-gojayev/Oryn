@@ -253,3 +253,19 @@ fn go_to_folder_does_not_suggest_for_a_folder_that_exists(cx: &mut TestAppContex
     cx.run_until_parked();
     assert!(goto_list(cx, &ws).is_empty());
 }
+
+#[gpui_kit::test]
+fn the_arrow_keys_pick_a_command_in_the_palette_and_do_nothing_in_other_dialogs(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+
+    send(cx, window, crate::actions::OpenPalette);
+    keys(cx, window, "down enter");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("open-with"));
+    keys(cx, window, "down up");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("open-with"));
+}

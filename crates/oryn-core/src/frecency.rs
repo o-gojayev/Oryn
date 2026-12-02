@@ -108,7 +108,7 @@ impl Frecency {
                 .filter(|(_, e)| e.path != path)
                 .min_by(|a, b| score(a.1, now).total_cmp(&score(b.1, now)))
                 .map(|(at, _)| at);
-            if let Some(at) = weakest {
+            for at in weakest {
                 self.entries.swap_remove(at);
             }
         }

@@ -250,7 +250,9 @@ impl Workspace {
         };
         if p.jump.is_some() {
             let text = p.input.read(cx).value().to_string();
-            p.jump = Some(self.frecency.query(&text, now_ms(), JUMP_ROWS));
+            let hits = self.frecency.query(&text, now_ms(), JUMP_ROWS);
+            p.selected = p.selected.min(hits.len().saturating_sub(1));
+            p.jump = Some(hits);
         }
     }
 
@@ -258,10 +260,6 @@ impl Workspace {
         self.frecency.remove(path);
         self.frecency.save();
         self.refresh_jump(cx);
-        if let Some(p) = &mut self.palette {
-            let last = p.jump.as_ref().map_or(0, |j| j.len().saturating_sub(1));
-            p.selected = p.selected.min(last);
-        }
         cx.notify();
     }
 
@@ -369,10 +367,11 @@ impl Workspace {
                 .enumerate()
                 .map(|(row, path)| {
                     let on = row == pal.selected;
-                    let name = path.file_name().map_or_else(
-                        || path.display().to_string(),
-                        |n| n.to_string_lossy().into_owned(),
-                    );
+                    let name = path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned();
                     let parent = path.parent().map(|d| d.display().to_string());
                     let target = path.clone();
                     let (row_id, remove_id) =
@@ -395,9 +394,7 @@ impl Workspace {
                         .when(on, |d| d.bg(p.accent))
                         .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.06))))
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            if let Some(p) = &mut this.palette {
-                                p.selected = row;
-                            }
+                            this.palette.iter_mut().for_each(|p| p.selected = row);
                             this.run_palette(w, cx);
                         }))
                         .child(icon(
@@ -597,11 +594,10 @@ impl Workspace {
                                     .py(px(8.0))
                                     .text_size(px(12.5))
                                     .text_color(p.text_muted)
-                                    .child(if pal.jump.is_some() {
-                                        "No matching folder"
-                                    } else {
-                                        "No matching command"
-                                    }),
+                                    .child(
+                                        ["No matching command", "No matching folder"]
+                                            [usize::from(pal.jump.is_some())],
+                                    ),
                             )
                         }),
                 )
