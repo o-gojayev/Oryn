@@ -48,6 +48,11 @@ impl Workspace {
         self.journal.record(label, changes);
     }
 
+    pub(super) fn visit_folder(&mut self, path: &Path) {
+        self.frecency.visit(path, now_ms());
+        self.frecency.save();
+    }
+
     pub(super) fn clear_recent(&mut self) {
         self.recent.clear();
         self.recent.save();
