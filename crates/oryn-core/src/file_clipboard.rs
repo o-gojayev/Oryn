@@ -238,13 +238,6 @@ mod system {
     }
 
     #[cfg(test)]
-    pub fn hold_for(done: std::sync::mpsc::Receiver<()>, held: std::sync::mpsc::Sender<()>) {
-        let _open = Open::new().unwrap();
-        held.send(()).unwrap();
-        done.recv().unwrap();
-    }
-
-    #[cfg(test)]
     pub fn raw(format: u32) -> Option<Vec<u8>> {
         let _open = Open::new().ok()?;
         read(format)
@@ -444,6 +437,10 @@ mod tests {
     #[cfg(windows)]
     mod on_windows {
         use super::*;
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        const HOLD: &str = r#"Add-Type -AssemblyName System.Windows.Forms; Add-Type -Namespace Held -Name Clip -MemberDefinition '[DllImport("user32.dll")] public static extern bool OpenClipboard(System.IntPtr h);'; $w = New-Object System.Windows.Forms.Form; [Held.Clip]::OpenClipboard($w.Handle); [Console]::In.ReadLine() | Out-Null"#;
         use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
 
         fn sample(tmp: &tempfile::TempDir) -> Vec<PathBuf> {
@@ -512,13 +509,20 @@ mod tests {
             set_backend(None);
             let tmp = tempfile::tempdir().unwrap();
             let list = sample(&tmp);
-            let (done, wait) = std::sync::mpsc::channel();
-            let (held, ready) = std::sync::mpsc::channel();
-            let holder = std::thread::spawn(move || system::hold_for(wait, held));
-            ready.recv().unwrap();
+            let mut holder = Command::new("powershell")
+                .args(["-NoProfile", "-Command", HOLD])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut held = String::new();
+            BufReader::new(holder.stdout.as_mut().unwrap())
+                .read_line(&mut held)
+                .unwrap();
             let result = publish(&list, Effect::Copy, "t");
-            done.send(()).unwrap();
-            holder.join().unwrap();
+            drop(holder.stdin.take());
+            holder.wait().unwrap();
+            assert_eq!(held.trim(), "True");
             assert_eq!(result, Err(BUSY.to_string()));
         }
     }
