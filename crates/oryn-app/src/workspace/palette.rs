@@ -53,6 +53,36 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     }),
     ("package-open", "Extract Here", "", || Box::new(ExtractHere)),
     ("clipboard", "Copy Path", "", || Box::new(CopyPath)),
+    ("clipboard", "Copy Path: Name", "", || {
+        Box::new(CopyPathName)
+    }),
+    ("clipboard", "Copy Path: Name Without Extension", "", || {
+        Box::new(CopyPathStem)
+    }),
+    ("clipboard", "Copy Path: Parent Folder", "", || {
+        Box::new(CopyPathParent)
+    }),
+    ("clipboard", "Copy Path: Quoted Path", "", || {
+        Box::new(CopyPathQuoted)
+    }),
+    ("clipboard", "Copy Path: Shell-Escaped Path", "", || {
+        Box::new(CopyPathShell)
+    }),
+    ("clipboard", "Copy Path: POSIX Path", "", || {
+        Box::new(CopyPathPosix)
+    }),
+    ("clipboard", "Copy Path: Windows Path", "", || {
+        Box::new(CopyPathWindows)
+    }),
+    ("clipboard", "Copy Path: File URL", "", || {
+        Box::new(CopyPathUrl)
+    }),
+    (
+        "clipboard",
+        "Copy Path: Path Relative to the Other Pane",
+        "",
+        || Box::new(CopyPathRelative),
+    ),
     ("refresh-cw", "Refresh", "Ctrl+R", || Box::new(RefreshPanes)),
     ("undo-2", "Undo", "Ctrl+Z", || Box::new(Undo)),
     ("redo-2", "Redo", "Ctrl+Shift+Z", || Box::new(Redo)),
@@ -219,6 +249,19 @@ impl Workspace {
         self.report("Folder history cleared.".into(), cx);
     }
 
+    pub(super) fn open_picker_with(
+        &mut self,
+        query: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_picker(false, window, cx);
+        if let Some(p) = &self.palette {
+            p.input
+                .update(cx, |s, cx| s.set_value(query.to_string(), window, cx));
+        }
+    }
+
     fn open_picker(&mut self, jump: bool, window: &mut Window, cx: &mut Context<Self>) {
         let hint = if jump {
             "Type part of a folder name"
@@ -303,6 +346,14 @@ impl Workspace {
     #[cfg(test)]
     pub fn goto_list(&self) -> Vec<PathBuf> {
         self.goto.clone()
+    }
+
+    #[cfg(test)]
+    pub fn palette_matches(&self, cx: &App) -> Vec<String> {
+        self.matches(cx)
+            .into_iter()
+            .map(|i| COMMANDS[i].1.to_string())
+            .collect()
     }
 
     #[cfg(test)]
