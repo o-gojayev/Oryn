@@ -28,6 +28,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
+            openssh-server \
             libxkbcommon-dev \
             libxkbcommon-x11-dev \
             libwayland-dev \

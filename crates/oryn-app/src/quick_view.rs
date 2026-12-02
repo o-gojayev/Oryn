@@ -744,6 +744,11 @@ impl QuickView {
         self.edit_error.as_deref()
     }
 
+    #[cfg(test)]
+    pub fn footer_text(&self) -> String {
+        self.footer(false)
+    }
+
     fn footer(&self, can_hex: bool) -> String {
         if self.editor.is_some() {
             let save = if cfg!(target_os = "macos") {
