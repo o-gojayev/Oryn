@@ -744,32 +744,29 @@ fn browsing_and_copy_edge_cases(root: &Path) {
         set_mode(&gate, 0o755);
         assert!(gated.contains("permission denied"), "{gated}");
 
-        let deep_rel = vec!["n".repeat(200); 5].join("/");
-        let deep_home = served.join("deep");
-        std::fs::create_dir_all(&deep_home).unwrap();
-        let built = std::process::Command::new("sh")
-            .current_dir(&deep_home)
-            .arg("-c")
-            .arg(format!(
-                "mkdir -p {deep_rel} && printf far > {deep_rel}/deepest.txt"
-            ))
-            .status()
-            .unwrap();
-        assert!(built.success());
-        let wrap = served.join("wrap");
-        std::fs::create_dir_all(&wrap).unwrap();
-        std::os::unix::fs::symlink(format!("../deep/{deep_rel}"), wrap.join("ll")).unwrap();
-        let wrapped = out.join("wrap");
-        match router.copy_dir_out(&format!("{folder}/wrap"), &wrapped, true, &|| false) {
-            Ok(_) => assert_eq!(
-                std::fs::read(wrapped.join("ll/deepest.txt")).unwrap(),
-                b"far"
-            ),
-            Err(e) => assert!(
-                e.to_string().contains("ll:"),
-                "a link whose real path cannot be resolved is reported: {e}"
-            ),
-        }
+        let hall = served.join("hall");
+        std::fs::create_dir_all(hall.join("first")).unwrap();
+        std::fs::create_dir_all(hall.join("second")).unwrap();
+        let sealed_hall = hall.clone();
+        let seal_before_each_entry = || {
+            set_mode(&sealed_hall, 0o000);
+            false
+        };
+        let sealed_err = router
+            .copy_dir_out(
+                &format!("{folder}/hall"),
+                &out.join("hall"),
+                true,
+                &seal_before_each_entry,
+            )
+            .unwrap_err()
+            .to_string();
+        set_mode(&hall, 0o755);
+        assert!(
+            sealed_err.contains("first: ") && sealed_err.contains("permission denied"),
+            "{sealed_err}"
+        );
+        assert!(sealed_err.contains("second: "), "{sealed_err}");
     }
 
     mount::unmount(&profile.id);
