@@ -5439,6 +5439,7 @@ mod scale_zoom;
 mod select_visible;
 mod shelf;
 mod spring_folders;
+mod status_bar;
 mod tab_fields;
 mod terminal;
 mod type_chips;
