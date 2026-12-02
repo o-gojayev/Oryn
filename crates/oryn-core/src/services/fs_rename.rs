@@ -243,6 +243,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&other).unwrap(), "other");
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_case_only_rename_refuses_another_file_on_a_case_sensitive_disk() {
         let dir = tempdir().unwrap();
@@ -250,9 +251,6 @@ mod tests {
         let upper = dir.path().join("SHOUT.txt");
         fs::write(&lower, "lower").unwrap();
         fs::write(&upper, "upper").unwrap();
-        if fs::read_to_string(&lower).unwrap() != "lower" {
-            return;
-        }
 
         let err = rename(lower.to_str().unwrap(), upper.to_str().unwrap()).unwrap_err();
         assert_eq!(err.to_string(), "\u{201c}SHOUT.txt\u{201d} already exists.");
@@ -283,6 +281,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_case_only_name_of_another_file_is_refused_on_a_disk_that_ignores_case() {
         let dir = tempdir().unwrap();
@@ -301,6 +300,7 @@ mod tests {
         assert_eq!(fs::read_to_string(&other).unwrap(), "other");
     }
 
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn a_case_only_name_that_is_a_hard_link_of_the_source_is_refused_on_a_disk_that_ignores_case() {
         let dir = tempdir().unwrap();

@@ -9,15 +9,6 @@ fn listed(dir: &Path) -> Vec<String> {
     names
 }
 
-fn case_sensitive(dir: &Path) -> bool {
-    std::fs::write(dir.join("probe-lower"), "lower").unwrap();
-    std::fs::write(dir.join("PROBE-LOWER"), "upper").unwrap();
-    let kept = std::fs::read_to_string(dir.join("probe-lower")).unwrap() == "lower";
-    let _ = std::fs::remove_file(dir.join("probe-lower"));
-    let _ = std::fs::remove_file(dir.join("PROBE-LOWER"));
-    kept
-}
-
 fn rename_to(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
@@ -54,13 +45,11 @@ fn a_taken_name_says_it_exists_and_keeps_both_files(cx: &mut TestAppContext) {
     );
 }
 
+#[cfg(target_os = "linux")]
 #[gpui_kit::test]
 fn a_case_only_rename_onto_another_file_is_refused(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
-    if !case_sensitive(&a) {
-        return;
-    }
     std::fs::write(a.join("Notes.txt"), "other").unwrap();
     let (window, ws) = open(cx, &a, &b);
     rename_to(cx, window, &ws, "notes.txt", "Notes.txt");
@@ -79,16 +68,17 @@ fn a_case_only_rename_onto_another_file_is_refused(cx: &mut TestAppContext) {
     );
 }
 
+#[cfg(any(target_os = "macos", windows))]
 #[gpui_kit::test]
 fn a_name_differing_only_in_case_from_another_file_is_refused_on_a_disk_that_ignores_case(
     cx: &mut TestAppContext,
 ) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
-    if case_sensitive(&a) {
+    std::fs::write(a.join("taken.txt"), "other").unwrap();
+    if !a.join("TAKEN.txt").exists() {
         return;
     }
-    std::fs::write(a.join("taken.txt"), "other").unwrap();
     let (window, ws) = open(cx, &a, &b);
     rename_to(cx, window, &ws, "notes.txt", "TAKEN.txt");
     assert_eq!(dialog_kind_of(cx, &ws), Some("rename"));
