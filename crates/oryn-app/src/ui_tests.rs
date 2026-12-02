@@ -5387,6 +5387,7 @@ mod copy_path;
 mod eject;
 mod flat_view;
 mod folder_sizes;
+mod folder_with_selection;
 mod home;
 mod jump;
 mod queue;

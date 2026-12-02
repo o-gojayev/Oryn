@@ -1948,6 +1948,7 @@ impl Workspace {
             .on_action(cx.listener(Self::compress_zip))
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::new_folder))
+            .on_action(cx.listener(Self::new_folder_with_selection))
             .on_action(cx.listener(Self::new_file))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))

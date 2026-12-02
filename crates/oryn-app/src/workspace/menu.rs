@@ -120,6 +120,16 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 item("copy-plus", "Duplicate", "\u{21e7}F5", DuplicateItems),
                 item("pencil", "Rename", "F2", RenameItem),
                 item("text-cursor-input", "Batch Rename\u{2026}", "", MultiRename),
+                item(
+                    "folder-input",
+                    "New Folder with Selection",
+                    if cfg!(target_os = "macos") {
+                        "\u{2303}\u{2318}N"
+                    } else {
+                        "Ctrl+Alt+N"
+                    },
+                    NewFolderWithSelection,
+                ),
                 item("file-archive", "Compress to ZIP", "", CompressZip),
             ]);
             if m.archive {

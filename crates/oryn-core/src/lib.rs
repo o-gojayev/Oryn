@@ -18,6 +18,7 @@ pub mod format;
 pub mod frecency;
 pub mod fs_safe;
 pub mod git;
+pub mod group_folder;
 pub mod icons;
 pub mod job_queue;
 pub mod media;

@@ -50,6 +50,7 @@ actions!(
         CompressZip,
         ExtractHere,
         NewFolder,
+        NewFolderWithSelection,
         NewFile,
         DeleteItems,
         DeletePermanently,
@@ -179,6 +180,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-f5", DuplicateItems, Some("FilePane")),
         KeyBinding::new("f6", MoveToOther, Some("FilePane")),
         KeyBinding::new("f7", NewFolder, Some("FilePane")),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-ctrl-n"
+            } else {
+                "ctrl-alt-n"
+            },
+            NewFolderWithSelection,
+            Some("FilePane"),
+        ),
         KeyBinding::new("shift-f7", NewFile, Some("FilePane")),
         KeyBinding::new("f8", DeleteItems, Some("FilePane")),
         KeyBinding::new("f4", OpenInEditor, Some("FilePane")),

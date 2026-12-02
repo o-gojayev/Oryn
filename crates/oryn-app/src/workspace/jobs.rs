@@ -9,6 +9,7 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::batch::{self, BatchKind, BatchReport, Progress, RetryItem};
 use oryn_core::format::{fmt_duration, fmt_size};
+use oryn_core::group_folder::group_into_folder;
 use oryn_core::job_queue::{DriveKey, JobId, job_drive};
 use oryn_core::services::fs_delete::delete_path;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
@@ -808,6 +809,35 @@ impl Workspace {
         }
         let dir = self.active_pane().read(cx).op_dir();
         self.open_dialog(Dialog::NewFolder { dir }, "untitled folder", w, cx);
+    }
+
+    pub(super) fn new_folder_with_selection(
+        &mut self,
+        _: &NewFolderWithSelection,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy(cx) || self.read_only(cx) {
+            return;
+        }
+        let Some(sources) = self.sources(cx) else {
+            return;
+        };
+        let dir = self.active_pane().read(cx).op_dir();
+        match group_into_folder(&dir, &sources) {
+            Ok(grouped) => {
+                let name = name_of(&grouped.folder);
+                let label = format!(
+                    "New Folder with Selection \u{201c}{name}\u{201d} ({})",
+                    items(sources.len())
+                );
+                self.record_changes(label, grouped.changes);
+                self.refresh_all(Some(&name), cx);
+                let old = name.clone();
+                self.open_dialog(Dialog::Rename { dir, old }, &name, w, cx);
+            }
+            Err(e) => self.notify_active(e, cx),
+        }
     }
 
     pub(super) fn new_file(&mut self, _: &NewFile, w: &mut Window, cx: &mut Context<Self>) {

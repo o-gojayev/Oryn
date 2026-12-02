@@ -43,6 +43,16 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
         Box::new(MultiRename)
     }),
     ("folder-plus", "New Folder", "F7", || Box::new(NewFolder)),
+    (
+        "folder-input",
+        "New Folder with Selection",
+        if cfg!(target_os = "macos") {
+            "Cmd+Ctrl+N"
+        } else {
+            "Ctrl+Alt+N"
+        },
+        || Box::new(NewFolderWithSelection),
+    ),
     ("file-plus", "New File", "Shift+F7", || Box::new(NewFile)),
     ("trash", "Move to Trash", "F8", || Box::new(DeleteItems)),
     ("archive-x", "Delete Permanently", "Shift+Del", || {
