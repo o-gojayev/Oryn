@@ -87,6 +87,7 @@ actions!(
         ToggleSidebar,
         ToggleTerminal,
         ToggleShelf,
+        EjectDrive,
         AddToShelf,
         CopyShelfHere,
         MoveShelfHere,

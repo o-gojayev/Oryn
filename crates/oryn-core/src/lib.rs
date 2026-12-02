@@ -8,6 +8,7 @@ pub mod closed_tabs;
 pub mod cloud;
 pub mod compare;
 pub mod disk_space;
+pub mod eject;
 pub mod events;
 pub mod favorites;
 pub mod folder_sizes;

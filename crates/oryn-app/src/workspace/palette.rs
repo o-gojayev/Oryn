@@ -101,6 +101,7 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
         Box::new(ToggleShelf)
     }),
     ("files", "Add to Shelf", "", || Box::new(AddToShelf)),
+    ("eject", "Eject Drive", "", || Box::new(EjectDrive)),
     ("copy", "Copy Shelf Here", "", || Box::new(CopyShelfHere)),
     ("folder-input", "Move Shelf Here", "", || {
         Box::new(MoveShelfHere)

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use sysinfo::{Disk, Disks, System};
 
+use crate::eject::is_network_fs;
 use crate::tools::launch::Os;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -23,6 +24,7 @@ pub struct Volume {
     pub total: u64,
     pub free: u64,
     pub removable: bool,
+    pub network: bool,
 }
 
 pub struct Sampler {
@@ -63,6 +65,7 @@ fn volume_of(d: &Disk) -> Volume {
         total: d.total_space(),
         free: d.available_space(),
         removable: d.is_removable(),
+        network: is_network_fs(&d.file_system().to_string_lossy()),
     }
 }
 
@@ -100,7 +103,7 @@ pub fn volume_label(v: &Volume, os: Os) -> String {
     }
 }
 
-fn drive_letter(mount: &str) -> Option<char> {
+pub(crate) fn drive_letter(mount: &str) -> Option<char> {
     let mut chars = mount.chars();
     match (chars.next(), chars.next()) {
         (Some(letter), Some(':')) if letter.is_ascii_alphabetic() => {
@@ -164,6 +167,7 @@ mod tests {
             total,
             free: 0,
             removable: false,
+            network: false,
         }
     }
 
@@ -227,6 +231,7 @@ mod tests {
             total: 100,
             free: 40,
             removable,
+            network: false,
         }
     }
 
