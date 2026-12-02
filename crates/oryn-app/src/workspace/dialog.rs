@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -582,6 +583,14 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn select_stem(&mut self, name: &str, cx: &mut Context<Self>) {
+        let stem = Path::new(name)
+            .file_stem()
+            .map_or(name.len(), |stem| stem.len());
+        self.dialog_input
+            .update(cx, |s, cx| s.set_selected_range(0..stem, cx));
+    }
+
     pub(super) fn begin_transfer(
         &mut self,
         kind: BatchKind,
@@ -844,6 +853,7 @@ impl Workspace {
                             return self.close_prompt(window, cx);
                         };
                         let suggestion = rename_suggestion(&dest, &source);
+                        let is_dir = source.is_dir();
                         self.open_dialog(
                             Dialog::TransferRename {
                                 kind,
@@ -855,6 +865,9 @@ impl Workspace {
                             window,
                             cx,
                         );
+                        if !is_dir {
+                            self.select_stem(&suggestion, cx);
+                        }
                         return;
                     }
                     Choice::Confirm | Choice::Browse | Choice::Recent(_) | Choice::QuitNow => {
@@ -1142,7 +1155,7 @@ impl Workspace {
                 } else {
                     "ConfirmDialog"
                 })
-                .track_focus(&self.dialog_focus)
+                .focus_trap("dialog", &self.dialog_focus)
                 .on_action(cx.listener(Self::cancel_prompt))
                 .on_action(cx.listener(Self::confirm_prompt))
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {

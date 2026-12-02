@@ -40,7 +40,7 @@ pub(crate) mod palette;
 mod paste_file;
 mod pinned;
 mod quick;
-mod settings_view;
+pub(crate) mod settings_view;
 mod shelf;
 mod spring;
 mod sync;
@@ -432,6 +432,11 @@ impl Workspace {
 
     fn pane(&self, side: usize) -> &Entity<FilePane> {
         &self.tabs[side][self.tab_ix[side]]
+    }
+
+    #[cfg(test)]
+    pub fn active_for_test(&self) -> usize {
+        self.active
     }
 
     fn active_pane(&self) -> &Entity<FilePane> {
