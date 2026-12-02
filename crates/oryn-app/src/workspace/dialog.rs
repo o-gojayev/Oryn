@@ -1158,6 +1158,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("dialog")
+                        .debug_selector(|| "dialog-panel".to_string())
                         .role(Role::Dialog)
                         .aria_label(SharedString::from(title.clone()))
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -1306,9 +1307,11 @@ impl Workspace {
                         }))
                         .child(
                             div()
-                                .h(px(18.0))
+                                .debug_selector(|| "dialog-error".to_string())
+                                .min_h(px(18.0))
                                 .mt(px(4.0))
                                 .text_size(px(12.0))
+                                .line_height(px(18.0))
                                 .text_color(hex(0xff6961))
                                 .children(self.dialog_error.clone()),
                         )
