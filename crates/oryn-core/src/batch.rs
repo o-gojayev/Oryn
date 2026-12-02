@@ -469,6 +469,20 @@ mod tests {
     }
 
     #[test]
+    fn a_trash_batch_that_fails_records_nothing_for_undo() {
+        let (_tmp, src, _dst) = tree();
+        let report = run(
+            BatchKind::Trash,
+            &[src.join("missing.txt")],
+            None,
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.changes.is_empty());
+    }
+
+    #[test]
     fn refuses_folder_into_itself() {
         let (_tmp, src, _dst) = tree();
         let p = Progress::default();
