@@ -49,14 +49,16 @@ fn show_shelf(cx: &mut TestAppContext, window: AnyWindowHandle) {
 }
 
 fn finish_jobs(cx: &mut TestAppContext, ws: &Entity<Workspace>) {
+    let mut idle = false;
     for _ in 0..1000 {
         cx.run_until_parked();
-        if running(cx, ws) == 0 && waiting(cx, ws).is_empty() {
-            return;
-        }
         std::thread::sleep(Duration::from_millis(5));
+        idle = running(cx, ws) == 0 && waiting(cx, ws).is_empty();
+        if idle {
+            break;
+        }
     }
-    panic!("the job never finished");
+    assert!(idle, "the job never finished");
 }
 
 fn running(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> usize {
@@ -69,10 +71,6 @@ fn waiting(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
 
 fn confirm_and_finish(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Workspace>) {
     dispatch_now(cx, window, crate::actions::ConfirmPrompt);
-    cx.run_until_parked();
-    if overlays(cx, ws).contains(&"dialog") {
-        dispatch_now(cx, window, crate::actions::ConfirmPrompt);
-    }
     finish_jobs(cx, ws);
 }
 
@@ -214,11 +212,12 @@ fn an_empty_shelf_shows_a_hint_and_has_nothing_to_transfer(cx: &mut TestAppConte
     let (_tmp, a, b, _c) = three_folders();
     let (window, ws) = open(cx, &a, &b);
     show_shelf(cx, window);
+    let nothing = Some("Nothing on the Shelf to transfer.");
     click(cx, window, "shelf-copy");
-    assert_eq!(
-        pane_notice(cx, &ws).as_deref(),
-        Some("Nothing on the Shelf to transfer.")
-    );
+    assert_eq!(pane_notice(cx, &ws).as_deref(), nothing);
+    assert!(!overlays(cx, &ws).contains(&"dialog"));
+    run_command(cx, window, "Move Shelf Here");
+    assert_eq!(pane_notice(cx, &ws).as_deref(), nothing);
     assert!(!overlays(cx, &ws).contains(&"dialog"));
     run_command(cx, window, "Show or Hide Shelf");
     let mut v = VisualTestContext::from_window(window, cx);
@@ -273,11 +272,7 @@ fn the_toolbar_button_and_the_shortcut_toggle_the_shelf(cx: &mut TestAppContext)
     click(cx, window, "btn-shelf");
     let mut v = VisualTestContext::from_window(window, cx);
     assert!(v.debug_bounds("shelf-panel").is_none());
-    v.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-shift-e"
-    } else {
-        "ctrl-shift-e"
-    });
+    v.simulate_keystrokes(crate::actions::sec("shift-e"));
     bounds_of(cx, window, "shelf-panel");
 }
 

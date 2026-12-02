@@ -248,7 +248,7 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-fn sec(rest: &str) -> &'static str {
+pub(crate) fn sec(rest: &str) -> &'static str {
     let prefix = if cfg!(target_os = "macos") {
         "cmd"
     } else {

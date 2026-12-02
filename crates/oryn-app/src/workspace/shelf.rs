@@ -66,9 +66,8 @@ impl Workspace {
     }
 
     fn shelf_remove(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if self.shelf.remove(path) {
-            self.shelf.save();
-        }
+        self.shelf.remove(path);
+        self.shelf.save();
         cx.notify();
     }
 
