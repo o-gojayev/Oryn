@@ -40,7 +40,7 @@ pub(crate) mod palette;
 mod paste_file;
 mod pinned;
 mod quick;
-mod settings_view;
+pub(crate) mod settings_view;
 mod shelf;
 mod spring;
 mod sync;

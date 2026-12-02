@@ -5378,6 +5378,7 @@ fn without_verify_a_corrupted_copy_is_not_noticed(cx: &mut TestAppContext) {
     let (_tmp, a, b) = dirs();
     tree_of(&a, "tree", &["x.txt"]);
     let (window, ws) = open(cx, &a, &b);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
     click(cx, window, "settings-verify");
     click(cx, window, "settings-verify");
@@ -5420,6 +5421,7 @@ mod empty_folders;
 mod flat_view;
 mod folder_sizes;
 mod folder_with_selection;
+mod hidden_flag;
 mod history_list;
 mod home;
 mod icons;

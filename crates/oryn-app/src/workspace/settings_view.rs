@@ -30,12 +30,20 @@ enum Toggle {
     Length,
 }
 
+pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
+    "List files and folders whose names start with a dot, and those with the Windows Hidden attribute."
+} else if cfg!(target_os = "macos") {
+    "List files and folders whose names start with a dot, and those with the macOS hidden flag."
+} else {
+    "List files and folders whose names start with a dot."
+};
+
 const TOGGLES: [(Toggle, &str, &str, &str); 13] = [
     (
         Toggle::ShowHidden,
         "settings-hidden",
         "Show hidden files",
-        "List files and folders whose names start with a dot.",
+        HIDDEN_HELP,
     ),
     (
         Toggle::TypeChips,

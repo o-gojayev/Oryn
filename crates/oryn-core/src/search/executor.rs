@@ -625,7 +625,10 @@ fn exclude_globs(pattern: String) -> Vec<String> {
 }
 
 fn is_hidden(entry: &DirEntry) -> bool {
-    entry.file_name().to_string_lossy().starts_with('.')
+    crate::hidden::is_hidden(
+        &entry.file_name().to_string_lossy(),
+        entry.metadata().ok().as_ref(),
+    )
 }
 
 #[cfg(test)]
