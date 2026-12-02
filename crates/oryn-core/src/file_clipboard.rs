@@ -1,0 +1,525 @@
+use std::path::PathBuf;
+
+use parking_lot::Mutex;
+
+use crate::vfs::is_virtual;
+
+pub const BUSY: &str = "Another program is using the clipboard. Try again in a moment.";
+pub const REFUSED: &str = "Windows did not accept the files on the clipboard. Try again.";
+
+const DROP_COPY: u32 = 1;
+const DROP_MOVE: u32 = 2;
+const HEADER_LEN: u32 = 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Copy,
+    Move,
+}
+
+#[derive(Clone, Copy)]
+pub struct Backend {
+    pub publish: fn(&[PathBuf], Effect, &str) -> Result<(), String>,
+    pub effect: fn() -> Option<Effect>,
+    pub clear: fn(),
+}
+
+static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
+
+pub fn set_backend(backend: Option<Backend>) {
+    *BACKEND.lock() = backend;
+}
+
+pub fn offered(paths: &[PathBuf]) -> bool {
+    !paths.is_empty() && paths.iter().all(|p| !is_virtual(p))
+}
+
+pub fn all_gone(paths: &[PathBuf]) -> bool {
+    !paths.is_empty()
+        && paths
+            .iter()
+            .all(|p| !is_virtual(p) && p.symlink_metadata().is_err())
+}
+
+pub fn drop_files(paths: &[PathBuf]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(&HEADER_LEN.to_le_bytes());
+    bytes.extend_from_slice(&[0; 12]);
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    for path in paths {
+        for unit in path.to_string_lossy().encode_utf16().chain(Some(0)) {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+    }
+    bytes.extend_from_slice(&[0, 0]);
+    bytes
+}
+
+pub fn files_in(bytes: &[u8]) -> Vec<PathBuf> {
+    let Some(start) = bytes.first_chunk::<4>().map(|b| u32::from_le_bytes(*b)) else {
+        return Vec::new();
+    };
+    let units: Vec<u16> = bytes
+        .get(start as usize..)
+        .unwrap_or_default()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    units
+        .split(|unit| *unit == 0)
+        .take_while(|name| !name.is_empty())
+        .map(|name| PathBuf::from(String::from_utf16_lossy(name)))
+        .collect()
+}
+
+pub fn text_bytes(text: &str) -> Vec<u8> {
+    text.replace("\r\n", "\n")
+        .replace('\n', "\r\n")
+        .encode_utf16()
+        .chain(Some(0))
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+pub fn effect_bytes(effect: Effect) -> [u8; 4] {
+    match effect {
+        Effect::Copy => DROP_COPY,
+        Effect::Move => DROP_MOVE,
+    }
+    .to_le_bytes()
+}
+
+pub fn effect_from(bytes: &[u8]) -> Option<Effect> {
+    let value = u32::from_le_bytes(*bytes.first_chunk::<4>()?);
+    Some(if value & DROP_MOVE != 0 {
+        Effect::Move
+    } else {
+        Effect::Copy
+    })
+}
+
+pub fn publish(paths: &[PathBuf], effect: Effect, text: &str) -> Result<(), String> {
+    if !offered(paths) {
+        return Ok(());
+    }
+    match *BACKEND.lock() {
+        Some(backend) => (backend.publish)(paths, effect, text),
+        None => system::publish(paths, effect, text),
+    }
+}
+
+pub fn effect() -> Option<Effect> {
+    match *BACKEND.lock() {
+        Some(backend) => (backend.effect)(),
+        None => system::effect(),
+    }
+}
+
+pub fn clear() {
+    match *BACKEND.lock() {
+        Some(backend) => (backend.clear)(),
+        None => system::clear(),
+    }
+}
+
+#[cfg(not(windows))]
+mod system {
+    use super::*;
+
+    pub fn publish(_: &[PathBuf], _: Effect, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    pub fn effect() -> Option<Effect> {
+        None
+    }
+
+    pub fn clear() {}
+}
+
+#[cfg(windows)]
+mod system {
+    use std::time::Duration;
+
+    use windows::core::w;
+    use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
+    use windows::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, RegisterClipboardFormatW,
+        SetClipboardData,
+    };
+    use windows::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+    };
+    use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+
+    use super::*;
+
+    const ATTEMPTS: u32 = 10;
+    const WAIT: Duration = Duration::from_millis(30);
+
+    struct Open;
+
+    impl Open {
+        fn new() -> Result<Self, String> {
+            for attempt in 0..ATTEMPTS {
+                if attempt > 0 {
+                    std::thread::sleep(WAIT);
+                }
+                if unsafe { OpenClipboard(None) }.is_ok() {
+                    return Ok(Self);
+                }
+            }
+            Err(BUSY.into())
+        }
+    }
+
+    impl Drop for Open {
+        fn drop(&mut self) {
+            unsafe { CloseClipboard() }.ok();
+        }
+    }
+
+    fn drop_effect_format() -> u32 {
+        unsafe { RegisterClipboardFormatW(w!("Preferred DropEffect")) }
+    }
+
+    fn put(format: u32, bytes: &[u8]) -> Result<(), String> {
+        unsafe {
+            let global =
+                GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|_| REFUSED.to_string())?;
+            let target = GlobalLock(global);
+            if target.is_null() {
+                GlobalFree(Some(global)).ok();
+                return Err(REFUSED.into());
+            }
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), target as *mut u8, bytes.len());
+            GlobalUnlock(global).ok();
+            if SetClipboardData(format, Some(HANDLE(global.0))).is_err() {
+                GlobalFree(Some(global)).ok();
+                return Err(REFUSED.into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn read(format: u32) -> Option<Vec<u8>> {
+        unsafe {
+            let global = HGLOBAL(GetClipboardData(format).ok()?.0);
+            let size = GlobalSize(global);
+            let source = GlobalLock(global);
+            if source.is_null() {
+                return None;
+            }
+            let bytes = std::slice::from_raw_parts(source as *const u8, size).to_vec();
+            GlobalUnlock(global).ok();
+            Some(bytes)
+        }
+    }
+
+    pub fn publish(paths: &[PathBuf], effect: Effect, text: &str) -> Result<(), String> {
+        let _open = Open::new()?;
+        unsafe { EmptyClipboard() }.map_err(|_| REFUSED.to_string())?;
+        put(CF_UNICODETEXT.0 as u32, &text_bytes(text))?;
+        put(CF_HDROP.0 as u32, &drop_files(paths))?;
+        put(drop_effect_format(), &effect_bytes(effect))
+    }
+
+    pub fn effect() -> Option<Effect> {
+        let _open = Open::new().ok()?;
+        effect_from(&read(drop_effect_format())?)
+    }
+
+    pub fn clear() {
+        if let Ok(_open) = Open::new() {
+            unsafe { EmptyClipboard() }.ok();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn hold_for(done: std::sync::mpsc::Receiver<()>, held: std::sync::mpsc::Sender<()>) {
+        let _open = Open::new().unwrap();
+        held.send(()).unwrap();
+        done.recv().unwrap();
+    }
+
+    #[cfg(test)]
+    pub fn raw(format: u32) -> Option<Vec<u8>> {
+        let _open = Open::new().ok()?;
+        read(format)
+    }
+
+    #[cfg(test)]
+    pub fn drop_effect_id() -> u32 {
+        drop_effect_format()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static LOCK: Mutex<()> = Mutex::new(());
+    static PUBLISHED: Mutex<Vec<(Vec<PathBuf>, Effect, String)>> = Mutex::new(Vec::new());
+    static CLEARS: AtomicUsize = AtomicUsize::new(0);
+
+    fn paths(names: &[&str]) -> Vec<PathBuf> {
+        names.iter().map(PathBuf::from).collect()
+    }
+
+    fn record(p: &[PathBuf], e: Effect, t: &str) -> Result<(), String> {
+        PUBLISHED.lock().push((p.to_vec(), e, t.into()));
+        Ok(())
+    }
+
+    fn fail(_: &[PathBuf], _: Effect, _: &str) -> Result<(), String> {
+        Err(BUSY.into())
+    }
+
+    fn moving() -> Option<Effect> {
+        Some(Effect::Move)
+    }
+
+    fn spent() {
+        CLEARS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn fake(publish: fn(&[PathBuf], Effect, &str) -> Result<(), String>) {
+        PUBLISHED.lock().clear();
+        CLEARS.store(0, Ordering::SeqCst);
+        set_backend(Some(Backend {
+            publish,
+            effect: moving,
+            clear: spent,
+        }));
+    }
+
+    #[test]
+    fn the_file_list_starts_with_a_wide_header_and_ends_with_two_nul_units() {
+        let bytes = drop_files(&paths(&["C:\\a.txt"]));
+        assert_eq!(&bytes[..4], &20u32.to_le_bytes());
+        assert_eq!(&bytes[16..20], &1u32.to_le_bytes());
+        assert_eq!(&bytes[4..16], &[0; 12]);
+        assert_eq!(bytes.len(), 20 + ("C:\\a.txt".len() + 2) * 2);
+        assert_eq!(&bytes[bytes.len() - 4..], &[0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn names_with_spaces_any_alphabet_and_long_paths_survive_the_file_list() {
+        let long = format!("C:\\{}\\file.txt", "very long folder ".repeat(40));
+        let list = paths(&[
+            "C:\\My Documents\\report final.txt",
+            "C:\\Users\\Zoë\\Фото\\отчёт.docx",
+            "D:\\日本語\\ファイル.txt",
+            "E:\\emoji \u{1F600}\\x.txt",
+            &long,
+        ]);
+        assert_eq!(files_in(&drop_files(&list)), list);
+    }
+
+    #[test]
+    fn an_empty_or_cut_off_file_list_gives_no_files() {
+        assert!(files_in(&[]).is_empty());
+        assert!(files_in(&drop_files(&[])).is_empty());
+        assert!(files_in(&[0xff, 0, 0, 0]).is_empty());
+    }
+
+    #[test]
+    fn text_goes_out_with_windows_line_ends_and_one_terminator() {
+        let units: Vec<u16> = text_bytes("a\nb\r\nc")
+            .chunks(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        assert_eq!(
+            String::from_utf16(&units[..units.len() - 1]).unwrap(),
+            "a\r\nb\r\nc"
+        );
+        assert_eq!(units.last(), Some(&0));
+    }
+
+    #[test]
+    fn the_drop_effect_is_one_for_copy_and_two_for_move() {
+        assert_eq!(effect_bytes(Effect::Copy), [1, 0, 0, 0]);
+        assert_eq!(effect_bytes(Effect::Move), [2, 0, 0, 0]);
+    }
+
+    #[test]
+    fn the_drop_effect_is_read_back_and_a_copy_with_link_bit_is_a_copy() {
+        assert_eq!(effect_from(&effect_bytes(Effect::Move)), Some(Effect::Move));
+        assert_eq!(effect_from(&effect_bytes(Effect::Copy)), Some(Effect::Copy));
+        assert_eq!(effect_from(&5u32.to_le_bytes()), Some(Effect::Copy));
+        assert_eq!(effect_from(&[2, 0]), None);
+    }
+
+    #[test]
+    fn only_real_files_are_offered_to_other_programs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(offered(std::slice::from_ref(&file)));
+        assert!(!offered(&[]));
+        let pack = tmp.path().join("pack.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&pack).unwrap());
+        zip.start_file("in.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.finish().unwrap();
+        assert!(offered(std::slice::from_ref(&pack)));
+        assert!(!offered(&[file.clone(), pack.join("in.txt")]));
+        assert!(!offered(&[PathBuf::from("sftp://box/home/a.txt")]));
+    }
+
+    #[test]
+    fn only_a_list_of_local_files_that_are_all_gone_counts_as_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        let gone = tmp.path().join("gone.txt");
+        let remote = PathBuf::from("sftp://box/home/a.txt");
+        assert!(all_gone(&[gone.clone(), tmp.path().join("also gone.txt")]));
+        assert!(!all_gone(&[]));
+        assert!(!all_gone(&[gone.clone(), file]));
+        assert!(!all_gone(&[gone, remote]));
+    }
+
+    #[test]
+    fn publishing_hands_the_files_effect_and_text_to_the_system() {
+        let _lock = LOCK.lock();
+        fake(record);
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        publish(std::slice::from_ref(&file), Effect::Move, "text").unwrap();
+        assert_eq!(effect(), Some(Effect::Move));
+        clear();
+        set_backend(None);
+        assert_eq!(
+            *PUBLISHED.lock(),
+            vec![(vec![file], Effect::Move, "text".to_string())]
+        );
+        assert_eq!(CLEARS.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn files_in_an_archive_or_on_a_server_are_not_handed_to_the_system() {
+        let _lock = LOCK.lock();
+        fake(record);
+        publish(&paths(&["sftp://box/home/a.txt"]), Effect::Copy, "t").unwrap();
+        publish(&[], Effect::Copy, "").unwrap();
+        set_backend(None);
+        assert!(PUBLISHED.lock().is_empty());
+    }
+
+    #[test]
+    fn a_busy_clipboard_is_an_error_with_a_plain_message() {
+        let _lock = LOCK.lock();
+        fake(fail);
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        let result = publish(&[file], Effect::Copy, "t");
+        set_backend(None);
+        assert_eq!(result, Err(BUSY.to_string()));
+        assert_eq!(
+            BUSY,
+            "Another program is using the clipboard. Try again in a moment."
+        );
+        assert!(REFUSED.starts_with("Windows did not accept"));
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn without_windows_the_clipboard_part_does_nothing() {
+        let _lock = LOCK.lock();
+        set_backend(None);
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(publish(&[file], Effect::Move, "t"), Ok(()));
+        assert_eq!(effect(), None);
+        clear();
+    }
+
+    #[cfg(windows)]
+    mod on_windows {
+        use super::*;
+        use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT};
+
+        fn sample(tmp: &tempfile::TempDir) -> Vec<PathBuf> {
+            let one = tmp.path().join("one two.txt");
+            let two = tmp.path().join("Фото");
+            std::fs::write(&one, "x").unwrap();
+            std::fs::create_dir(&two).unwrap();
+            vec![one, two]
+        }
+
+        fn utf16(bytes: &[u8]) -> String {
+            let units: Vec<u16> = bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|p| u16::from_le_bytes(*p))
+                .take_while(|u| *u != 0)
+                .collect();
+            String::from_utf16(&units).unwrap()
+        }
+
+        #[test]
+        fn a_copy_puts_files_text_and_the_copy_effect_on_the_real_clipboard() {
+            let _lock = LOCK.lock();
+            set_backend(None);
+            let tmp = tempfile::tempdir().unwrap();
+            let list = sample(&tmp);
+            publish(&list, Effect::Copy, "one\ntwo").unwrap();
+            assert_eq!(files_in(&system::raw(CF_HDROP.0 as u32).unwrap()), list);
+            assert_eq!(
+                utf16(&system::raw(CF_UNICODETEXT.0 as u32).unwrap()),
+                "one\r\ntwo"
+            );
+            assert_eq!(effect(), Some(Effect::Copy));
+            clear();
+        }
+
+        #[test]
+        fn a_cut_puts_the_move_effect_on_the_real_clipboard() {
+            let _lock = LOCK.lock();
+            set_backend(None);
+            let tmp = tempfile::tempdir().unwrap();
+            publish(&sample(&tmp), Effect::Move, "t").unwrap();
+            assert_eq!(
+                system::raw(system::drop_effect_id()).unwrap(),
+                effect_bytes(Effect::Move)
+            );
+            assert_eq!(effect(), Some(Effect::Move));
+            clear();
+        }
+
+        #[test]
+        fn clearing_empties_the_real_clipboard() {
+            let _lock = LOCK.lock();
+            set_backend(None);
+            let tmp = tempfile::tempdir().unwrap();
+            publish(&sample(&tmp), Effect::Move, "t").unwrap();
+            clear();
+            assert_eq!(effect(), None);
+            assert!(system::raw(CF_HDROP.0 as u32).is_none());
+        }
+
+        #[test]
+        fn a_clipboard_held_by_another_program_gives_the_busy_message() {
+            let _lock = LOCK.lock();
+            set_backend(None);
+            let tmp = tempfile::tempdir().unwrap();
+            let list = sample(&tmp);
+            let (done, wait) = std::sync::mpsc::channel();
+            let (held, ready) = std::sync::mpsc::channel();
+            let holder = std::thread::spawn(move || system::hold_for(wait, held));
+            ready.recv().unwrap();
+            let result = publish(&list, Effect::Copy, "t");
+            done.send(()).unwrap();
+            holder.join().unwrap();
+            assert_eq!(result, Err(BUSY.to_string()));
+        }
+    }
+}

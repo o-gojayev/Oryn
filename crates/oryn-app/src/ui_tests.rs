@@ -38,6 +38,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         let _ = std::fs::remove_file(data.join(name));
     }
     crate::opener::LAUNCHED.lock().clear();
+    file_clipboard::reset();
     unsafe {
         std::env::set_var("ORYN_DATA_DIR", data);
     }
@@ -5420,6 +5421,7 @@ mod eject;
 mod empty_folders;
 #[cfg(unix)]
 mod exact_names;
+mod file_clipboard;
 mod flat_view;
 mod folder_sizes;
 mod folder_with_selection;

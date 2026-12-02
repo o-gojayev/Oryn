@@ -663,6 +663,11 @@ impl Workspace {
         {
             self.clipboard = None;
         }
+        if kind == BatchKind::Move
+            && super::paste_file::cut_elsewhere(cx.read_from_clipboard().as_ref(), &sources)
+        {
+            oryn_core::file_clipboard::clear();
+        }
         if let Some((id, remote_dir)) = to_server {
             if sources.iter().any(|s| oryn_core::vfs::is_virtual(s)) {
                 return self.notify_active(SERVER_ARCHIVE_UPLOAD.into(), cx);

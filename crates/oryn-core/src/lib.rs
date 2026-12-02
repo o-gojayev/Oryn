@@ -13,6 +13,7 @@ pub mod eject;
 pub mod empty_folders;
 pub mod events;
 pub mod favorites;
+pub mod file_clipboard;
 pub mod file_types;
 pub mod flat;
 pub mod folder_sizes;

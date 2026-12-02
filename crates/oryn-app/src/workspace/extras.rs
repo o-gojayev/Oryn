@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
 use oryn_core::batch::BatchKind;
+use oryn_core::file_clipboard::{self, Effect};
 use oryn_core::format::{fmt_size, row_date_text};
 use oryn_core::tools::launch::{Os, editor_command};
 use oryn_core::ui::arrange::SortField;
@@ -554,24 +555,29 @@ impl Workspace {
         if kind == BatchKind::Move && self.read_only(cx) {
             return;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(paths_text(&targets)));
+        let text = paths_text(&targets);
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        let effect = if kind == BatchKind::Move {
+            Effect::Move
+        } else {
+            Effect::Copy
+        };
+        let refused = file_clipboard::publish(&targets, effect, &text).err();
         let n = targets.len();
         let what = if n == 1 {
             "1 item".to_string()
         } else {
             format!("{n} items")
         };
-        self.report(
-            format!(
-                "{what} {} Paste with Ctrl+V.",
-                if kind == BatchKind::Move {
-                    "cut."
-                } else {
-                    "copied."
-                }
-            ),
-            cx,
+        let done = format!(
+            "{what} {} Paste with Ctrl+V.",
+            if kind == BatchKind::Move {
+                "cut."
+            } else {
+                "copied."
+            }
         );
+        self.report(refused.unwrap_or(done), cx);
         self.clipboard = Some((kind, targets));
     }
 
