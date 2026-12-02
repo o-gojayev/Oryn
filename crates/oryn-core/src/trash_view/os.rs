@@ -39,7 +39,9 @@ fn items_of(entries: &[TrashEntry]) -> Result<Vec<TrashItem>, String> {
 
 pub fn restore_as(entry: &TrashEntry, name: &str) -> Result<(), String> {
     let mut items = items_of(std::slice::from_ref(entry))?;
-    items.iter_mut().for_each(|item| item.name = name.into());
+    if name != entry.name {
+        items.iter_mut().for_each(|item| item.name = name.into());
+    }
     os_limited::restore_all(items).map_err(|e| e.to_string())
 }
 

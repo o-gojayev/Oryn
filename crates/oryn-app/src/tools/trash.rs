@@ -61,9 +61,14 @@ impl TrashTool {
         }));
     }
 
+    pub fn busy(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        cx.notify();
+    }
+
     pub fn fail(&mut self, text: String, cx: &mut Context<Self>) {
         self.note = Some(Note::Failed(text));
-        cx.notify();
+        self.reload(cx);
     }
 
     pub fn done(&mut self, text: String, cx: &mut Context<Self>) {

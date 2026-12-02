@@ -24,6 +24,8 @@ struct Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        set_scope(Some(&self.dir));
+        let _ = empty();
         set_scope(None);
     }
 }
@@ -169,6 +171,63 @@ fn replace_swaps_the_existing_item_for_the_trashed_one() {
     restore(&[found], OnClash::Replace).unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), "old");
     assert!(list().unwrap().is_empty());
+}
+
+#[test]
+fn restore_counts_only_the_items_that_came_back() {
+    let sb = sandbox();
+    let first = trashed(&sb.dir.join("a.txt"), "1");
+    let second = trashed(&sb.dir.join("b.txt"), "2");
+    fs::write(sb.dir.join("a.txt"), "taken").unwrap();
+    let both = [first.clone(), second.clone()];
+    assert_eq!(restore(&both, OnClash::Skip), Ok(1));
+    assert_eq!(list().unwrap().len(), 1);
+    assert_eq!(restore(&[first], OnClash::Skip), Ok(0));
+    assert_eq!(restore(&[], OnClash::Skip), Ok(0));
+}
+
+#[test]
+fn replace_keeps_the_existing_item_when_the_trashed_one_is_gone() {
+    let sb = sandbox();
+    let file = sb.dir.join("a.txt");
+    let found = trashed(&file, "old");
+    fs::write(&file, "new").unwrap();
+    purge(std::slice::from_ref(&found)).unwrap();
+    assert!(restore(&[found], OnClash::Replace).is_err());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+    let names: Vec<_> = fs::read_dir(&sb.dir).unwrap().flatten().collect();
+    assert_eq!(names.len(), 1);
+}
+
+#[test]
+fn replace_leaves_no_backup_behind() {
+    let sb = sandbox();
+    let folder = sb.dir.join("pics");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("x"), "old").unwrap();
+    put(&folder);
+    let items = list().unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("y"), "new").unwrap();
+    assert_eq!(restore(&items, OnClash::Replace), Ok(1));
+    assert!(folder.join("x").exists());
+    assert!(!folder.join("y").exists());
+    assert_eq!(fs::read_dir(&sb.dir).unwrap().count(), 1);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf8_comes_back_byte_for_byte() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let sb = sandbox();
+    let file = sb.dir.join(OsStr::from_bytes(b"odd-\xff-name.txt"));
+    fs::write(&file, "raw").unwrap();
+    put(&file);
+    let items = list().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(restore(&items, OnClash::Skip), Ok(1));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "raw");
 }
 
 #[test]

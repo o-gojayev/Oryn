@@ -5,7 +5,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use parking_lot::Mutex;
 
 use crate::format::{fmt_size, time_text};
-use crate::services::fs_delete::delete_path;
+use crate::services::fs_delete::remove_exact;
 use crate::ui::rename::numbered_name;
 
 #[cfg(target_os = "macos")]
@@ -129,33 +129,49 @@ pub fn clashes(entries: &[TrashEntry]) -> Vec<String> {
         .collect()
 }
 
-pub fn restore(entries: &[TrashEntry], on_clash: OnClash) -> Result<(), String> {
+pub fn restore(entries: &[TrashEntry], on_clash: OnClash) -> Result<usize, String> {
     let entries = scoped(entries);
     if entries.iter().any(|e| !e.restorable()) {
         return Err(UNKNOWN_ORIGIN.into());
     }
-    entries
-        .iter()
-        .try_for_each(|entry| restore_one(entry, on_clash))
+    let mut restored = 0;
+    for entry in &entries {
+        restored += usize::from(restore_one(entry, on_clash)?);
+    }
+    Ok(restored)
 }
 
-fn restore_one(entry: &TrashEntry, on_clash: OnClash) -> Result<(), String> {
+fn restore_one(entry: &TrashEntry, on_clash: OnClash) -> Result<bool, String> {
     let original = entry.original.as_deref().unwrap_or(Path::new(""));
     let parent = original.parent().unwrap_or(Path::new(""));
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    let taken = original.symlink_metadata().is_ok();
-    match (taken, on_clash) {
-        (false, _) => sys::restore_as(entry, &entry.name),
-        (true, OnClash::Skip) => Ok(()),
-        (true, OnClash::Replace) => {
-            delete_path(&original.to_string_lossy(), false, None).map_err(|e| e.to_string())?;
-            sys::restore_as(entry, &entry.name)
-        }
+    let taken = |name: &str| parent.join(name).symlink_metadata().is_ok();
+    match (taken(&entry.name), on_clash) {
+        (false, _) => sys::restore_as(entry, &entry.name).map(|()| true),
+        (true, OnClash::Skip) => Ok(false),
+        (true, OnClash::Replace) => replace(
+            entry,
+            original,
+            &numbered_name(".oryn-replaced", true, taken),
+        ),
         (true, OnClash::KeepBoth) => {
-            let free = numbered_name(&entry.name, entry.is_dir, |n| {
-                parent.join(n).symlink_metadata().is_ok()
-            });
-            sys::restore_as(entry, &free)
+            let free = numbered_name(&entry.name, entry.is_dir, taken);
+            sys::restore_as(entry, &free).map(|()| true)
+        }
+    }
+}
+
+fn replace(entry: &TrashEntry, original: &Path, aside: &str) -> Result<bool, String> {
+    let backup = original.with_file_name(aside);
+    std::fs::rename(original, &backup).map_err(|e| e.to_string())?;
+    match sys::restore_as(entry, &entry.name) {
+        Ok(()) => {
+            remove_exact(&backup).map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        Err(e) => {
+            std::fs::rename(&backup, original).map_err(|e| e.to_string())?;
+            Err(e)
         }
     }
 }

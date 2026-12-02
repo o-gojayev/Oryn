@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -8,12 +9,26 @@ use serde::{Deserialize, Serialize};
 
 use super::TrashEntry;
 use crate::services::fs_config::data_dir;
-use crate::services::fs_delete::delete_path;
+use crate::services::fs_delete::remove_exact;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Ident {
+    inode: u64,
+    modified: i64,
+}
+
+fn ident_of(meta: &fs::Metadata) -> Ident {
+    Ident {
+        inode: meta.ino(),
+        modified: meta.mtime(),
+    }
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Origin {
     original: PathBuf,
     deleted: i64,
+    ident: Ident,
 }
 
 pub fn root() -> PathBuf {
@@ -44,12 +59,16 @@ fn now() -> i64 {
 }
 
 pub fn record(trash_name: &str, original: &Path) {
+    let Ok(meta) = fs::symlink_metadata(root().join(trash_name)) else {
+        return;
+    };
     let mut map = load();
     map.insert(
         trash_name.to_string(),
         Origin {
             original: original.to_path_buf(),
             deleted: now(),
+            ident: ident_of(&meta),
         },
     );
     save(&map);
@@ -69,9 +88,10 @@ pub fn note_trashed(before: &HashSet<OsString>, original: &Path) {
     }
 }
 
-fn entry_at(path: &Path, known: Option<&Origin>) -> Option<TrashEntry> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    let trash_name = path.file_name()?.to_os_string();
+fn entry_at(path: &Path, known: Option<&Origin>) -> Result<TrashEntry, String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let trash_name = path.file_name().unwrap_or_default().to_os_string();
+    let known = known.filter(|o| o.ident == ident_of(&meta));
     let original = known.map(|o| o.original.clone());
     let name = original
         .as_deref()
@@ -90,7 +110,7 @@ fn entry_at(path: &Path, known: Option<&Origin>) -> Option<TrashEntry> {
     } else {
         Some(meta.len())
     };
-    Some(TrashEntry {
+    Ok(TrashEntry {
         id: trash_name,
         name,
         original,
@@ -103,11 +123,15 @@ fn entry_at(path: &Path, known: Option<&Origin>) -> Option<TrashEntry> {
 pub fn list() -> Result<Vec<TrashEntry>, String> {
     let store = load();
     let dir = fs::read_dir(root()).map_err(|e| e.to_string())?;
-    Ok(dir
-        .flatten()
-        .filter(|e| e.file_name() != ".DS_Store")
-        .filter_map(|e| entry_at(&e.path(), store.get(&*e.file_name().to_string_lossy())))
-        .collect())
+    let mut found = Vec::new();
+    for item in dir {
+        let item = item.map_err(|e| e.to_string())?;
+        if item.file_name() != ".DS_Store" {
+            let known = store.get(&*item.file_name().to_string_lossy());
+            found.push(entry_at(&item.path(), known)?);
+        }
+    }
+    Ok(found)
 }
 
 pub fn restore_as(entry: &TrashEntry, name: &str) -> Result<(), String> {
@@ -127,9 +151,9 @@ fn forget(entries: &[TrashEntry]) {
 
 pub fn purge(entries: &[TrashEntry]) -> Result<(), String> {
     let trash = root();
-    entries.iter().try_for_each(|e| {
-        delete_path(&trash.join(&e.id).to_string_lossy(), false, None).map_err(|e| e.to_string())
-    })?;
+    entries
+        .iter()
+        .try_for_each(|e| remove_exact(&trash.join(&e.id)).map_err(|e| e.to_string()))?;
     forget(entries);
     Ok(())
 }
@@ -158,6 +182,65 @@ mod tests {
             restore(&found, OnClash::Skip),
             Err(crate::trash_view::UNKNOWN_ORIGIN.to_string())
         );
+    }
+
+    fn isolated() -> (tempfile::TempDir, tempfile::TempDir) {
+        let fake = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::env::set_var("ORYN_TRASH_DIR", fake.path());
+        std::env::set_var("ORYN_DATA_DIR", data.path());
+        set_scope(None);
+        (fake, data)
+    }
+
+    #[test]
+    fn an_origin_does_not_follow_a_different_item_with_the_same_name() {
+        let _guard = crate::trash_view::tests::lock();
+        let (fake, _data) = isolated();
+        let item = fake.path().join("a.txt");
+        fs::write(&item, "mine").unwrap();
+        record("a.txt", Path::new("/work/a.txt"));
+        assert_eq!(
+            list().unwrap()[0].original.as_deref(),
+            Some(Path::new("/work/a.txt"))
+        );
+
+        fs::remove_file(&item).unwrap();
+        fs::write(&item, "someone else's").unwrap();
+        let stranger = list().unwrap();
+        assert_eq!(stranger[0].original, None);
+        assert_eq!(stranger[0].name, "a.txt");
+    }
+
+    #[test]
+    fn an_origin_for_an_item_that_is_not_there_is_not_recorded() {
+        let _guard = crate::trash_view::tests::lock();
+        let (_fake, _data) = isolated();
+        record("ghost", Path::new("/work/ghost"));
+        assert!(load().is_empty());
+    }
+
+    #[test]
+    fn deleting_one_name_never_touches_a_name_that_differs_by_a_space() {
+        let _guard = crate::trash_view::tests::lock();
+        let (fake, _data) = isolated();
+        fs::write(fake.path().join("report"), "a").unwrap();
+        fs::write(fake.path().join("report "), "b").unwrap();
+        let spaced: Vec<_> = list()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.name == "report ")
+            .collect();
+        assert_eq!(spaced.len(), 1);
+        purge(&spaced).unwrap();
+        assert!(fake.path().join("report").exists());
+        assert!(!fake.path().join("report ").exists());
+    }
+
+    #[test]
+    fn an_item_that_cannot_be_read_fails_the_listing_instead_of_vanishing() {
+        let err = entry_at(Path::new("/no/such/place/x"), None).unwrap_err();
+        assert!(err.contains("/no/such/place/x"));
     }
 
     #[test]

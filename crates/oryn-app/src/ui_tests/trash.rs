@@ -7,12 +7,15 @@ use crate::tools::ToolKind;
 use crate::tools::trash::TrashTool;
 
 struct Bin {
+    dir: PathBuf,
     #[cfg(target_os = "macos")]
     _fake: tempfile::TempDir,
 }
 
 impl Drop for Bin {
     fn drop(&mut self) {
+        trash_view::set_scope(Some(&self.dir));
+        let _ = trash_view::empty();
         trash_view::set_scope(None);
     }
 }
@@ -28,6 +31,7 @@ fn scoped(tmp: &Path) -> Bin {
     };
     trash_view::set_scope(Some(tmp));
     Bin {
+        dir: tmp.to_path_buf(),
         #[cfg(target_os = "macos")]
         _fake: fake,
     }
@@ -163,8 +167,8 @@ fn a_deleted_file_shows_in_the_trash_with_its_folder_and_restores_with_its_conte
 
     click(cx, window, "trash-row-0");
     click(cx, window, "trash-restore");
-    assert_eq!(read(a.join("notes.txt")), "hello");
     assert!(listed(cx, &tool).is_empty());
+    assert_eq!(read(a.join("notes.txt")), "hello");
     assert_eq!(message(cx, &tool).as_deref(), Some("Restored 1"));
     let shown = cx.update(|cx| {
         ws.read(cx)
@@ -209,6 +213,7 @@ fn a_name_clash_on_restore_asks_and_keep_both_keeps_both(cx: &mut TestAppContext
     bounds_of(cx, window, "restore-skip");
 
     click(cx, window, "restore-keep-both");
+    assert!(listed(cx, &tool).is_empty());
     assert_eq!(read(a.join("notes.txt")), "second");
     assert_eq!(read(a.join("notes (2).txt")), "hello");
     assert!(listed(cx, &tool).is_empty());
@@ -223,8 +228,8 @@ fn replace_on_a_restore_clash_puts_the_trashed_file_back(cx: &mut TestAppContext
     let (window, ws) = open(cx, &a, &b);
     let tool = clash_in_the_trash(cx, window, &ws, &a);
     click(cx, window, "restore-replace");
-    assert_eq!(read(a.join("notes.txt")), "hello");
     assert!(listed(cx, &tool).is_empty());
+    assert_eq!(read(a.join("notes.txt")), "hello");
 }
 
 #[gpui_kit::test]
@@ -235,8 +240,9 @@ fn skip_on_a_restore_clash_leaves_the_file_in_the_trash(cx: &mut TestAppContext)
     let (window, ws) = open(cx, &a, &b);
     let tool = clash_in_the_trash(cx, window, &ws, &a);
     click(cx, window, "restore-skip");
-    assert_eq!(read(a.join("notes.txt")), "second");
     assert_eq!(names(cx, &tool), ["notes.txt"]);
+    assert_eq!(read(a.join("notes.txt")), "second");
+    assert_eq!(message(cx, &tool).as_deref(), Some("Restored 0"));
 }
 
 #[gpui_kit::test]
@@ -252,6 +258,7 @@ fn enter_on_a_restore_clash_keeps_both_and_escape_cancels(cx: &mut TestAppContex
 
     click(cx, window, "trash-restore");
     send(cx, window, crate::actions::ConfirmPrompt);
+    loaded(cx, &tool);
     assert_eq!(read(a.join("notes (2).txt")), "hello");
 }
 
@@ -328,6 +335,7 @@ fn click_ctrl_click_and_shift_click_select_rows(cx: &mut TestAppContext) {
     assert_eq!(selection(cx, &tool), [0, 1, 2]);
 
     click(cx, window, "trash-restore");
+    loaded(cx, &tool);
     for name in ["notes.txt", "one.txt", "two.txt"] {
         assert!(a.join(name).is_file());
     }
@@ -343,7 +351,12 @@ fn restore_recreates_a_folder_that_is_gone(cx: &mut TestAppContext) {
     fs::create_dir_all(&deep).unwrap();
     fs::write(deep.join("inner.txt"), "inside").unwrap();
     #[cfg(not(target_os = "macos"))]
-    trash::delete(deep.join("inner.txt")).unwrap();
+    oryn_core::services::fs_delete::delete_path(
+        &deep.join("inner.txt").to_string_lossy(),
+        true,
+        None,
+    )
+    .unwrap();
     #[cfg(target_os = "macos")]
     {
         fs::rename(deep.join("inner.txt"), trash_view::root().join("inner.txt")).unwrap();
@@ -357,22 +370,28 @@ fn restore_recreates_a_folder_that_is_gone(cx: &mut TestAppContext) {
     let tool = open_trash(cx, window, &ws);
     click(cx, window, "trash-row-0");
     click(cx, window, "trash-restore");
-    assert_eq!(read(deep.join("inner.txt")), "inside");
     assert!(listed(cx, &tool).is_empty());
+    assert_eq!(read(deep.join("inner.txt")), "inside");
 }
 
 #[gpui_kit::test]
-fn a_restore_that_cannot_happen_says_why(cx: &mut TestAppContext) {
+fn a_restore_that_cannot_happen_says_why_and_reloads_the_list(cx: &mut TestAppContext) {
     let _serial = serial();
     let (tmp, a, b) = dirs();
     let _bin = scoped(tmp.path());
     let (window, ws) = open(cx, &a, &b);
+    make(cx, window, &ws, &a, "second.txt", "2");
     trash_away(cx, window, &ws, &a, "notes.txt");
+    trash_away(cx, window, &ws, &a, "second.txt");
     let tool = open_trash(cx, window, &ws);
     click(cx, window, "trash-row-0");
-    trash_view::empty().unwrap();
+    let gone = trash_view::list().unwrap().remove(0);
+    trash_view::purge(std::slice::from_ref(&gone)).unwrap();
     click(cx, window, "trash-restore");
-    frame(cx, window);
+    loaded(cx, &tool);
     assert!(message(cx, &tool).is_some_and(|m| !m.starts_with("Restored")));
-    assert!(!a.join("notes.txt").exists());
+    assert_eq!(names(cx, &tool).len(), 1);
+    assert!(!names(cx, &tool).contains(&gone.name));
+    assert!(selection(cx, &tool).is_empty());
+    assert!(!a.join(&gone.name).exists());
 }

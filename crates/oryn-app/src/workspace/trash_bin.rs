@@ -45,9 +45,11 @@ impl Workspace {
             Choice::Skip => OnClash::Skip,
             _ => OnClash::KeepBoth,
         };
-        let result = trash_view::restore(&entries, policy);
-        let text = format!("Restored {}", entries.len());
-        self.finish_trash(result, text, window, cx);
+        self.trash_work(
+            move || trash_view::restore(&entries, policy).map(|n| format!("Restored {n}")),
+            window,
+            cx,
+        );
     }
 
     pub(super) fn purge_chosen(
@@ -57,30 +59,52 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let result = if all {
-            trash_view::empty()
-        } else {
-            trash_view::purge(&entries)
-        };
-        let text = format!("Deleted {}", entries.len());
-        self.finish_trash(result, text, window, cx);
+        let count = entries.len();
+        self.trash_work(
+            move || {
+                if all {
+                    trash_view::empty()
+                } else {
+                    trash_view::purge(&entries)
+                }
+                .map(|()| format!("Deleted {count}"))
+            },
+            window,
+            cx,
+        );
     }
 
-    fn finish_trash(
+    fn trash_work(
         &mut self,
-        result: Result<(), String>,
-        text: String,
+        work: impl FnOnce() -> Result<String, String> + Send + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.close_prompt(window, cx);
+        if let Some(tool) = self.trash_tool_entity() {
+            tool.update(cx, |t, cx| t.busy(cx));
+        }
+        let task = cx.background_spawn(async move { work() });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            let _ = this.update_in(cx, |ws, window, cx| ws.finish_trash(result, window, cx));
+        })
+        .detach();
+    }
+
+    fn finish_trash(
+        &mut self,
+        result: Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.refresh_all(None, cx);
         self.trash_tool_entity()
             .map(|tool| {
                 let focus = tool.read(cx).focus.clone();
                 window.focus(&focus, cx);
                 tool.update(cx, |t, cx| match result {
-                    Ok(()) => t.done(text, cx),
+                    Ok(text) => t.done(text, cx),
                     Err(e) => t.fail(e, cx),
                 });
             })

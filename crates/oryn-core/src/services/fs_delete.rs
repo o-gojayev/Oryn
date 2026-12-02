@@ -29,8 +29,8 @@ pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) ->
         if path.symlink_metadata().is_ok() {
             anyhow::bail!("Failed to move to trash: item is still present at original path");
         }
-    } else if path.symlink_metadata().is_ok() {
-        unlink(path)?;
+    } else {
+        remove_exact(path)?;
     }
 
     if let Some(log_path) = log_path {
@@ -48,6 +48,13 @@ pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) ->
         }
     }
 
+    Ok(())
+}
+
+pub fn remove_exact(path: &Path) -> std::io::Result<()> {
+    if path.symlink_metadata().is_ok() {
+        unlink(path)?;
+    }
     Ok(())
 }
 
@@ -208,6 +215,20 @@ mod tests {
 
         delete_path(nested.to_str().unwrap(), false, None).unwrap();
         assert!(!nested.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_exact_keeps_trailing_spaces_in_the_name() {
+        let dir = tempdir().unwrap();
+        let plain = dir.path().join("report");
+        let spaced = dir.path().join("report ");
+        fs::write(&plain, "a").unwrap();
+        fs::write(&spaced, "b").unwrap();
+        remove_exact(&spaced).unwrap();
+        assert!(plain.exists());
+        assert!(!spaced.exists());
+        remove_exact(&spaced).unwrap();
     }
 
     #[test]
