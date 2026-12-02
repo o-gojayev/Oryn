@@ -85,8 +85,13 @@ fn read_within(path: &Path, budget: u64) -> std::io::Result<Probe> {
     if file.metadata()?.len() > budget {
         return Ok(Probe::TooLarge);
     }
+    read_bounded(file, budget)
+}
+
+fn read_bounded(reader: impl Read, budget: u64) -> std::io::Result<Probe> {
     let mut bytes = Vec::new();
-    file.take(budget.saturating_add(1))
+    reader
+        .take(budget.saturating_add(1))
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > budget {
         return Ok(Probe::TooLarge);
@@ -257,12 +262,13 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_grows_past_its_size_is_cut_by_the_bounded_read() {
-        let dir = tempdir().unwrap();
-        let p = dir.path().join("a.txt");
-        fs::write(&p, "abcdef").unwrap();
-        assert!(matches!(read_within(&p, 5).unwrap(), Probe::TooLarge));
-        assert!(matches!(read_within(&p, 6).unwrap(), Probe::Text(t) if t == "abcdef"));
+    fn a_reader_that_yields_more_than_the_budget_is_cut_and_refused() {
+        let endless = std::io::repeat(b'x');
+        assert!(matches!(read_bounded(endless, 5).unwrap(), Probe::TooLarge));
+        assert!(matches!(
+            read_bounded(&b"abcdef"[..], 6).unwrap(),
+            Probe::Text(t) if t == "abcdef"
+        ));
     }
 
     #[test]
