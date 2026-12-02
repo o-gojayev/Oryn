@@ -1,7 +1,7 @@
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,10 +9,11 @@ use oryn_core::batch::Progress;
 use oryn_core::services::fs_transfer::sink::ProgressSink;
 use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::mount;
+use oryn_core::services::remote::ops;
 use oryn_core::services::remote::profile::{self, AuthMethod, RemoteProfile};
 use oryn_core::services::remote::session::RemoteSession;
 use oryn_core::services::remote::transfer;
-use oryn_core::vfs::{VfsRouter, VirtualFileSystem};
+use oryn_core::vfs::{VfsRouter, VirtualFileSystem, CLOSED};
 use parking_lot::Mutex;
 
 struct Sshd {
@@ -139,6 +140,8 @@ fn profiles_get_ids_and_a_mounted_server_folder_copies_out() {
     std::env::set_var("ORYN_DATA_DIR", root.path().join("data"));
     profiles_get_ids_and_keep_them();
     mounted_server_folder_copies_out(root.path());
+    browsing_and_copy_edge_cases(&root.path().join("browse"));
+    upload_edge_cases(&root.path().join("upload-edges"));
 }
 
 fn mounted_server_folder_copies_out(root: &Path) {
@@ -617,4 +620,421 @@ fn an_upload_cancelled_mid_file_leaves_no_partial_file(root: &Path) {
     );
     assert_only_names(&served, &["keep.bin"]);
     mount::unmount(&profile.id);
+}
+
+fn browsing_and_copy_edge_cases(root: &Path) {
+    std::fs::create_dir_all(root).unwrap();
+    isolate_home(&root.join("home"));
+    let Some((_sshd, mut profile)) = start_sshd(root) else {
+        return;
+    };
+    profile.id = "itest-browse".into();
+    let served = root.join("served");
+    fixture(&served);
+    std::fs::create_dir_all(served.join("Alpha")).unwrap();
+    std::fs::write(served.join("zeta.txt"), "z").unwrap();
+    std::fs::write(served.join("beta.txt"), "b").unwrap();
+    mount_profile(&profile);
+    let router = VfsRouter::new();
+    let served_text = served.to_string_lossy().into_owned();
+    let folder = mount::remote_path(&profile.id, &served_text)
+        .to_string_lossy()
+        .into_owned();
+
+    let session = RemoteSession::connect(&profile).unwrap();
+    let listing = ops::list_dir(&session, &served_text).unwrap();
+    assert!(listing.ok);
+    let rows: Vec<(&str, bool)> = listing
+        .items
+        .iter()
+        .map(|item| (item.base.as_str(), item.is_dir))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("..", true),
+            ("Alpha", true),
+            ("nested", true),
+            ("beta.txt", false),
+            ("hello.txt", false),
+            ("zeta.txt", false),
+        ]
+    );
+
+    let out = root.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let missing = router
+        .copy_dir_out(
+            &format!("{folder}/absent"),
+            &out.join("absent"),
+            true,
+            &|| false,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(missing.contains("Could not copy"), "{missing}");
+
+    let calm = out.join("calm");
+    let none = router
+        .copy_dir_out(&format!("{folder}/nested"), &calm, true, &|| true)
+        .unwrap();
+    assert_eq!(none, 0);
+    assert!(
+        !calm.join("deep").exists(),
+        "a cancelled walk copies nothing"
+    );
+
+    let mut tower = served.join("tower");
+    for _ in 0..66 {
+        tower.push("d");
+    }
+    std::fs::create_dir_all(&tower).unwrap();
+    let too_deep = router
+        .copy_dir_out(
+            &format!("{folder}/tower"),
+            &out.join("tower"),
+            true,
+            &|| false,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        too_deep.contains("folders are nested too deep"),
+        "{too_deep}"
+    );
+
+    let rooms = served.join("rooms");
+    std::fs::create_dir_all(rooms.join("locked")).unwrap();
+    std::fs::write(rooms.join("open.txt"), "open").unwrap();
+    std::fs::write(rooms.join("locked/hidden.txt"), "hidden").unwrap();
+    set_mode(&rooms.join("locked"), 0o000);
+    let rooms_out = out.join("rooms");
+    let unreadable = router
+        .copy_dir_out(&format!("{folder}/rooms"), &rooms_out, true, &|| false)
+        .unwrap_err()
+        .to_string();
+    set_mode(&rooms.join("locked"), 0o755);
+    assert!(unreadable.contains("locked:"), "{unreadable}");
+    assert_eq!(std::fs::read(rooms_out.join("open.txt")).unwrap(), b"open");
+
+    let blocked = out.join("blocked");
+    std::fs::create_dir_all(&blocked).unwrap();
+    std::fs::write(blocked.join("deep"), "a file where a folder must go").unwrap();
+    let blocked_err = router
+        .copy_dir_out(&format!("{folder}/nested"), &blocked, true, &|| false)
+        .unwrap_err()
+        .to_string();
+    assert!(blocked_err.contains("deep:"), "{blocked_err}");
+
+    #[cfg(unix)]
+    {
+        let gate = served.join("gate");
+        std::fs::create_dir_all(gate.join("child")).unwrap();
+        std::fs::write(gate.join("child/x.txt"), "x").unwrap();
+        set_mode(&gate, 0o000);
+        let gated = router
+            .copy_dir_out(
+                &format!("{folder}/gate/child"),
+                &out.join("gated"),
+                true,
+                &|| false,
+            )
+            .unwrap_err()
+            .to_string();
+        set_mode(&gate, 0o755);
+        assert!(gated.contains("permission denied"), "{gated}");
+
+        let deep_rel = vec!["n".repeat(200); 5].join("/");
+        let deep_home = served.join("deep");
+        std::fs::create_dir_all(&deep_home).unwrap();
+        let built = std::process::Command::new("sh")
+            .current_dir(&deep_home)
+            .arg("-c")
+            .arg(format!(
+                "mkdir -p {deep_rel} && printf far > {deep_rel}/deepest.txt"
+            ))
+            .status()
+            .unwrap();
+        assert!(built.success());
+        let wrap = served.join("wrap");
+        std::fs::create_dir_all(&wrap).unwrap();
+        std::os::unix::fs::symlink(format!("../deep/{deep_rel}"), wrap.join("ll")).unwrap();
+        let wrapped = out.join("wrap");
+        router
+            .copy_dir_out(&format!("{folder}/wrap"), &wrapped, true, &|| false)
+            .unwrap();
+        assert!(
+            wrapped.join("ll").is_dir(),
+            "a link whose real path is too long to resolve is still copied as a folder"
+        );
+    }
+
+    mount::unmount(&profile.id);
+}
+
+fn upload_edge_cases(root: &Path) {
+    std::fs::create_dir_all(root).unwrap();
+    isolate_home(&root.join("home"));
+    let Some((_sshd, mut profile)) = start_sshd(root) else {
+        return;
+    };
+    profile.id = "itest-edges".into();
+    let served = root.join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    mount_profile(&profile);
+    let id = profile.id.clone();
+    let dir = served.to_string_lossy().into_owned();
+    let local = root.join("local");
+    std::fs::create_dir_all(local.join("tree/inner")).unwrap();
+    std::fs::write(local.join("a.txt"), "alpha").unwrap();
+    std::fs::write(local.join("tree/inner/b.txt"), "bravo").unwrap();
+    let all = Progress::default();
+    let overwrite = OverwritePolicy::Overwrite;
+
+    let unknown = transfer::upload(
+        "no-such-server",
+        &[local.join("a.txt")],
+        &dir,
+        overwrite,
+        &[],
+        &all,
+    );
+    assert_eq!(unknown.report.failed.len(), 1);
+    assert_eq!(unknown.report.failed[0].0, dir);
+    assert_eq!(unknown.report.failed[0].1, CLOSED);
+    assert_eq!(
+        transfer::remove("no-such-server", &[format!("{dir}/x")]),
+        vec![("no-such-server".to_string(), CLOSED.to_string())]
+    );
+
+    let absent = transfer::upload(
+        &id,
+        &[local.join("a.txt")],
+        &format!("{dir}/absent"),
+        overwrite,
+        &[],
+        &all,
+    );
+    assert_eq!(absent.report.failed.len(), 1);
+    assert!(absent.landed.is_empty());
+
+    let missing = transfer::upload(&id, &[local.join("nope.txt")], &dir, overwrite, &[], &all);
+    assert_eq!(missing.report.failed.len(), 1);
+    assert_eq!(missing.report.failed[0].0, "nope.txt");
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(local.join("tree"), local.join("tree-link")).unwrap();
+        let linked = transfer::upload(&id, &[local.join("tree-link")], &dir, overwrite, &[], &all);
+        assert_eq!(linked.report.failed.len(), 1);
+        assert_eq!(
+            linked.report.failed[0].1,
+            "links to folders are not uploaded"
+        );
+        assert!(!served.join("tree-link").exists());
+
+        let pipe = local.join("pipe");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        let piped = transfer::upload(&id, &[pipe], &dir, overwrite, &[], &all);
+        assert_eq!(piped.report.failed.len(), 1);
+        assert_eq!(piped.report.failed[0].1, "not a file or folder");
+    }
+
+    std::fs::create_dir_all(served.join("clash/old")).unwrap();
+    std::fs::write(served.join("clash/old/keep.txt"), "gone soon").unwrap();
+    std::fs::write(local.join("clash"), "now a file").unwrap();
+    let replaced_folder = transfer::upload(&id, &[local.join("clash")], &dir, overwrite, &[], &all);
+    assert!(
+        replaced_folder.report.failed.is_empty(),
+        "{:?}",
+        replaced_folder.report.failed
+    );
+    assert_eq!(
+        std::fs::read_to_string(served.join("clash")).unwrap(),
+        "now a file"
+    );
+
+    std::fs::write(served.join("swap"), "was a file").unwrap();
+    std::fs::create_dir_all(local.join("swap/inner")).unwrap();
+    std::fs::write(local.join("swap/inner/c.txt"), "charlie").unwrap();
+    let replaced_file = transfer::upload(&id, &[local.join("swap")], &dir, overwrite, &[], &all);
+    assert!(
+        replaced_file.report.failed.is_empty(),
+        "{:?}",
+        replaced_file.report.failed
+    );
+    assert_eq!(
+        std::fs::read_to_string(served.join("swap/inner/c.txt")).unwrap(),
+        "charlie"
+    );
+
+    #[cfg(unix)]
+    {
+        std::fs::create_dir_all(served.join("stuck/ro")).unwrap();
+        std::fs::write(served.join("stuck/ro/x.txt"), "x").unwrap();
+        set_mode(&served.join("stuck/ro"), 0o555);
+        std::fs::write(local.join("stuck"), "replacement").unwrap();
+        let stuck = transfer::upload(&id, &[local.join("stuck")], &dir, overwrite, &[], &all);
+        set_mode(&served.join("stuck/ro"), 0o755);
+        assert_eq!(stuck.report.failed.len(), 1, "{:?}", stuck.report.failed);
+        assert_eq!(stuck.report.failed[0].0, "stuck");
+        assert!(stuck.report.failed[0]
+            .1
+            .contains("Failed to remove remote directory"));
+        assert!(served.join("stuck").is_dir());
+
+        let sealed = local.join("sealed");
+        std::fs::create_dir_all(&sealed).unwrap();
+        std::fs::write(sealed.join("inside.txt"), "x").unwrap();
+        set_mode(&sealed, 0o000);
+        let sealed_out = transfer::upload(
+            &id,
+            std::slice::from_ref(&sealed),
+            &dir,
+            overwrite,
+            &[],
+            &all,
+        );
+        set_mode(&sealed, 0o755);
+        assert_eq!(
+            sealed_out.report.failed.len(),
+            1,
+            "{:?}",
+            sealed_out.report.failed
+        );
+        assert_eq!(sealed_out.report.failed[0].0, "sealed");
+    }
+
+    std::fs::write(served.join("ledger.txt"), "old").unwrap();
+    std::fs::write(served.join("ledger.txt.oryn-old"), "parked").unwrap();
+    std::fs::write(local.join("ledger.txt"), "new").unwrap();
+    let parked = transfer::upload(&id, &[local.join("ledger.txt")], &dir, overwrite, &[], &all);
+    assert_eq!(parked.report.failed.len(), 1, "{:?}", parked.report.failed);
+    assert!(parked.landed.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(served.join("ledger.txt")).unwrap(),
+        "old"
+    );
+    assert!(!served.join(".ledger.txt.oryn-part").exists());
+
+    std::fs::write(served.join("ballast.txt"), "keep me").unwrap();
+    std::fs::write(local.join("ballast.txt"), vec![b'n'; 300_000]).unwrap();
+    let vanishing = RemovePartOnFirstChunk {
+        part: served.join(".ballast.txt.oryn-part"),
+        removed: AtomicBool::new(false),
+    };
+    let ballast = transfer::upload(
+        &id,
+        &[local.join("ballast.txt")],
+        &dir,
+        overwrite,
+        &[],
+        &vanishing,
+    );
+    assert_eq!(
+        ballast.report.failed.len(),
+        1,
+        "{:?}",
+        ballast.report.failed
+    );
+    assert!(ballast.landed.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(served.join("ballast.txt")).unwrap(),
+        "keep me",
+        "a failed replace puts the old server file back"
+    );
+    assert!(!served.join("ballast.txt.oryn-old").exists());
+
+    std::fs::write(local.join("fresh.bin"), vec![b'f'; 200_000]).unwrap();
+    let fresh_sink = RemovePartOnFirstChunk {
+        part: served.join(".fresh.bin.oryn-part"),
+        removed: AtomicBool::new(false),
+    };
+    let fresh = transfer::upload(
+        &id,
+        &[local.join("fresh.bin")],
+        &dir,
+        overwrite,
+        &[],
+        &fresh_sink,
+    );
+    assert_eq!(fresh.report.failed.len(), 1, "{:?}", fresh.report.failed);
+    assert!(fresh.landed.is_empty());
+    assert!(
+        !served.join("fresh.bin").exists(),
+        "a failed new upload leaves no file behind"
+    );
+
+    let wrap = local.join("wrap/inner");
+    std::fs::create_dir_all(&wrap).unwrap();
+    std::fs::write(wrap.join("x.txt"), "ex").unwrap();
+    let dotted = local.join("wrap/inner/..");
+    let named = transfer::upload(
+        &id,
+        std::slice::from_ref(&dotted),
+        &dir,
+        overwrite,
+        &[(dotted.clone(), "from-dotdot".into())],
+        &all,
+    );
+    assert!(named.report.failed.is_empty(), "{:?}", named.report.failed);
+    assert_eq!(
+        std::fs::read_to_string(served.join("from-dotdot/inner/x.txt")).unwrap(),
+        "ex"
+    );
+
+    let cancel_tree = local.join("cancel-tree");
+    std::fs::create_dir_all(&cancel_tree).unwrap();
+    std::fs::write(cancel_tree.join("a.txt"), "first").unwrap();
+    std::fs::write(cancel_tree.join("b.txt"), "second").unwrap();
+    let stop_after_first = CancelAfterDone {
+        done: AtomicUsize::new(0),
+    };
+    let stopped = transfer::upload(&id, &[cancel_tree], &dir, overwrite, &[], &stop_after_first);
+    assert!(stopped.report.cancelled);
+    assert!(stopped.landed.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(served.join("cancel-tree/a.txt")).unwrap(),
+        "first"
+    );
+    assert!(!served.join("cancel-tree/b.txt").exists());
+
+    mount::unmount(&id);
+}
+
+struct RemovePartOnFirstChunk {
+    part: PathBuf,
+    removed: AtomicBool,
+}
+
+impl ProgressSink for RemovePartOnFirstChunk {
+    fn emit(&self, payload: serde_json::Value) {
+        if payload["type"] == "file" && !self.removed.swap(true, Ordering::SeqCst) {
+            std::fs::remove_file(&self.part).unwrap();
+        }
+    }
+
+    fn is_aborted(&self) -> bool {
+        false
+    }
+}
+
+struct CancelAfterDone {
+    done: AtomicUsize,
+}
+
+impl ProgressSink for CancelAfterDone {
+    fn emit(&self, payload: serde_json::Value) {
+        if payload["type"] == "done" {
+            self.done.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn is_aborted(&self) -> bool {
+        self.done.load(Ordering::SeqCst) >= 1
+    }
 }

@@ -111,16 +111,22 @@ mod tests {
         list.iter().map(|s| s.to_string()).collect()
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn current_is_the_host_system() {
-        let expected = if cfg!(target_os = "macos") {
-            Os::Mac
-        } else if cfg!(target_os = "windows") {
-            Os::Windows
-        } else {
-            Os::Linux
-        };
-        assert_eq!(Os::current(), expected);
+    fn current_is_mac_on_a_mac() {
+        assert_eq!(Os::current(), Os::Mac);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn current_is_windows_on_windows() {
+        assert_eq!(Os::current(), Os::Windows);
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[test]
+    fn current_is_linux_elsewhere() {
+        assert_eq!(Os::current(), Os::Linux);
     }
 
     #[test]

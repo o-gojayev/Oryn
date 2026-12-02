@@ -77,9 +77,6 @@ impl Walk<'_> {
             let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
                 continue;
             };
-            if name == "." || name == ".." {
-                continue;
-            }
             let rel = if prefix.is_empty() {
                 name.clone()
             } else {

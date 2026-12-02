@@ -185,4 +185,19 @@ mod tests {
         t.remove_tag("Blue");
         assert_eq!(t, Tags::default());
     }
+
+    #[test]
+    fn renaming_a_tag_leaves_files_without_it_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        fs::write(&a, "").unwrap();
+        fs::write(&b, "").unwrap();
+        let mut t = Tags::default();
+        t.toggle(std::slice::from_ref(&a), "Red");
+        t.toggle(std::slice::from_ref(&b), "Blue");
+        t.rename_tag("Red", "Urgent");
+        assert_eq!(t.of(&a), ["Urgent"]);
+        assert_eq!(t.of(&b), ["Blue"]);
+    }
 }
