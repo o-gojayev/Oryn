@@ -28,6 +28,7 @@ use crate::tooltip::tip;
 
 mod batch_rename;
 mod dialog;
+mod drag_out;
 mod eject;
 mod extras;
 mod history_list;
@@ -65,8 +66,6 @@ use jobs::Job;
 #[cfg(test)]
 pub use jobs::{JobView, hold_next_job};
 use oryn_core::closed_tabs::ClosedTabs;
-#[cfg(test)]
-pub(crate) use shelf::offered_files;
 
 const TRAFFIC_LIGHTS: f32 = 78.0;
 
@@ -77,6 +76,7 @@ pub struct Workspace {
     picked_search: Option<usize>,
     profiles: Vec<oryn_core::services::remote::profile::RemoteProfile>,
     clipboard: Option<(oryn_core::batch::BatchKind, Vec<PathBuf>)>,
+    pub(crate) drag_out: Option<drag_out::SystemDrag>,
     journal: oryn_core::undo::Journal,
     info_task: Option<Task<()>>,
     tabs: [Vec<Entity<FilePane>>; 2],
@@ -298,6 +298,7 @@ impl Workspace {
             picked_search: None,
             profiles: oryn_core::services::remote::profile::load_profiles().unwrap_or_default(),
             clipboard: None,
+            drag_out: drag_out::system_drag(),
             journal: Default::default(),
             info_task: None,
             tabs: [vec![l], vec![r]],
@@ -2045,6 +2046,7 @@ impl Workspace {
             .role(Role::Application)
             .aria_label("Oryn")
             .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.end_spring(cx)))
+            .on_drag_move::<DragItem>(cx.listener(Self::drag_left_window))
             .on_action(cx.listener(Self::switch_pane))
             .on_action(cx.listener(Self::toggle_panes))
             .on_action(

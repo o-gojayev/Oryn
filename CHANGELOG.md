@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Files can be dragged out of the list, the grid and the columns view into other programs, such as the desktop, File Explorer, Finder, a browser or a chat. All selected items go along when you drag one of them, and the other program gets the real files. Items on the Shelf can be dragged out on Windows too.
+
 ### Fixed
 - Tab could leave Batch Rename, a tool, the palette or a dialog and move the focus to the file list behind it, so the next keys went to the wrong place. The focus now stays inside: after the last field Tab goes back to the first, Shift+Tab goes the other way, and a dialog with one field keeps the focus.
 - The terminal panel stayed empty and ignored typing on Windows, because PowerShell waits for the terminal to answer a cursor position request before it shows a prompt. The terminal now answers those requests, so the prompt appears on Windows, and programs on macOS and Linux that ask for the cursor position get an answer too.

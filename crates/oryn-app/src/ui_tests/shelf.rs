@@ -343,7 +343,6 @@ fn a_shelf_row_dragged_out_of_the_window_hands_its_real_path_to_the_system(
 ) {
     let _serial = serial();
     let (_tmp, a, b, _c) = three_folders();
-    std::fs::create_dir_all(a.join("docs")).unwrap();
     let (window, ws) = open(cx, &a, &b);
     shelve(cx, window, &ws, &b, "other.txt");
     show_shelf(cx, window);
@@ -356,13 +355,12 @@ fn a_shelf_row_dragged_out_of_the_window_hands_its_real_path_to_the_system(
         Modifiers::none(),
     );
     assert_eq!(shelf_items(cx, &ws), [b.join("other.txt")]);
-
-    let file = crate::workspace::offered_files(&b.join("other.txt"));
-    let folder = crate::workspace::offered_files(&a.join("docs"));
-    let gpui_kit::ExternalDragPayload::Files(file) = file;
-    let gpui_kit::ExternalDragPayload::Files(folder) = folder;
-    assert_eq!(file.entries(), [(b.join("other.txt"), false)]);
-    assert_eq!(folder.entries(), [(a.join("docs"), true)]);
+    let Some(gpui_kit::ExternalDragPayload::Files(offered)) =
+        crate::pane::DragItem::of(&b.join("other.txt"), false).offered()
+    else {
+        panic!("a shelved local file is offered");
+    };
+    assert_eq!(offered.entries(), [(b.join("other.txt"), false)]);
 }
 
 #[gpui_kit::test]

@@ -219,6 +219,26 @@ impl DragItem {
     pub(crate) fn paths(&self) -> Vec<PathBuf> {
         self.paths.clone()
     }
+
+    pub(crate) fn offered(&self) -> Option<ExternalDragPayload> {
+        let files = oryn_core::drag_out::offerable(&self.paths);
+        (!files.is_empty()).then(|| {
+            ExternalDragPayload::Files(FileDragPaths::new(files.into_iter().map(|p| {
+                let is_dir = p.is_dir();
+                (p, is_dir)
+            })))
+        })
+    }
+}
+
+pub(crate) struct OutgoingDrag(pub(crate) Vec<PathBuf>);
+
+impl Global for OutgoingDrag {}
+
+pub(crate) fn dropped_files(ext: &ExternalPaths, cx: &App) -> Vec<PathBuf> {
+    cx.try_global::<OutgoingDrag>()
+        .map(|own| own.0.clone())
+        .unwrap_or_else(|| ext.paths().to_vec())
 }
 
 pub struct DragPreview {
@@ -2086,6 +2106,15 @@ impl FilePane {
         }
     }
 
+    fn drop_files(&mut self, ext: &ExternalPaths, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        let own = cx.has_global::<OutgoingDrag>();
+        let dir = folder.filter(|_| own).unwrap_or_else(|| self.op_dir());
+        let paths = dropped_files(ext, cx);
+        if !paths.is_empty() {
+            cx.emit(PaneEvent::Drop { paths, dir });
+        }
+    }
+
     fn drop_into(&mut self, dir: PathBuf, item: &DragItem, cx: &mut Context<Self>) {
         let paths: Vec<PathBuf> = item.paths().into_iter().filter(|p| p != &dir).collect();
         if !paths.is_empty() {
@@ -2883,6 +2912,7 @@ impl FilePane {
             )
             .when(!row.is_parent, |d| {
                 d.on_drag(self.drag_item(self.path.clone(), row), Self::drag_preview)
+                    .external_drag_payload(|item: &DragItem, _, _| item.offered())
             })
             .when(row.is_dir && !row.is_parent, |d| {
                 let dir = self.path.join(row.name.as_ref());
@@ -2898,9 +2928,15 @@ impl FilePane {
                         this.spring_move(&watch, inside, cx);
                     },
                 ))
-                .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
-                    cx.stop_propagation();
-                    this.drop_into(dir.clone(), item, cx);
+                .on_drop(cx.listener({
+                    let dir = dir.clone();
+                    move |this, item: &DragItem, _, cx| {
+                        cx.stop_propagation();
+                        this.drop_into(dir.clone(), item, cx);
+                    }
+                }))
+                .on_drop(cx.listener(move |this, ext: &ExternalPaths, _, cx| {
+                    this.drop_files(ext, Some(dir.clone()), cx);
                 }))
                 .when(armed, |d| d.child(spring_pulse(&row.name, p.accent)))
             })
@@ -3076,6 +3112,7 @@ impl FilePane {
                 }),
             )
             .on_drag(self.drag_item(col.path.clone(), row), Self::drag_preview)
+            .external_drag_payload(|item: &DragItem, _, _| item.offered())
             .child(file_icon(&row.name, row.is_dir, false, p))
             .child(
                 div()
@@ -3340,6 +3377,7 @@ impl FilePane {
             )
             .when(!row.is_parent, |d| {
                 d.on_drag(self.drag_item(self.path.clone(), row), Self::drag_preview)
+                    .external_drag_payload(|item: &DragItem, _, _| item.offered())
             })
             .when(row.is_dir && !row.is_parent, |d| {
                 let dir = self.path.join(row.name.as_ref());
@@ -3355,9 +3393,15 @@ impl FilePane {
                         this.spring_move(&watch, inside, cx);
                     },
                 ))
-                .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
-                    cx.stop_propagation();
-                    this.drop_into(dir.clone(), item, cx);
+                .on_drop(cx.listener({
+                    let dir = dir.clone();
+                    move |this, item: &DragItem, _, cx| {
+                        cx.stop_propagation();
+                        this.drop_into(dir.clone(), item, cx);
+                    }
+                }))
+                .on_drop(cx.listener(move |this, ext: &ExternalPaths, _, cx| {
+                    this.drop_files(ext, Some(dir.clone()), cx);
                 }))
                 .when(armed, |d| d.child(spring_pulse(&row.name, p.accent)))
             })
@@ -3553,11 +3597,7 @@ impl Render for FilePane {
                 this.drop_into(dir, item, cx);
             }))
             .on_drop(cx.listener(|this, ext: &ExternalPaths, _, cx| {
-                let dir = this.op_dir();
-                let paths: Vec<PathBuf> = ext.paths().to_vec();
-                if !paths.is_empty() {
-                    cx.emit(PaneEvent::Drop { paths, dir });
-                }
+                this.drop_files(ext, None, cx);
             }))
             .on_action(cx.listener(Self::move_up))
             .on_action(cx.listener(Self::move_down))
