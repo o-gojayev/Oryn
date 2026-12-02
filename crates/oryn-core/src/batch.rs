@@ -17,7 +17,7 @@ use crate::undo::Change;
 #[cfg(test)]
 thread_local! {
     static FAKE_OTHER_DISK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static FAKE_FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+    static FAKE_FREE: std::cell::Cell<Option<Option<u64>>> = const { std::cell::Cell::new(None) };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -398,7 +398,7 @@ fn other_disk(src: &Path, dir: &Path) -> bool {
 fn free_on(dir: &Path) -> Option<u64> {
     #[cfg(test)]
     if let Some(free) = FAKE_FREE.with(std::cell::Cell::get) {
-        return Some(free);
+        return free;
     }
     disk_space(dir).map(|space| space.free)
 }
@@ -1588,15 +1588,25 @@ mod tests {
         );
     }
 
-    fn pretend_other_disk(free: Option<u64>) {
-        FAKE_OTHER_DISK.with(|f| f.set(true));
+    struct FakeDisks;
+
+    fn fake_disks(other_disk: bool, free: Option<Option<u64>>) -> FakeDisks {
+        FAKE_OTHER_DISK.with(|f| f.set(other_disk));
         FAKE_FREE.with(|f| f.set(free));
+        FakeDisks
+    }
+
+    impl Drop for FakeDisks {
+        fn drop(&mut self) {
+            FAKE_OTHER_DISK.with(|f| f.set(false));
+            FAKE_FREE.with(|f| f.set(None));
+        }
     }
 
     #[test]
     fn a_copy_to_another_disk_that_is_too_small_writes_nothing_and_says_how_much_is_needed() {
         let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
-        pretend_other_disk(Some(1));
+        let _disks = fake_disks(true, Some(Some(1)));
         let report = run(
             BatchKind::Copy,
             &[src.join("folder/a.txt"), src.join("folder/b.txt")],
@@ -1632,7 +1642,7 @@ mod tests {
     #[test]
     fn retry_runs_the_same_copy_without_the_space_check() {
         let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
-        pretend_other_disk(Some(1));
+        let _disks = fake_disks(true, Some(Some(1)));
         let first = run(
             BatchKind::Copy,
             &[src.join("folder/a.txt"), src.join("folder/b.txt")],
@@ -1658,7 +1668,7 @@ mod tests {
     #[test]
     fn a_copy_or_move_on_the_same_disk_is_never_refused() {
         let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
-        FAKE_FREE.with(|f| f.set(Some(0)));
+        let _disks = fake_disks(false, Some(Some(0)));
         let copied = run(
             BatchKind::Copy,
             &[src.join("folder/a.txt")],
@@ -1682,7 +1692,7 @@ mod tests {
     fn an_item_already_at_the_target_does_not_count_toward_the_space_needed() {
         let (_tmp, src, dst) = flat(&["a.txt"]);
         fs::write(dst.join("a.txt"), "old").unwrap();
-        pretend_other_disk(Some(0));
+        let _disks = fake_disks(true, Some(Some(0)));
         let report = run(
             BatchKind::Copy,
             &[src.join("folder/a.txt")],
@@ -1699,7 +1709,7 @@ mod tests {
     fn keep_both_counts_the_new_copy_and_retry_writes_it_under_its_new_name() {
         let (_tmp, src, dst) = flat(&["a.txt"]);
         fs::write(dst.join("a.txt"), "old").unwrap();
-        pretend_other_disk(Some(1));
+        let _disks = fake_disks(true, Some(Some(1)));
         let first = run(
             BatchKind::Copy,
             &[src.join("folder/a.txt")],
@@ -1738,18 +1748,19 @@ mod tests {
     #[test]
     fn without_a_readable_free_space_the_copy_runs_as_before() {
         let (_tmp, src, dst) = flat(&["a.txt"]);
-        FAKE_OTHER_DISK.with(|f| f.set(true));
+        let _disks = fake_disks(true, Some(None));
         let report = run(
             BatchKind::Copy,
             &[src.join("folder/a.txt")],
-            Some(&dst.join("missing")),
+            Some(&dst),
             OverwritePolicy::Overwrite,
             &Progress::default(),
         );
-        assert!(
-            report.failed.iter().all(|(_, e)| !e.contains("needs")),
-            "{:?}",
-            report.failed
+        assert_eq!(report.done, 1);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(
+            fs::read_to_string(dst.join("a.txt")).unwrap(),
+            "data of a.txt"
         );
     }
 }

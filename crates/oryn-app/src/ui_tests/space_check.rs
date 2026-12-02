@@ -7,6 +7,24 @@ use std::process::Command;
 const GIB: u64 = 1024 * 1024 * 1024;
 
 #[cfg(target_os = "macos")]
+fn hdiutil(args: &[&str], paths: &[&Path]) {
+    let mut last = None;
+    for _ in 0..5 {
+        let out = Command::new("hdiutil")
+            .args(args)
+            .args(paths)
+            .output()
+            .unwrap();
+        if out.status.success() {
+            return;
+        }
+        last = Some(out);
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    panic!("hdiutil {args:?} failed 5 times: {last:?}");
+}
+
+#[cfg(target_os = "macos")]
 struct SecondDisk {
     mount: PathBuf,
 }
@@ -17,8 +35,8 @@ impl SecondDisk {
         let image = root.join("second.dmg");
         let mount = root.join("second");
         std::fs::create_dir(&mount).unwrap();
-        let made = Command::new("hdiutil")
-            .args([
+        hdiutil(
+            &[
                 "create",
                 "-size",
                 "8m",
@@ -27,24 +45,19 @@ impl SecondDisk {
                 "-volname",
                 "oryn-space",
                 "-ov",
-            ])
-            .arg(&image)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-        let attached = Command::new("hdiutil")
-            .args([
+            ],
+            &[&image],
+        );
+        hdiutil(
+            &[
                 "attach",
                 "-nobrowse",
                 "-noverify",
                 "-noautoopen",
                 "-mountpoint",
-            ])
-            .arg(&mount)
-            .arg(&image)
-            .output()
-            .unwrap();
-        assert!(attached.status.success(), "{attached:?}");
+            ],
+            &[&mount, &image],
+        );
         Self { mount }
     }
 
