@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::scale::px;
+use oryn_core::format::plural;
 use oryn_core::ui::rename::{
     CaseTransform, Day, MultiRename as Options, NumberPosition, apply_plan, plan,
 };
@@ -129,9 +130,9 @@ impl Workspace {
                     .clone()
                     .update(cx, |p, _| p.clear_marks());
                 self.refresh_all(focus.as_deref(), cx);
-                self.active_pane()
-                    .clone()
-                    .update(cx, |p, cx| p.report(format!("Renamed {n} item(s)."), cx));
+                self.active_pane().clone().update(cx, |p, cx| {
+                    p.report(format!("Renamed {}.", plural(n, "item")), cx)
+                });
             }
             Err(e) => {
                 if let Some(b) = &mut self.batch {
@@ -312,9 +313,11 @@ impl Workspace {
         });
 
         let can_apply = problems == 0 && changes > 0;
+        let title = format!("Batch rename {}", plural(b.names.len(), "item"));
         let status = b.error.clone().unwrap_or_else(|| {
             if problems > 0 {
-                format!("{problems} name(s) need attention.").into()
+                let verb = if problems == 1 { "needs" } else { "need" };
+                format!("{} {verb} attention.", plural(problems, "name")).into()
             } else {
                 format!("{changes} of {} will change.", planned.len()).into()
             }
@@ -362,7 +365,11 @@ impl Workspace {
                                 .text_size(px(15.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_strong)
-                                .child(format!("Batch rename {} item(s)", b.names.len())),
+                                .debug_selector({
+                                    let title = title.clone();
+                                    move || title.clone()
+                                })
+                                .child(title),
                         )
                         .child(div().text_size(px(12.0)).text_color(p.text_muted).child(
                             "Tokens: [N] name, [E] extension, [C] counter, [YMD], [Y], [M], [D]",
@@ -456,6 +463,10 @@ impl Workspace {
                                         } else {
                                             p.text_muted
                                         })
+                                        .debug_selector({
+                                            let status = status.clone();
+                                            move || format!("batch-status-{status}")
+                                        })
                                         .child(status),
                                 )
                                 .child(
@@ -483,6 +494,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("batch-apply")
+                                        .debug_selector(|| "batch-apply".into())
                                         .role(Role::Button)
                                         .aria_label("Rename")
                                         .px(px(16.0))
