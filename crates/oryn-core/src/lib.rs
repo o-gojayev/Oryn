@@ -23,6 +23,7 @@ pub mod media;
 pub mod name_index;
 pub mod office;
 pub mod paste_file;
+pub mod path_format;
 pub mod paths;
 pub mod pdf;
 pub mod preview;
