@@ -6,6 +6,7 @@ mod click_keys;
 mod document;
 mod icons;
 mod media;
+mod media_store;
 mod opener;
 mod pane;
 mod quick_view;

@@ -281,6 +281,19 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
     v
 }
 
+fn column_entries(dimensions: bool, length: bool) -> Vec<Entry> {
+    let mark = |on: bool, icon: &'static str| if on { "check" } else { icon };
+    vec![
+        item(
+            mark(dimensions, "image"),
+            "Dimensions",
+            "",
+            ToggleDimensionsColumn,
+        ),
+        item(mark(length, "clock"), "Length", "", ToggleLengthColumn),
+    ]
+}
+
 pub(super) struct MoreCtx {
     pub view: ViewMode,
     pub sort: SortField,
@@ -407,6 +420,11 @@ impl Workspace {
                 let ctx = self.menu_ctx(pane, *on_item, cx);
                 self.show_menu(*position, entries(&ctx), window, cx);
             }
+            PaneEvent::HeaderMenu(position) => {
+                let (dimensions, length) =
+                    (self.settings.show_dimensions, self.settings.show_length);
+                self.show_menu(*position, column_entries(dimensions, length), window, cx);
+            }
             PaneEvent::Drop { paths, dir } => {
                 let sources: Vec<_> = paths
                     .iter()
@@ -492,6 +510,27 @@ impl Workspace {
         self.menu
             .iter_mut()
             .for_each(|menu| menu.drive = Some(mount.clone()));
+    }
+
+    pub(super) fn open_tab_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pinned = self.is_pinned(self.active, self.tab_ix[self.active], cx);
+        let entries = vec![
+            if pinned {
+                item("pin-off", "Unpin Tab", "", UnpinTab)
+            } else {
+                item("pin", "Pin Tab", "", PinTab)
+            },
+            Entry::Separator,
+            item("x", "Close Tab", "", CloseTab),
+            item("x", "Close Other Tabs", "", CloseOtherTabs),
+            item("x", "Close Tabs to the Right", "", CloseTabsToTheRight),
+        ];
+        self.show_menu(position, entries, window, cx);
     }
 
     pub(crate) fn open_search_menu(

@@ -113,7 +113,9 @@ gpui_kit::assets::icon_assets!(
         Link,
         Music,
         Play,
-        Pause
+        Pause,
+        Pin,
+        PinOff
     ]
 );
 

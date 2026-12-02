@@ -15,9 +15,12 @@ use oryn_core::cloud::CloudState;
 use oryn_core::file_types::FileType;
 use oryn_core::flat::{self, FlatFile};
 use oryn_core::folder_views::{DEFAULT_ICON, FolderView, step_icon};
-use oryn_core::format::{fmt_count, fmt_size, list_date_text, rfc3339_millis, row_date_text};
+use oryn_core::format::{
+    fmt_count, fmt_dimensions, fmt_length, fmt_size, list_date_text, rfc3339_millis, row_date_text,
+};
 use oryn_core::history;
 use oryn_core::links::LinkState;
+use oryn_core::media_columns::{MediaColumn, MediaValue};
 use oryn_core::services::remote::mount;
 use oryn_core::spring::{Delay, SpringTimer};
 use oryn_core::type_jump::{self, TypeBuffer};
@@ -31,6 +34,7 @@ use oryn_core::ui::selection::{Entry, Selection};
 use crate::actions::*;
 use crate::click_keys::ClickKeys;
 use crate::icons::{file_icon, icon, thumbnail};
+use crate::media_store::{MediaStore, read_media};
 use crate::size_store::SizeStore;
 use crate::theme::{Palette, black_alpha, hex, palette, tag_color, white_alpha, with_alpha};
 use crate::view_store::ViewStore;
@@ -47,6 +51,10 @@ const INSPECTOR_WIDTH: f32 = 280.0;
 const DATE_COL: f32 = 180.0;
 const SIZE_COL: f32 = 85.0;
 const FOLDER_COL: f32 = 240.0;
+const NAME_MIN: f32 = 120.0;
+const DIMS_COL: f32 = 100.0;
+const LENGTH_COL: f32 = 70.0;
+const MEDIA_PARALLEL: usize = 3;
 
 #[cfg(not(test))]
 const FLAT_THROTTLE: Duration = Duration::from_millis(150);
@@ -73,6 +81,14 @@ fn folder_of(name: &str) -> &str {
     name.rfind(MAIN_SEPARATOR).map_or("", |i| &name[..i])
 }
 
+fn media_text(row: &Row, column: MediaColumn) -> String {
+    match (column, row.media) {
+        (MediaColumn::Dimensions, Some(MediaValue::Dimensions(w, h))) => fmt_dimensions(w, h),
+        (MediaColumn::Length, Some(MediaValue::Length(span))) => fmt_length(span),
+        _ => String::new(),
+    }
+}
+
 fn flat_row(file: FlatFile) -> Row {
     Row {
         name: file.rel.to_string_lossy().into_owned().into(),
@@ -85,6 +101,7 @@ fn flat_row(file: FlatFile) -> Row {
         incomplete: false,
         cloud: CloudState::Local,
         link: LinkState::None,
+        media: None,
     }
 }
 
@@ -116,6 +133,7 @@ pub struct Row {
     pub incomplete: bool,
     pub cloud: CloudState,
     pub link: LinkState,
+    pub media: Option<MediaValue>,
 }
 
 impl ArrangeEntry for Row {
@@ -134,6 +152,12 @@ impl ArrangeEntry for Row {
     }
     fn mtime_ms(&self) -> i64 {
         self.mtime_ms
+    }
+    fn pixels(&self) -> Option<u64> {
+        self.media.and_then(MediaValue::pixels)
+    }
+    fn length_ms(&self) -> Option<u64> {
+        self.media.and_then(MediaValue::length_ms)
     }
 }
 
@@ -159,6 +183,7 @@ struct Spring {
 
 pub enum PaneEvent {
     ContextMenu(Point<Pixels>, bool),
+    HeaderMenu(Point<Pixels>),
     Drop { paths: Vec<PathBuf>, dir: PathBuf },
     Opened(PathBuf),
     OpenedFile(PathBuf),
@@ -342,6 +367,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
                 mtime: it.mtime,
                 cloud: CloudState::Local,
                 link: LinkState::None,
+                media: None,
             })
             .collect());
     }
@@ -358,6 +384,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
             mtime: it.mtime,
             cloud: it.cloud,
             link: it.link,
+            media: None,
         })
         .collect())
 }
@@ -518,6 +545,8 @@ fn tag_dots(tags: &[String], cx: &App) -> AnyElement {
 pub struct FilePane {
     thumbs: crate::thumbs::Thumbs,
     pub path: PathBuf,
+    pub pinned: Option<PathBuf>,
+    queued_notice: Option<SharedString>,
     pub rows: Vec<Row>,
     all_rows: Vec<Row>,
     pub cursor: usize,
@@ -536,6 +565,8 @@ pub struct FilePane {
     pub notice: Option<SharedString>,
     pub show_hidden: bool,
     pub type_chips: bool,
+    pub show_dimensions: bool,
+    pub show_length: bool,
     types: Vec<FileType>,
     grid_width: f32,
     columns: Vec<Column>,
@@ -565,6 +596,8 @@ pub struct FilePane {
     unmeasurable: HashSet<SharedString>,
     size_cancel: Arc<AtomicBool>,
     size_task: Option<Task<()>>,
+    media_task: Option<Task<()>>,
+    media_pending: HashSet<SharedString>,
     flat: Option<Flat>,
     flat_cap: usize,
     flat_throttle: Duration,
@@ -594,6 +627,8 @@ impl FilePane {
                     .map(|d| oryn_core::thumbs::dir_under(&d)),
             ),
             path: PathBuf::new(),
+            pinned: None,
+            queued_notice: None,
             rows: Vec::new(),
             all_rows: Vec::new(),
             cursor: 0,
@@ -612,6 +647,8 @@ impl FilePane {
             notice: None,
             show_hidden: true,
             type_chips: true,
+            show_dimensions: false,
+            show_length: false,
             types: Vec::new(),
             grid_width: 0.0,
             columns: Vec::new(),
@@ -641,6 +678,8 @@ impl FilePane {
             unmeasurable: HashSet::new(),
             size_cancel: Arc::new(AtomicBool::new(false)),
             size_task: None,
+            media_task: None,
+            media_pending: HashSet::new(),
             flat: None,
             flat_cap: flat::CAP,
             flat_throttle: FLAT_THROTTLE,
@@ -663,6 +702,10 @@ impl FilePane {
 
     pub fn in_archive(&self) -> bool {
         archive_view(&self.path)
+    }
+
+    pub fn pinnable(path: &Path) -> bool {
+        !archive_view(path) && mount::parse(path).is_none()
     }
 
     pub fn in_remote(&self) -> bool {
@@ -747,6 +790,136 @@ impl FilePane {
                 self.revalidating.remove(&row.name);
             }
         }
+    }
+
+    fn stop_media(&mut self) {
+        self.media_task = None;
+        self.media_pending.clear();
+    }
+
+    fn wants_media(&self, column: MediaColumn) -> bool {
+        match column {
+            MediaColumn::Dimensions => {
+                self.show_dimensions || self.order.field == SortField::Dimensions
+            }
+            MediaColumn::Length => self.show_length || self.order.field == SortField::Length,
+        }
+    }
+
+    fn apply_cached_media(&mut self, cx: &App) {
+        if !self.sizing_applies() {
+            return;
+        }
+        let store = MediaStore::shared(cx);
+        for row in self
+            .all_rows
+            .iter_mut()
+            .filter(|r| !r.is_dir && !r.is_parent)
+        {
+            row.media = row
+                .size
+                .and_then(|size| store.get(&self.path.join(row.name.as_ref()), size, row.mtime_ms))
+                .flatten();
+        }
+    }
+
+    fn read_media_missing(&mut self, cx: &mut Context<Self>) {
+        if !self.sizing_applies() || self.pending.is_some() {
+            return;
+        }
+        let store = MediaStore::shared(cx);
+        let todo: Vec<(SharedString, u64, i64, MediaColumn)> = self
+            .all_rows
+            .iter()
+            .filter(|r| !r.is_dir && !r.is_parent && r.cloud != CloudState::Placeholder)
+            .filter_map(|r| {
+                let column = MediaColumn::of(&r.name).filter(|c| self.wants_media(*c))?;
+                let size = r.size?;
+                let known = store
+                    .get(&self.path.join(r.name.as_ref()), size, r.mtime_ms)
+                    .is_some();
+                (!known).then(|| (r.name.clone(), size, r.mtime_ms, column))
+            })
+            .collect();
+        let names: HashSet<SharedString> = todo.iter().map(|t| t.0.clone()).collect();
+        if names.is_empty() {
+            return self.stop_media();
+        }
+        if names == self.media_pending {
+            return;
+        }
+        self.media_pending = names;
+        let dir = self.path.clone();
+        let executor = cx.background_executor().clone();
+        self.media_task = Some(cx.spawn(async move |this, cx| {
+            let finished =
+                futures::stream::iter(todo.into_iter().map(|(name, size, mtime_ms, column)| {
+                    let path = dir.join(name.as_ref());
+                    let store = store.clone();
+                    executor.spawn(async move {
+                        let value = read_media(&path, column);
+                        store.put(&path, size, mtime_ms, value);
+                        (name, size, mtime_ms, value)
+                    })
+                }))
+                .buffer_unordered(MEDIA_PARALLEL)
+                .ready_chunks(32);
+            let mut finished = std::pin::pin!(finished);
+            while let Some(batch) = finished.next().await {
+                let _ = this.update(cx, |p, cx| p.finish_media(batch, cx));
+            }
+        }));
+    }
+
+    fn finish_media(
+        &mut self,
+        batch: Vec<(SharedString, u64, i64, Option<MediaValue>)>,
+        cx: &mut Context<Self>,
+    ) {
+        for (name, size, mtime_ms, value) in batch {
+            self.media_pending.remove(&name);
+            for row in self
+                .all_rows
+                .iter_mut()
+                .chain(self.rows.iter_mut())
+                .filter(|r| r.name == name && r.size == Some(size) && r.mtime_ms == mtime_ms)
+            {
+                row.media = value;
+            }
+        }
+        if matches!(self.order.field, SortField::Dimensions | SortField::Length) {
+            let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+            self.apply_filter(current.as_deref(), cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_media_column(&mut self, column: MediaColumn, on: bool, cx: &mut Context<Self>) {
+        match column {
+            MediaColumn::Dimensions => self.show_dimensions = on,
+            MediaColumn::Length => self.show_length = on,
+        }
+        let hidden_sort = match column {
+            MediaColumn::Dimensions => SortField::Dimensions,
+            MediaColumn::Length => SortField::Length,
+        };
+        if !on && self.order.field == hidden_sort {
+            self.sort_by(SortField::Name, cx);
+        }
+        self.apply_cached_media(cx);
+        self.read_media_missing(cx);
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn media_pending(&self) -> usize {
+        self.media_pending.len()
+    }
+
+    #[cfg(test)]
+    pub fn media_cell(&self, name: &str, column: MediaColumn) -> String {
+        let row = self.rows.iter().find(|r| r.name.as_ref() == name);
+        row.map(|r| media_text(r, column)).unwrap()
     }
 
     pub fn is_flat(&self) -> bool {
@@ -860,8 +1033,10 @@ impl FilePane {
         }
         self.flat_applies += 1;
         self.all_rows.extend(batch.into_iter().map(flat_row));
+        self.apply_cached_media(cx);
         let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
         self.apply_filter(current.as_deref(), cx);
+        self.read_media_missing(cx);
         cx.notify();
     }
 
@@ -1051,6 +1226,7 @@ impl FilePane {
         self.column_task = None;
         self.stop_restore();
         self.stop_sizing();
+        self.stop_media();
         self.unmeasurable.clear();
         let read = read_listing(path.clone(), cx);
         let loading_delay = cx.background_executor().timer(LOADING_DELAY);
@@ -1102,6 +1278,7 @@ impl FilePane {
                         incomplete: false,
                         cloud: CloudState::Local,
                         link: LinkState::None,
+                        media: None,
                     });
                 }
                 rows.extend(items);
@@ -1122,11 +1299,13 @@ impl FilePane {
                 self.error = None;
                 self.filter.clear();
                 self.selection = Selection::default();
-                self.notice = None;
+                self.notice = self.queued_notice.take();
                 self.apply_cached_sizes(cx);
+                self.apply_cached_media(cx);
                 self.apply_filter(focus_name, cx);
                 self.decorate(cx);
                 self.measure_missing(cx);
+                self.read_media_missing(cx);
             }
             Err(err) => {
                 self.error = Some(format!("Can't open this folder: {err}").into());
@@ -1573,8 +1752,10 @@ impl FilePane {
     pub fn sort_by(&mut self, field: SortField, cx: &mut Context<Self>) {
         self.order = self.order.toggled(field);
         self.remember_folder_view(cx);
+        self.apply_cached_media(cx);
         let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
         self.apply_filter(current.as_deref(), cx);
+        self.read_media_missing(cx);
         cx.notify();
     }
 
@@ -1768,6 +1949,7 @@ impl FilePane {
                 rows.extend(items);
                 self.all_rows = rows;
                 self.apply_cached_sizes(cx);
+                self.apply_cached_media(cx);
                 self.selection.retain(&self.all_rows);
                 let old = self.cursor;
                 self.apply_filter(keep.as_deref(), cx);
@@ -1784,6 +1966,7 @@ impl FilePane {
         }
         self.decorate(cx);
         self.measure_missing(cx);
+        self.read_media_missing(cx);
         cx.notify();
     }
 
@@ -1908,6 +2091,10 @@ impl FilePane {
         }
         let on_item = self.rows.get(ix).is_some_and(|r| !r.is_parent);
         cx.emit(PaneEvent::ContextMenu(pos, on_item));
+    }
+
+    pub fn report_after_load(&mut self, text: String) {
+        self.queued_notice = Some(text.into());
     }
 
     pub fn report(&mut self, text: String, cx: &mut Context<Self>) {
@@ -2048,15 +2235,18 @@ impl FilePane {
     }
 
     pub fn title(&self) -> SharedString {
-        if let Some((id, dir)) = mount::parse(&self.path)
+        Self::title_of(&self.path)
+    }
+
+    pub fn title_of(path: &Path) -> SharedString {
+        if let Some((id, dir)) = mount::parse(path)
             && dir == "/"
         {
             return mount::name(&id).unwrap_or(id).into();
         }
-        self.path
-            .file_name()
+        path.file_name()
             .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| self.path.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string_lossy().to_string())
             .into()
     }
 
@@ -2480,13 +2670,21 @@ impl FilePane {
             .text_size(px(11.5))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text_muted)
-            .child(div().flex_1().child(self.header_cell(
-                "sort-name",
-                "Name",
-                SortField::Name,
-                p,
-                cx,
-            )))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus, cx);
+                    cx.emit(PaneEvent::HeaderMenu(ev.position));
+                }),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "head-name".into())
+                    .flex_1()
+                    .min_w(px(NAME_MIN))
+                    .child(self.header_cell("sort-name", "Name", SortField::Name, p, cx)),
+            )
             .when(self.is_flat(), |d| {
                 d.child(
                     div()
@@ -2494,6 +2692,30 @@ impl FilePane {
                         .debug_selector(|| "flat-folder-head".into())
                         .w(px(FOLDER_COL))
                         .child("Folder"),
+                )
+            })
+            .when(self.show_dimensions, |d| {
+                d.child(
+                    div()
+                        .w(px(DIMS_COL))
+                        .flex()
+                        .justify_end()
+                        .child(self.header_cell(
+                            "sort-dims",
+                            "Dimensions",
+                            SortField::Dimensions,
+                            p,
+                            cx,
+                        )),
+                )
+            })
+            .when(self.show_length, |d| {
+                d.child(
+                    div()
+                        .w(px(LENGTH_COL))
+                        .flex()
+                        .justify_end()
+                        .child(self.header_cell("sort-length", "Length", SortField::Length, p, cx)),
                 )
             })
             .child(
@@ -3116,9 +3338,10 @@ impl FilePane {
             })
             .child(
                 div()
+                    .debug_selector(|| format!("name-cell-{}", row.name))
                     .flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(NAME_MIN))
                     .items_center()
                     .gap(px(8.0))
                     .text_size(px(13.0))
@@ -3144,6 +3367,30 @@ impl FilePane {
                         .text_size(px(12.0))
                         .text_color(meta_color)
                         .child(SharedString::from(folder_of(&row.name).to_string())),
+                )
+            })
+            .when(self.show_dimensions, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| format!("col-dims-{}", row.name))
+                        .w(px(DIMS_COL))
+                        .flex_none()
+                        .text_right()
+                        .text_size(px(12.0))
+                        .text_color(meta_color)
+                        .child(media_text(row, MediaColumn::Dimensions)),
+                )
+            })
+            .when(self.show_length, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| format!("col-length-{}", row.name))
+                        .w(px(LENGTH_COL))
+                        .flex_none()
+                        .text_right()
+                        .text_size(px(12.0))
+                        .text_color(meta_color)
+                        .child(media_text(row, MediaColumn::Length)),
                 )
             })
             .child(

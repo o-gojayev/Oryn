@@ -11,6 +11,7 @@ use crate::scale::px;
 use oryn_core::disk_space::DiskSpace;
 use oryn_core::eject::ejectable;
 use oryn_core::format::fmt_size;
+use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::Settings;
 use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label};
 use oryn_core::tools::launch::Os;
@@ -37,6 +38,7 @@ mod links;
 mod menu;
 pub(crate) mod palette;
 mod paste_file;
+mod pinned;
 mod quick;
 mod settings_view;
 mod shelf;
@@ -238,6 +240,7 @@ impl Workspace {
         ViewStore::install(cx);
         Self::cancel_drags_on_escape(cx);
         crate::size_store::SizeStore::install(cx);
+        crate::media_store::MediaStore::install(cx);
         let l = Self::spawn_pane(left, settings.dual, window, cx);
         let r = Self::spawn_pane(right, settings.dual, window, cx);
         for pane in [&l, &r] {
@@ -246,6 +249,8 @@ impl Workspace {
                 p.auto_sizes = settings.auto_folder_sizes;
                 p.set_spring(settings.spring_loading, settings.spring_delay, cx);
                 p.type_chips = settings.type_chips;
+                p.show_dimensions = settings.show_dimensions;
+                p.show_length = settings.show_length;
                 p.set_folders_on_top(settings.folders_on_top, cx);
                 if !settings.show_hidden {
                     p.show_hidden = false;
@@ -347,6 +352,7 @@ impl Workspace {
             this.watch = Some(Self::start_watch(cx));
             this._volumes_task = Some(Self::start_volumes(cx));
         }
+        this.restore_pinned(window, cx);
         if this.settings.start_on_home {
             this.open_tool(ToolKind::Home, window, cx);
         }
@@ -434,12 +440,15 @@ impl Workspace {
         let auto_sizes = self.settings.auto_folder_sizes;
         let (spring, delay) = (self.settings.spring_loading, self.settings.spring_delay);
         let chips = self.settings.type_chips;
+        let (dimensions, length) = (self.settings.show_dimensions, self.settings.show_length);
         let synced = self.sync.is_some().then_some(side);
         pane.update(cx, |p, cx| {
             p.sync_side = synced;
             p.auto_sizes = auto_sizes;
             p.set_spring(spring, delay, cx);
             p.type_chips = chips;
+            p.show_dimensions = dimensions;
+            p.show_length = length;
             p.default_view = view;
             p.set_folders_on_top(folders, cx);
             if !hidden {
@@ -526,6 +535,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.tabs[side].len() <= 1 || ix >= self.tabs[side].len() {
+            return;
+        }
+        if self.is_pinned(side, ix, cx) {
+            self.notify_active("Unpin the tab to close it.".into(), cx);
             return;
         }
         let pane = self.tabs[side].remove(ix);
@@ -1508,12 +1521,24 @@ impl Workspace {
         let tabs = self.tabs[side].iter().enumerate().map(|(ix, pane)| {
             let active = ix == self.tab_ix[side];
             let pane = pane.read(cx);
-            let name = pane.title();
+            let pinned = pane.pinned.is_some();
+            let name = match &pane.pinned {
+                Some(home) => SharedString::from(oryn_core::pinned_tabs::short_name(
+                    &FilePane::title_of(home),
+                )),
+                None => pane.title(),
+            };
             let full = pane.path.display().to_string();
             let fg = if active { p.text_strong } else { hex(0xa0a0a5) };
             div()
                 .id(("tab", ix))
-                .debug_selector(move || format!("tab-{ix}"))
+                .debug_selector(move || {
+                    if pinned {
+                        format!("tab-pinned-{ix}")
+                    } else {
+                        format!("tab-{ix}")
+                    }
+                })
                 .occlude()
                 .role(Role::Tab)
                 .aria_label(SharedString::from(full))
@@ -1541,9 +1566,16 @@ impl Workspace {
                         .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
                 })
                 .on_click(cx.listener(move |this, _, w, cx| this.select_tab(side, ix, w, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                        this.select_tab(side, ix, w, cx);
+                        this.open_tab_menu(e.position, w, cx);
+                    }),
+                )
                 .child(icon("folder", 13.0, fg))
                 .child(div().min_w_0().truncate().child(name))
-                .when(many, |d| {
+                .when(many && !pinned, |d| {
                     d.child(
                         div()
                             .id(("tab-close", ix))
@@ -2016,6 +2048,12 @@ impl Workspace {
             .on_action(cx.listener(Self::reset_folder_view))
             .on_action(cx.listener(Self::calculate_folder_sizes))
             .on_action(cx.listener(Self::toggle_flat_view))
+            .on_action(cx.listener(|this, _: &ToggleDimensionsColumn, w, cx| {
+                this.toggle_media_column(MediaColumn::Dimensions, w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLengthColumn, w, cx| {
+                this.toggle_media_column(MediaColumn::Length, w, cx)
+            }))
             .on_action(
                 cx.listener(|this, _: &ViewGrid, w, cx| this.set_view(ViewMode::Grid, w, cx)),
             )
@@ -2024,6 +2062,11 @@ impl Workspace {
             )
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::close_other_tabs))
+            .on_action(cx.listener(Self::close_tabs_to_the_right))
+            .on_action(cx.listener(Self::pin_tab))
+            .on_action(cx.listener(Self::unpin_tab))
+            .on_action(cx.listener(Self::back_to_pinned_folder))
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
