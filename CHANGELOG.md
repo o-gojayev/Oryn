@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Quitting no longer stops a running copy or move without a word. Quit (Cmd+Q, Ctrl+Q), the window's close button and the system close button ask first how many jobs are not finished: Keep working (Enter or Escape) lets them finish, and Quit anyway cancels the running jobs, drops the waiting ones and quits once the running ones have stopped.
 - Tab could leave Batch Rename, a tool, the palette or a dialog and move the focus to the file list behind it, so the next keys went to the wrong place. The focus now stays inside: after the last field Tab goes back to the first, Shift+Tab goes the other way, and a dialog with one field keeps the focus.
 - The terminal panel stayed empty and ignored typing on Windows, because PowerShell waits for the terminal to answer a cursor position request before it shows a prompt. The terminal now answers those requests, so the prompt appears on Windows, and programs on macOS and Linux that ask for the cursor position get an answer too.
 - The Sync browsing button in the title bar showed an empty square, and some commands had no icon: File History, Empty Folders and System Stats in the tools list, and Open With, Open in Editor, Set Editor, Add Bookmark, Paste as File, Eject and Flat View in menus and the command palette. They now show their icons on every system.

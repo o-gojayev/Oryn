@@ -126,6 +126,9 @@ pub struct Workspace {
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
     drag_armed: bool,
     hold: Option<Task<()>>,
+    quitting: bool,
+    #[cfg(test)]
+    quit_asked: bool,
 }
 
 struct Place {
@@ -347,11 +350,20 @@ impl Workspace {
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
             drag_armed: false,
             hold: None,
+            quitting: false,
+            #[cfg(test)]
+            quit_asked: false,
         };
         if std::env::var_os("ORYN_NO_WATCH").is_none() {
             this.watch = Some(Self::start_watch(cx));
             this._volumes_task = Some(Self::start_volumes(cx));
         }
+        let closing = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            closing
+                .update(cx, |ws, cx| ws.close_requested(window, cx))
+                .unwrap_or(true)
+        });
         this.restore_pinned(window, cx);
         if this.settings.start_on_home {
             this.open_tool(ToolKind::Home, window, cx);
@@ -2163,7 +2175,7 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &ShowSftp, w, cx| this.open_tool(ToolKind::Sftp, w, cx)),
             )
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &Quit, w, cx| this.request_quit(w, cx)))
             .on_action(cx.listener(Self::add_favorite))
             .on_action(cx.listener(Self::add_bookmark))
             .on_action(cx.listener(Self::rename_saved_search))
