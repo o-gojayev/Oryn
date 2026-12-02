@@ -110,11 +110,9 @@ fn is_system_file(path: &Path) -> Result<bool> {
     }
     let mut head = Vec::with_capacity(4);
     File::open(path)
-        .map_err(|e| unreadable(path, e))?
-        .take(4)
-        .read_to_end(&mut head)
+        .and_then(|file| file.take(4).read_to_end(&mut head))
         .map_err(|e| unreadable(path, e))?;
-    Ok(head == [0x00u8, 0x05, 0x16, 0x07])
+    Ok(head == [0x00, 0x05, 0x16, 0x07])
 }
 
 fn unreadable(path: &Path, error: std::io::Error) -> anyhow::Error {
@@ -253,10 +251,10 @@ fn extract_tar_entries<R: Read>(
 }
 
 fn is_finder_folder(rel: &Path, is_dir: bool) -> bool {
-    let mut names = rel.components().filter_map(|part| match part {
-        Component::Normal(name) => Some(name),
-        _ => None,
-    });
+    let mut names = rel
+        .components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .map(|part| part.as_os_str());
     names.next().is_some_and(|top| top == "__MACOSX") && (is_dir || names.next().is_some())
 }
 
