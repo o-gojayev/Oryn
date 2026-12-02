@@ -473,6 +473,39 @@ impl Workspace {
         self.focus_pane(side, window, cx);
     }
 
+    fn open_beside(
+        &mut self,
+        side: usize,
+        paths: Vec<PathBuf>,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let first = (self.tab_ix[side] + 1).max(self.pinned_count(side, cx));
+        for (n, path) in paths.into_iter().enumerate() {
+            let pane = self.build_tab(side, path, window, cx);
+            self.tabs[side].insert(first + n, pane);
+        }
+        if activate {
+            self.tab_ix[side] = first;
+            self.focus_pane(side, window, cx);
+        }
+    }
+
+    fn open_in_new_tab(&mut self, _: &OpenInNewTab, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.active;
+        let paths = self.active_pane().read(cx).folder_targets();
+        self.open_beside(side, paths, true, window, cx);
+    }
+
+    fn open_background_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.active;
+        self.open_beside(side, vec![path], false, window, cx);
+    }
+
     fn reopen_closed_tab(
         &mut self,
         _: &ReopenClosedTab,
@@ -802,6 +835,7 @@ impl Workspace {
             .enumerate()
             .flat_map(|(i, v)| {
                 let target = v.mount.clone();
+                let middle = v.mount.clone();
                 let menu_for = v.mount.clone();
                 let eject_for = v.mount.clone();
                 let row = Self::sidebar_item(
@@ -815,6 +849,11 @@ impl Workspace {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.go_to(target.clone(), window, cx)),
                 )
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.is_middle_click() {
+                        this.open_background_tab(middle.clone(), window, cx);
+                    }
+                }))
                 .when(ejectable(v), |row| {
                     row.on_mouse_down(
                         MouseButton::Right,
@@ -889,6 +928,7 @@ impl Workspace {
                 let (label, icon_name) = fav_look(path, &home);
                 let target = path.clone();
                 let gone = path.clone();
+                let middle = path.clone();
                 let group = SharedString::from(format!("fav-group-{i}"));
                 Self::sidebar_item(
                     ("fav", i),
@@ -902,6 +942,11 @@ impl Workspace {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.go_to(target.clone(), window, cx)),
                 )
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.is_middle_click() {
+                        this.open_background_tab(middle.clone(), window, cx);
+                    }
+                }))
                 .child(
                     div()
                         .id(("fav-remove", i))
@@ -953,6 +998,11 @@ impl Workspace {
                 .group(group)
                 .when(!exists, |d| d.opacity(0.45))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_bookmark(i, window, cx)))
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.is_middle_click() {
+                        this.open_bookmark_in_tab(i, window, cx);
+                    }
+                }))
                 .child(
                     div()
                         .id(("bookmark-rename", i))
@@ -1571,6 +1621,11 @@ impl Workspace {
                         .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
                 })
                 .on_click(cx.listener(move |this, _, w, cx| this.select_tab(side, ix, w, cx)))
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
+                    if ev.is_middle_click() {
+                        this.close_tab_at(side, ix, w, cx);
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, w, cx| {
@@ -2066,6 +2121,7 @@ impl Workspace {
                 cx.listener(|this, _: &ViewColumns, w, cx| this.set_view(ViewMode::Columns, w, cx)),
             )
             .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::open_in_new_tab))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::close_other_tabs))
             .on_action(cx.listener(Self::close_tabs_to_the_right))

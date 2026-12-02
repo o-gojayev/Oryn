@@ -5431,6 +5431,7 @@ mod inspector_fit;
 mod jump;
 mod links;
 mod media_columns;
+mod open_new_tab;
 mod paste_file;
 mod pinned_tabs;
 mod plurals;
