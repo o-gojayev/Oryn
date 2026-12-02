@@ -11,8 +11,8 @@ use super::dialog::{Choice, Dialog};
 use crate::actions::*;
 use crate::tools::ToolKind;
 
-pub(super) const SERVER_FOLDER_COPY_ONLY: &str =
-    "This is a server folder. For now you can only copy from it.";
+pub(super) const SERVER_FOLDER_NO_CHANGES: &str =
+    "This is a server folder. You can copy and move to and from it, but not change it here yet.";
 
 const SAVE_FIRST: &str = "Copy the file to your computer first to open it in another app.";
 
@@ -43,7 +43,7 @@ impl Workspace {
             (pane.in_remote(), pane.in_archive())
         };
         let message = if remote {
-            SERVER_FOLDER_COPY_ONLY
+            SERVER_FOLDER_NO_CHANGES
         } else if archive {
             "This is inside an archive, so it can't be changed. Extract it first."
         } else {

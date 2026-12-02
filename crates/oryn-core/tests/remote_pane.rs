@@ -1,12 +1,17 @@
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use oryn_core::batch::Progress;
+use oryn_core::services::fs_transfer::sink::ProgressSink;
+use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::mount;
 use oryn_core::services::remote::profile::{self, AuthMethod, RemoteProfile};
 use oryn_core::services::remote::session::RemoteSession;
+use oryn_core::services::remote::transfer;
 use oryn_core::vfs::{VfsRouter, VirtualFileSystem};
 use parking_lot::Mutex;
 
@@ -195,6 +200,8 @@ fn mounted_server_folder_copies_out(root: &Path) {
         symlink_copy_checks(&router, &folder, root);
         streaming_cancel_checks(&router, &folder, root);
     }
+    a_server_folder_takes_uploads_clashes_and_removals(&root.join("uploads"));
+    an_upload_cancelled_mid_file_leaves_no_partial_file(&root.join("cancelled"));
 
     mount::unmount(&profile.id);
     let err = router.read_dir(&folder).unwrap_err();
@@ -361,3 +368,220 @@ fn set_mode(path: &Path, mode: u32) {
 
 #[cfg(not(unix))]
 fn set_mode(_path: &Path, _mode: u32) {}
+
+fn isolate_home(root: &Path) {
+    std::env::set_var("HOME", root.join("home"));
+    std::env::set_var("ORYN_DATA_DIR", root.join("data"));
+}
+
+fn mount_profile(profile: &RemoteProfile) {
+    let session = RemoteSession::connect(profile).unwrap();
+    mount::mount(&profile.id, &profile.name, Arc::new(Mutex::new(session)));
+}
+
+fn a_server_folder_takes_uploads_clashes_and_removals(root: &Path) {
+    std::fs::create_dir_all(root).unwrap();
+    isolate_home(&root.join("home"));
+    let Some((_sshd, mut profile)) = start_sshd(root) else {
+        return;
+    };
+    profile.id = "itest-upload".into();
+    let served = root.join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    mount_profile(&profile);
+    let dir = served.to_string_lossy().into_owned();
+    let local = root.join("local");
+    std::fs::create_dir_all(local.join("tree/inner")).unwrap();
+    std::fs::write(local.join("a.txt"), "alpha").unwrap();
+    std::fs::write(local.join("tree/inner/b.txt"), "bravo").unwrap();
+    let id = profile.id.clone();
+    let up = |sources: &[PathBuf], policy, renames: &[(PathBuf, String)]| {
+        transfer::upload(&id, sources, &dir, policy, renames, &Progress::default())
+    };
+
+    let out = up(
+        &[local.join("a.txt"), local.join("tree")],
+        OverwritePolicy::Overwrite,
+        &[],
+    );
+    assert_eq!(out.report.done, 2);
+    assert!(out.report.failed.is_empty(), "{:?}", out.report.failed);
+    assert_eq!(out.landed, vec![local.join("a.txt"), local.join("tree")]);
+    assert_eq!(
+        std::fs::read_to_string(served.join("a.txt")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(
+        std::fs::read_to_string(served.join("tree/inner/b.txt")).unwrap(),
+        "bravo"
+    );
+
+    std::fs::write(local.join("a.txt"), "alpha 2").unwrap();
+    let skip = up(&[local.join("a.txt")], OverwritePolicy::Skip, &[]);
+    assert_eq!(skip.report.skipped, 1);
+    assert!(skip.landed.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(served.join("a.txt")).unwrap(),
+        "alpha"
+    );
+
+    let keep = up(&[local.join("a.txt")], OverwritePolicy::KeepBoth, &[]);
+    assert_eq!(keep.landed, vec![local.join("a.txt")]);
+    assert_eq!(
+        std::fs::read_to_string(served.join("a.txt")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(
+        std::fs::read_to_string(served.join("a (2).txt")).unwrap(),
+        "alpha 2"
+    );
+
+    let over = up(&[local.join("a.txt")], OverwritePolicy::Overwrite, &[]);
+    assert_eq!(over.report.done, 1);
+    assert_eq!(
+        std::fs::read_to_string(served.join("a.txt")).unwrap(),
+        "alpha 2"
+    );
+
+    let renamed = up(
+        &[local.join("a.txt")],
+        OverwritePolicy::Skip,
+        &[(local.join("a.txt"), "renamed.txt".into())],
+    );
+    assert_eq!(renamed.landed, vec![local.join("a.txt")]);
+    assert_eq!(
+        std::fs::read_to_string(served.join("renamed.txt")).unwrap(),
+        "alpha 2"
+    );
+
+    std::fs::write(served.join("tree/extra.txt"), "extra").unwrap();
+    let merged = up(&[local.join("tree")], OverwritePolicy::Skip, &[]);
+    assert!(
+        merged.landed.is_empty(),
+        "a folder with a skipped file stays local"
+    );
+    assert_eq!(merged.report.skipped, 1);
+    assert_eq!(
+        std::fs::read_to_string(served.join("tree/extra.txt")).unwrap(),
+        "extra"
+    );
+
+    let folder_copy = up(&[local.join("tree")], OverwritePolicy::KeepBoth, &[]);
+    assert_eq!(folder_copy.landed, vec![local.join("tree")]);
+    assert_eq!(
+        std::fs::read_to_string(served.join("tree (2)/inner/b.txt")).unwrap(),
+        "bravo"
+    );
+
+    assert_eq!(
+        transfer::conflicts(&id, &dir, &["a.txt".into(), "missing.txt".into()]).unwrap(),
+        vec!["a.txt".to_string()]
+    );
+
+    #[cfg(unix)]
+    {
+        let mixed = local.join("mixed");
+        std::fs::create_dir_all(&mixed).unwrap();
+        std::fs::write(mixed.join("ok.txt"), "fine").unwrap();
+        std::fs::write(mixed.join("locked.txt"), "secret").unwrap();
+        set_mode(&mixed.join("locked.txt"), 0o000);
+        std::fs::write(local.join("after.txt"), "after").unwrap();
+        let partial = up(
+            &[mixed.clone(), local.join("after.txt")],
+            OverwritePolicy::Overwrite,
+            &[],
+        );
+        assert_eq!(
+            partial.report.failed.len(),
+            1,
+            "{:?}",
+            partial.report.failed
+        );
+        assert_eq!(partial.report.failed[0].0, "mixed");
+        assert!(partial.report.failed[0].1.contains("locked.txt"));
+        assert_eq!(partial.landed, vec![local.join("after.txt")]);
+        assert_eq!(
+            std::fs::read_to_string(served.join("mixed/ok.txt")).unwrap(),
+            "fine"
+        );
+        assert_eq!(
+            std::fs::read_to_string(served.join("after.txt")).unwrap(),
+            "after"
+        );
+    }
+
+    let cancelled = Progress::default();
+    cancelled.cancel();
+    let none = transfer::upload(
+        &id,
+        &[local.join("a.txt")],
+        &dir,
+        OverwritePolicy::Overwrite,
+        &[],
+        &cancelled,
+    );
+    assert!(none.report.cancelled);
+    assert!(none.landed.is_empty());
+
+    let removed = transfer::remove(&id, &[format!("{dir}/tree (2)")]);
+    assert!(removed.is_empty(), "{removed:?}");
+    assert!(!served.join("tree (2)").exists());
+    let missing = transfer::remove(&id, &[format!("{dir}/nope")]);
+    assert_eq!(missing.len(), 1);
+    assert!(served.join("tree").exists(), "other folders are left alone");
+
+    mount::unmount(&id);
+}
+
+struct CancelAfterFiles {
+    files: AtomicUsize,
+    limit: usize,
+}
+
+impl ProgressSink for CancelAfterFiles {
+    fn emit(&self, payload: serde_json::Value) {
+        if payload["type"] == "file" {
+            self.files.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    fn is_aborted(&self) -> bool {
+        self.files.load(Ordering::SeqCst) >= self.limit
+    }
+}
+
+fn an_upload_cancelled_mid_file_leaves_no_partial_file(root: &Path) {
+    std::fs::create_dir_all(root).unwrap();
+    isolate_home(&root.join("home"));
+    let Some((_sshd, mut profile)) = start_sshd(root) else {
+        return;
+    };
+    profile.id = "itest-cancel".into();
+    let served = root.join("served");
+    std::fs::create_dir_all(&served).unwrap();
+    mount_profile(&profile);
+    let local = root.join("local");
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join("big.bin"), vec![7u8; 4 * 1024 * 1024]).unwrap();
+    let sink = CancelAfterFiles {
+        files: AtomicUsize::new(0),
+        limit: 3,
+    };
+
+    let out = transfer::upload(
+        &profile.id,
+        &[local.join("big.bin")],
+        &served.to_string_lossy(),
+        OverwritePolicy::Overwrite,
+        &[],
+        &sink,
+    );
+
+    assert!(out.report.cancelled);
+    assert!(out.landed.is_empty());
+    assert!(
+        !served.join("big.bin").exists(),
+        "a cancelled upload leaves no partial file"
+    );
+    mount::unmount(&profile.id);
+}

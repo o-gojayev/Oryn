@@ -88,8 +88,12 @@ impl Progress {
 impl ProgressSink for Progress {
     fn emit(&self, payload: Value) {
         let kind = payload.get("type").and_then(Value::as_str);
+        let get = |k| payload.get(k).and_then(Value::as_u64).unwrap_or(0);
+        if kind == Some("start") {
+            self.total.store(get("files").max(1), Ordering::Relaxed);
+            self.bytes_total.store(get("bytes"), Ordering::Relaxed);
+        }
         if kind == Some("file") {
-            let get = |k| payload.get(k).and_then(Value::as_u64).unwrap_or(0);
             self.bytes_file.store(get("bytes"), Ordering::Relaxed);
             self.file_total.store(get("total"), Ordering::Relaxed);
         }
@@ -490,6 +494,16 @@ mod tests {
         p.emit(serde_json::json!({"type": "done", "path": "z"}));
         assert_eq!(p.bytes_done(), 50);
         assert_eq!(*p.current.lock(), "z");
+    }
+
+    #[test]
+    fn start_event_sets_the_totals() {
+        let p = Progress::default();
+        p.emit(serde_json::json!({"type": "start", "files": 4, "bytes": 800}));
+        assert_eq!(p.total.load(Ordering::Relaxed), 4);
+        assert_eq!(p.bytes_total.load(Ordering::Relaxed), 800);
+        p.emit(serde_json::json!({"type": "start", "files": 0, "bytes": 0}));
+        assert_eq!(p.total.load(Ordering::Relaxed), 1);
     }
 
     #[test]

@@ -1,0 +1,324 @@
+use anyhow::{anyhow, Result};
+use parking_lot::Mutex;
+use serde_json::json;
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::mount;
+use super::ops;
+use super::session::RemoteSession;
+use crate::batch::BatchReport;
+use crate::services::fs_size::path_size;
+use crate::services::fs_transfer::sink::ProgressSink;
+use crate::services::fs_transfer::OverwritePolicy;
+use crate::ui::rename::numbered_name;
+use crate::vfs::CLOSED;
+
+const CHUNK: usize = 64 * 1024;
+
+#[derive(Debug, Default)]
+pub struct UploadOutcome {
+    pub report: BatchReport,
+    pub landed: Vec<PathBuf>,
+}
+
+type Names = HashMap<String, bool>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Sent,
+    Skipped,
+    Cancelled,
+}
+
+struct Uploader<'a> {
+    session: Arc<Mutex<RemoteSession>>,
+    policy: OverwritePolicy,
+    sink: &'a dyn ProgressSink,
+    report: BatchReport,
+    item: String,
+    item_clean: bool,
+    trail: Vec<String>,
+}
+
+pub fn conflicts(id: &str, dir: &str, names: &[String]) -> Result<Vec<String>> {
+    let session = mount::session(id).ok_or_else(|| anyhow!(CLOSED))?;
+    let guard = session.lock();
+    let existing: HashSet<String> = ops::list_entries(&guard, dir)?
+        .into_iter()
+        .map(|entry| entry.item.base)
+        .collect();
+    Ok(names
+        .iter()
+        .filter(|name| existing.contains(name.as_str()))
+        .cloned()
+        .collect())
+}
+
+pub fn upload(
+    id: &str,
+    sources: &[PathBuf],
+    dir: &str,
+    policy: OverwritePolicy,
+    renames: &[(PathBuf, String)],
+    sink: &dyn ProgressSink,
+) -> UploadOutcome {
+    let mut outcome = UploadOutcome::default();
+    let Some(session) = mount::session(id) else {
+        outcome.report.failed.push((dir.to_string(), CLOSED.into()));
+        return outcome;
+    };
+    let summaries: Vec<_> = sources.iter().map(|s| path_size(s)).collect();
+    sink.emit(json!({
+        "type": "start",
+        "files": summaries.iter().map(|s| s.files.max(1)).sum::<u64>(),
+        "bytes": summaries.iter().map(|s| s.bytes).sum::<u64>(),
+    }));
+    let mut up = Uploader {
+        session,
+        policy,
+        sink,
+        report: BatchReport::default(),
+        item: String::new(),
+        item_clean: true,
+        trail: Vec::new(),
+    };
+    let mut names = match up.list(dir) {
+        Ok(names) => names,
+        Err(err) => {
+            up.report.failed.push((dir.to_string(), err));
+            outcome.report = up.report;
+            return outcome;
+        }
+    };
+    for src in sources {
+        if sink.is_aborted() {
+            up.report.cancelled = true;
+            break;
+        }
+        let name = name_of(src);
+        let target = renames
+            .iter()
+            .find(|(path, _)| path == src)
+            .map_or_else(|| name.clone(), |(_, new)| new.clone());
+        up.item = name.clone();
+        up.item_clean = true;
+        sink.emit(json!({ "path": name }));
+        match up.place(src, dir, &mut names, &target) {
+            Ok(Step::Cancelled) => {
+                up.report.cancelled = true;
+                break;
+            }
+            Ok(Step::Sent) if up.item_clean => {
+                up.report.done += 1;
+                outcome.landed.push(src.clone());
+            }
+            Ok(Step::Sent | Step::Skipped) => {}
+            Err(err) => up.report.failed.push((name, err)),
+        }
+    }
+    outcome.report = up.report;
+    outcome
+}
+
+pub fn remove(id: &str, paths: &[String]) -> Vec<(String, String)> {
+    let Some(session) = mount::session(id) else {
+        return vec![(id.to_string(), CLOSED.into())];
+    };
+    let mut failed = Vec::new();
+    for path in paths {
+        let guard = session.lock();
+        let result = match guard.sftp().lstat(Path::new(path)) {
+            Ok(stat) if stat.is_dir() => ops::delete_dir_recursive(&guard, path),
+            Ok(_) => ops::delete_file(&guard, path),
+            Err(err) => Err(err.into()),
+        };
+        if let Err(err) = result {
+            failed.push((path.clone(), err.to_string()));
+        }
+    }
+    failed
+}
+
+impl Uploader<'_> {
+    fn list(&self, dir: &str) -> Result<Names, String> {
+        let session = self.session.lock();
+        let entries = ops::list_entries(&session, dir).map_err(|e| e.to_string())?;
+        Ok(entries
+            .into_iter()
+            .map(|entry| (entry.item.base, entry.item.is_dir))
+            .collect())
+    }
+
+    fn place(
+        &mut self,
+        src: &Path,
+        dir: &str,
+        names: &mut Names,
+        name: &str,
+    ) -> Result<Step, String> {
+        if self.sink.is_aborted() {
+            return Ok(Step::Cancelled);
+        }
+        let is_link = src
+            .symlink_metadata()
+            .map_err(|e| e.to_string())?
+            .file_type()
+            .is_symlink();
+        let meta = src.metadata().map_err(|e| e.to_string())?;
+        let is_dir = meta.is_dir();
+        if is_dir && is_link {
+            return Err("links to folders are not uploaded".into());
+        }
+        if !is_dir && !meta.is_file() {
+            return Err("not a file or folder".into());
+        }
+
+        let mut target = name.to_string();
+        if let Some(&existing_is_dir) = names.get(name) {
+            let merge = is_dir && existing_is_dir && self.policy != OverwritePolicy::KeepBoth;
+            if !merge {
+                match self.policy {
+                    OverwritePolicy::Skip => {
+                        self.report.skipped += 1;
+                        self.item_clean = false;
+                        self.progress_skip(name);
+                        return Ok(Step::Skipped);
+                    }
+                    OverwritePolicy::KeepBoth => {
+                        target = numbered_name(name, is_dir, |n| names.contains_key(n));
+                    }
+                    OverwritePolicy::Overwrite => {
+                        self.clear(dir, name, existing_is_dir)?;
+                        names.remove(name);
+                    }
+                }
+            }
+        }
+
+        let remote = join(dir, &target);
+        if is_dir {
+            let fresh = !names.contains_key(&target);
+            if fresh {
+                self.mkdir(&remote)?;
+            }
+            names.insert(target.clone(), true);
+            let mut inside = if fresh {
+                Names::new()
+            } else {
+                self.list(&remote)?
+            };
+            self.trail.push(target);
+            let step = self.children(src, &remote, &mut inside);
+            self.trail.pop();
+            step
+        } else {
+            let step = self.stream(src, &remote, &target)?;
+            names.insert(target, false);
+            Ok(step)
+        }
+    }
+
+    fn children(&mut self, src: &Path, remote: &str, names: &mut Names) -> Result<Step, String> {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(src)
+            .map_err(|e| e.to_string())?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .collect();
+        paths.sort();
+        for path in paths {
+            let child = name_of(&path);
+            match self.place(&path, remote, names, &child) {
+                Ok(Step::Cancelled) => return Ok(Step::Cancelled),
+                Ok(_) => {}
+                Err(err) => {
+                    self.item_clean = false;
+                    let rel = self
+                        .trail
+                        .iter()
+                        .map(String::as_str)
+                        .chain([child.as_str()])
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    self.report
+                        .failed
+                        .push((self.item.clone(), format!("{rel}: {err}")));
+                }
+            }
+        }
+        Ok(Step::Sent)
+    }
+
+    fn progress_skip(&self, name: &str) {
+        self.sink.emit(json!({ "type": "skip", "path": name }));
+    }
+
+    fn stream(&self, src: &Path, remote: &str, name: &str) -> Result<Step, String> {
+        let mut local = File::open(src).map_err(|e| e.to_string())?;
+        let total = local.metadata().map(|m| m.len()).unwrap_or(0);
+        let session = self.session.lock();
+        let sftp = session.sftp();
+        let mut out = sftp.create(Path::new(remote)).map_err(|e| e.to_string())?;
+        let result = self.copy_chunks(&mut local, &mut out, name, total);
+        drop(out);
+        if !matches!(result, Ok(Step::Sent)) {
+            let _ = sftp.unlink(Path::new(remote));
+        }
+        if matches!(result, Ok(Step::Sent)) {
+            self.sink.emit(json!({ "type": "done", "path": name }));
+        }
+        result
+    }
+
+    fn copy_chunks(
+        &self,
+        local: &mut File,
+        out: &mut ssh2::File,
+        name: &str,
+        total: u64,
+    ) -> Result<Step, String> {
+        let mut buf = vec![0u8; CHUNK];
+        let mut sent = 0u64;
+        loop {
+            if self.sink.is_aborted() {
+                return Ok(Step::Cancelled);
+            }
+            let n = local.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Ok(Step::Sent);
+            }
+            out.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            sent += n as u64;
+            self.sink
+                .emit(json!({ "type": "file", "path": name, "bytes": sent, "total": total }));
+        }
+    }
+
+    fn mkdir(&self, remote: &str) -> Result<(), String> {
+        let session = self.session.lock();
+        ops::mkdir(&session, remote).map_err(|e| e.to_string())
+    }
+
+    fn clear(&self, dir: &str, name: &str, is_dir: bool) -> Result<(), String> {
+        let path = join(dir, name);
+        let session = self.session.lock();
+        if is_dir {
+            ops::delete_dir_recursive(&session, &path)
+        } else {
+            ops::delete_file(&session, &path)
+        }
+        .map_err(|e| e.to_string())
+    }
+}
+
+pub fn join(dir: &str, name: &str) -> String {
+    format!("{}/{}", dir.trim_end_matches('/'), name)
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}

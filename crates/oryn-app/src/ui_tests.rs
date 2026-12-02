@@ -218,8 +218,12 @@ fn pane_path(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> Pa
 }
 
 fn cursor_to(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &str) {
+    cursor_in(cx, ws, 0, name);
+}
+
+fn cursor_in(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, name: &str) {
     cx.update(|cx| {
-        let pane = ws.read(cx).pane_at(0);
+        let pane = ws.read(cx).pane_at(side);
         pane.update(cx, |p, _| {
             p.cursor = p.rows.iter().position(|r| r.name.as_ref() == name).unwrap();
         });
@@ -2266,7 +2270,9 @@ fn test_server(dir: &Path) -> Option<TestServer> {
     Some(server)
 }
 
-const SERVER_ONLY_COPY: &str = "This is a server folder. For now you can only copy from it.";
+const SERVER_BETWEEN_COPY: &str = "Copying between server folders is not supported yet.";
+const SERVER_NO_CHANGES: &str =
+    "This is a server folder. You can copy and move to and from it, but not change it here yet.";
 
 fn notice_of(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> Option<String> {
     cx.update(|cx| {
@@ -2421,28 +2427,20 @@ fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppContext) {
     cursor_to(cx, &ws, "hello.txt");
     send(cx, window, crate::actions::DeleteItems);
     let notice = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).notice.clone());
-    assert_eq!(notice.as_deref(), Some(SERVER_ONLY_COPY));
+    assert_eq!(notice.as_deref(), Some(SERVER_NO_CHANGES));
     assert!(served.join("hello.txt").exists());
 
     send(cx, window, crate::actions::MoveToOther);
-    assert_eq!(notice_of(cx, &ws, 0).as_deref(), Some(SERVER_ONLY_COPY));
+    assert_eq!(dialog_kind_of(cx, &ws), Some("transfer"));
+    send(cx, window, crate::actions::CancelPrompt);
     send(cx, window, crate::actions::RenameItem);
-    assert_eq!(notice_of(cx, &ws, 0).as_deref(), Some(SERVER_ONLY_COPY));
-
-    navigate_pane(cx, &ws, 0, a.clone());
-    navigate_pane(cx, &ws, 1, folder.clone());
-    cursor_to(cx, &ws, "notes.txt");
-    send(cx, window, crate::actions::CopyToOther);
-    send(cx, window, crate::actions::ConfirmPrompt);
-    assert_eq!(notice_of(cx, &ws, 0).as_deref(), Some(SERVER_ONLY_COPY));
-    assert!(!served.join("notes.txt").exists());
+    assert_eq!(notice_of(cx, &ws, 0).as_deref(), Some(SERVER_NO_CHANGES));
 
     navigate_pane(cx, &ws, 1, b.clone());
     navigate_pane(cx, &ws, 0, folder.clone());
     cursor_to(cx, &ws, "hello.txt");
     send(cx, window, crate::actions::OpenWith);
     assert_eq!(cx.update(|cx| ws.read(cx).dialog_kind()), Some("open-with"));
-    assert_eq!(notice_of(cx, &ws, 0), None);
     send(cx, window, crate::actions::CancelPrompt);
     navigate_pane(
         cx,
@@ -2565,4 +2563,103 @@ fn a_duplicate_bookmark_name_keeps_the_dialog_open(cx: &mut TestAppContext) {
         Some("A bookmark named \u{201c}home\u{201d} already exists.".to_string())
     );
     assert_eq!(bookmarks(cx, &ws).len(), 1);
+}
+
+#[gpui_kit::test]
+fn a_local_item_uploads_and_moves_into_a_server_folder(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let Some(server) = test_server(_tmp.path()) else {
+        return;
+    };
+    let served = _tmp.path().join("served");
+    std::fs::create_dir_all(served.join("sub")).unwrap();
+    std::fs::write(served.join("hello.txt"), "hello server").unwrap();
+    std::fs::write(served.join("clash.txt"), "server copy").unwrap();
+    std::fs::write(a.join("up.txt"), "up bytes").unwrap();
+    std::fs::write(a.join("move.txt"), "moved up").unwrap();
+    std::fs::write(a.join("clash.txt"), "local copy").unwrap();
+    std::fs::create_dir_all(a.join("folder/inner")).unwrap();
+    std::fs::write(a.join("folder/inner/deep.txt"), "deep up").unwrap();
+    let id = server.profile.id.clone();
+    let session =
+        oryn_core::services::remote::session::RemoteSession::connect(&server.profile).unwrap();
+    oryn_core::services::remote::mount::mount(
+        &id,
+        &server.profile.name,
+        std::sync::Arc::new(parking_lot::Mutex::new(session)),
+    );
+    let folder = oryn_core::services::remote::mount::remote_path(&id, &served.to_string_lossy());
+
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 1, folder.clone());
+    cursor_to(cx, &ws, "up.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(
+        std::fs::read_to_string(served.join("up.txt")).unwrap(),
+        "up bytes"
+    );
+    assert!(a.join("up.txt").exists());
+
+    cursor_to(cx, &ws, "folder");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(
+        std::fs::read_to_string(served.join("folder/inner/deep.txt")).unwrap(),
+        "deep up"
+    );
+
+    cursor_to(cx, &ws, "move.txt");
+    send(cx, window, crate::actions::MoveToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(
+        std::fs::read_to_string(served.join("move.txt")).unwrap(),
+        "moved up"
+    );
+    assert!(!a.join("move.txt").exists());
+
+    cursor_to(cx, &ws, "clash.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("transfer"));
+    click(cx, window, "dialog-Keep existing");
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(served.join("clash.txt")).unwrap(),
+        "server copy"
+    );
+    assert!(a.join("clash.txt").exists());
+
+    navigate_pane(cx, &ws, 0, b.clone());
+    send(cx, window, crate::actions::SwitchPane);
+    cursor_in(cx, &ws, 1, "hello.txt");
+    send(cx, window, crate::actions::MoveToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(
+        std::fs::read_to_string(b.join("hello.txt")).unwrap(),
+        "hello server"
+    );
+    assert!(!served.join("hello.txt").exists());
+
+    cursor_in(cx, &ws, 1, "clash.txt");
+    send(cx, window, crate::actions::RenameItem);
+    assert_eq!(notice_of(cx, &ws, 1).as_deref(), Some(SERVER_NO_CHANGES));
+    send(cx, window, crate::actions::DeleteItems);
+    assert_eq!(notice_of(cx, &ws, 1).as_deref(), Some(SERVER_NO_CHANGES));
+    assert!(served.join("clash.txt").exists());
+
+    navigate_pane(
+        cx,
+        &ws,
+        0,
+        oryn_core::services::remote::mount::remote_path(&id, &served.join("sub").to_string_lossy()),
+    );
+    cursor_in(cx, &ws, 1, "sub");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(notice_of(cx, &ws, 1).as_deref(), Some(SERVER_BETWEEN_COPY));
+    assert!(!served.join("sub/sub").exists());
+    oryn_core::services::remote::mount::unmount(&id);
 }
