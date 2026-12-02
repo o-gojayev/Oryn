@@ -107,6 +107,7 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("chart-pie", "Calculate Folder Sizes", "", || {
         Box::new(CalculateFolderSizes)
     }),
+    ("folder-tree", "Flat View", "", || Box::new(ToggleFlatView)),
     ("refresh-cw", "Reset View for This Folder", "", || {
         Box::new(ResetFolderView)
     }),

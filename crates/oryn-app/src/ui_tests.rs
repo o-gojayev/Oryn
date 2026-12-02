@@ -5385,6 +5385,7 @@ mod closed_tabs;
 mod cloud;
 mod copy_path;
 mod eject;
+mod flat_view;
 mod folder_sizes;
 mod home;
 mod jump;
