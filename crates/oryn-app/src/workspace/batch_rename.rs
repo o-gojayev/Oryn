@@ -111,6 +111,22 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn set_batch_rule_for_test(
+        &mut self,
+        find: &str,
+        replace: &str,
+        regex: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let b = self.batch.as_mut().expect("batch rename is open");
+        b.regex = regex;
+        let (f, r) = (b.find.clone(), b.replace.clone());
+        f.update(cx, |s, cx| s.set_value(find.to_string(), window, cx));
+        r.update(cx, |s, cx| s.set_value(replace.to_string(), window, cx));
+    }
+
     fn close_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.batch = None;
         self.focus_pane(self.active, window, cx);
@@ -483,6 +499,7 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("batch-apply")
+                                        .debug_selector(|| "batch-apply".to_string())
                                         .role(Role::Button)
                                         .aria_label("Rename")
                                         .px(px(16.0))
@@ -515,5 +532,22 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+impl Workspace {
+    pub fn batch_is_open(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    pub fn batch_problems_for_test(&self, cx: &App) -> Vec<&'static str> {
+        let Some(b) = &self.batch else {
+            return Vec::new();
+        };
+        plan(&b.names, &b.options(cx), Day::today(), &b.others)
+            .iter()
+            .filter_map(|p| p.problem)
+            .collect()
     }
 }

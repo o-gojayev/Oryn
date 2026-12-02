@@ -1,5 +1,7 @@
 use regex::Regex;
 
+use crate::tools::launch::Os;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CaseTransform {
     #[default]
@@ -182,7 +184,18 @@ pub fn numbered_name(base: &str, is_dir: bool, exists: impl Fn(&str) -> bool) ->
     candidate
 }
 
+const WINDOWS_FORBIDDEN: [char; 8] = ['\\', ':', '*', '?', '"', '<', '>', '|'];
+
+const WINDOWS_RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 pub fn validate_name(name: &str) -> Result<&str, String> {
+    validate_name_for(name, Os::current())
+}
+
+pub fn validate_name_for(name: &str, os: Os) -> Result<&str, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Enter a name.".into());
@@ -190,10 +203,30 @@ pub fn validate_name(name: &str) -> Result<&str, String> {
     if name == "." || name == ".." {
         return Err(format!("\u{201c}{name}\u{201d} can't be used as a name."));
     }
-    if name.contains('/')
-        || (cfg!(windows) && name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']))
-    {
+    if name.contains('/') {
         return Err("Names can't contain a slash.".into());
+    }
+    if !matches!(os, Os::Windows) {
+        return Ok(name);
+    }
+    if let Some(c) = name.chars().find(|c| WINDOWS_FORBIDDEN.contains(c)) {
+        return Err(format!("Names can't contain \u{201c}{c}\u{201d}."));
+    }
+    if let Some(c) = name.chars().find(|c| c.is_control()) {
+        return Err(format!(
+            "Names can't contain a control character (U+{:04X}).",
+            c as u32
+        ));
+    }
+    let stem = name.split('.').next().unwrap_or(name);
+    if WINDOWS_RESERVED
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(stem))
+    {
+        return Err(format!("Windows reserves the name \u{201c}{stem}\u{201d}."));
+    }
+    if name.ends_with('.') {
+        return Err("Names can't end with a dot on Windows.".into());
     }
     Ok(name)
 }
@@ -473,5 +506,99 @@ mod tests {
         assert!(validate_name("").is_err());
         assert!(validate_name("..").is_err());
         assert!(validate_name("a/b").is_err());
+    }
+
+    #[test]
+    fn windows_refuses_forbidden_characters_and_shows_the_one_it_found() {
+        for c in ['\\', ':', '*', '?', '"', '<', '>', '|'] {
+            let name = format!("what{c}.txt");
+            assert_eq!(
+                validate_name_for(&name, Os::Windows),
+                Err(format!("Names can't contain \u{201c}{c}\u{201d}."))
+            );
+        }
+        assert_eq!(
+            validate_name_for("bad/name.txt", Os::Windows),
+            Err("Names can't contain a slash.".into())
+        );
+    }
+
+    #[test]
+    fn windows_refuses_control_characters_and_names_them_by_code() {
+        assert_eq!(
+            validate_name_for("a\u{7}b.txt", Os::Windows),
+            Err("Names can't contain a control character (U+0007).".into())
+        );
+    }
+
+    #[test]
+    fn windows_refuses_reserved_device_names_in_any_case_and_with_extensions() {
+        for name in [
+            "CON",
+            "prn.txt",
+            "Aux",
+            "NUL.tar.gz",
+            "com1",
+            "COM9.log",
+            "lpt1",
+            "LPT9.txt",
+        ] {
+            let stem = name.split('.').next().unwrap();
+            assert_eq!(
+                validate_name_for(name, Os::Windows),
+                Err(format!("Windows reserves the name \u{201c}{stem}\u{201d}."))
+            );
+        }
+    }
+
+    #[test]
+    fn windows_allows_names_that_only_start_with_a_reserved_word() {
+        for name in [
+            "CONTRACT.txt",
+            "console.txt",
+            "COM10",
+            "LPT0.txt",
+            "my CON.txt",
+        ] {
+            assert_eq!(validate_name_for(name, Os::Windows), Ok(name));
+        }
+    }
+
+    #[test]
+    fn windows_refuses_a_name_that_ends_with_a_dot() {
+        let msg = Err("Names can't end with a dot on Windows.".into());
+        assert_eq!(validate_name_for("draft.", Os::Windows), msg);
+        assert_eq!(validate_name_for("a.b.", Os::Windows), msg);
+        assert_eq!(validate_name_for(".hidden", Os::Windows), Ok(".hidden"));
+    }
+
+    #[test]
+    fn windows_keeps_the_empty_dot_and_dot_dot_refusals() {
+        assert!(validate_name_for("", Os::Windows).is_err());
+        assert!(validate_name_for(".", Os::Windows).is_err());
+        assert!(validate_name_for("..", Os::Windows).is_err());
+    }
+
+    #[test]
+    fn macos_and_linux_allow_every_name_except_empty_dot_dot_and_slash() {
+        for os in [Os::Mac, Os::Linux] {
+            for name in [
+                "what?.txt",
+                "a: b.txt",
+                "CON",
+                "draft.",
+                "NUL.tar.gz",
+                "a\\b",
+                "a*b\"<>|",
+                "tab\there",
+                "a\u{7}b",
+            ] {
+                assert_eq!(validate_name_for(name, os), Ok(name));
+            }
+            assert!(validate_name_for("", os).is_err());
+            assert!(validate_name_for(".", os).is_err());
+            assert!(validate_name_for("..", os).is_err());
+            assert!(validate_name_for("a/b", os).is_err());
+        }
     }
 }

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Rename refused names that macOS and Linux allow, such as `what?.txt`, `a: b.txt`, `CON` and `draft.`, while new file, new folder and Batch Rename accepted names that Windows cannot use. All four now follow the same rules for each system: on Windows a name with a reserved character, a control character, a reserved device name such as `NUL` or `COM1`, or a trailing dot is refused with the reason, and Batch Rename marks it as an invalid name and keeps its Rename button off.
 - Rename could overwrite a file whose name differed only in upper and lower case on a case-sensitive disk, and said that a name was taken when only its letter case changed for letters outside ASCII. A taken name now always says it already exists, both files stay as they are, and changing only the case of a name works for every alphabet, folder and link. A link whose target is gone can be renamed.
 - The Sync browsing button in the title bar showed an empty square, and some commands had no icon: File History, Empty Folders and System Stats in the tools list, and Open With, Open in Editor, Set Editor, Add Bookmark, Paste as File, Eject and Flat View in menus and the command palette. They now show their icons on every system.
 - Disk Space wrote "1 files" for a folder with one file. It now says "1 file".

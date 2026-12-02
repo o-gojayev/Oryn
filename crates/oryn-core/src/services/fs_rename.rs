@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use crate::services::ServiceResult;
+use crate::tools::launch::Os;
+use crate::ui::rename::validate_name_for;
 
 fn normalize_parent(p: &Path) -> PathBuf {
     if let Ok(canon) = p.canonicalize() {
@@ -56,37 +58,8 @@ pub fn rename(src: &str, dst: &str) -> ServiceResult<()> {
         None => bail!("Invalid destination file name"),
     };
 
-    if dst_name.is_empty() || dst_name == "." || dst_name == ".." {
-        bail!("Invalid file name: {dst_name:?}");
-    }
-
-    if dst_name.contains('/') || dst_name.contains('\\') || dst_name.contains('\0') {
-        bail!("File name cannot contain path separators or null bytes");
-    }
-
-    const FORBIDDEN_CHARS: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
-    if dst_name
-        .chars()
-        .any(|c| FORBIDDEN_CHARS.contains(&c) || (c as u32) < 32)
-    {
-        bail!("File name contains invalid characters: {dst_name:?}");
-    }
-
-    let stem = dst_name
-        .split('.')
-        .next()
-        .unwrap_or(dst_name)
-        .to_ascii_uppercase();
-    const RESERVED_NAMES: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
-    if RESERVED_NAMES.contains(&stem.as_str()) {
-        bail!("File name is a reserved device name on Windows: {dst_name:?}");
-    }
-
-    if dst_name.ends_with('.') || dst_name.ends_with(' ') {
-        bail!("File name cannot end with a period or space on Windows");
+    if let Err(msg) = validate_name_for(dst_name, Os::current()) {
+        bail!("{msg}");
     }
 
     if name_taken(src_path, dst_path) {
@@ -201,6 +174,23 @@ mod tests {
         assert!(dst.exists());
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn renames_names_that_only_windows_refuses() {
+        let dir = tempdir().unwrap();
+        let mut current = dir.path().join("test.txt");
+        fs::write(&current, "hello").unwrap();
+
+        for name in ["what?.txt", "a: b.txt", "CON", "draft."] {
+            let dst = dir.path().join(name);
+            rename(current.to_str().unwrap(), dst.to_str().unwrap()).unwrap();
+            assert_eq!(listed(dir.path()), [name]);
+            assert_eq!(fs::read_to_string(&dst).unwrap(), "hello");
+            current = dst;
+        }
+    }
+
+    #[cfg(windows)]
     #[test]
     fn rejects_windows_reserved_names_and_invalid_chars() {
         let dir = tempdir().unwrap();
