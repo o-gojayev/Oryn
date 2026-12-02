@@ -42,6 +42,11 @@ const DATE_COL: f32 = 180.0;
 const SIZE_COL: f32 = 85.0;
 const FOLDER_COL: f32 = 240.0;
 
+#[cfg(not(test))]
+const FLAT_THROTTLE: Duration = Duration::from_millis(150);
+#[cfg(test)]
+const FLAT_THROTTLE: Duration = Duration::ZERO;
+
 fn leaf(name: &str) -> &str {
     name.rfind(MAIN_SEPARATOR).map_or(name, |i| &name[i + 1..])
 }
@@ -494,6 +499,8 @@ pub struct FilePane {
     size_task: Option<Task<()>>,
     flat: Option<Flat>,
     flat_cap: usize,
+    flat_throttle: Duration,
+    flat_applies: usize,
 }
 
 const SIZING_PARALLEL: usize = 3;
@@ -560,6 +567,8 @@ impl FilePane {
             size_task: None,
             flat: None,
             flat_cap: flat::CAP,
+            flat_throttle: FLAT_THROTTLE,
+            flat_applies: 0,
         };
         pane.load(path, None, cx);
         pane
@@ -729,9 +738,15 @@ impl FilePane {
                 })
             }
         });
+        let pause = self.flat_throttle;
+        let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |this, cx| {
-            while let Some(batch) = rx.next().await {
+            while let Some(mut batch) = rx.next().await {
+                while let Ok(Some(more)) = rx.try_next() {
+                    batch.extend(more);
+                }
                 let _ = this.update(cx, |p, cx| p.add_flat(batch, cx));
+                executor.timer(pause).await;
             }
             let capped = worker.await;
             let _ = this.update(cx, |p, cx| p.finish_flat(capped, keep.as_deref(), cx));
@@ -756,6 +771,7 @@ impl FilePane {
         {
             self.all_rows.clear();
         }
+        self.flat_applies += 1;
         self.all_rows.extend(batch.into_iter().map(flat_row));
         let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
         self.apply_filter(current.as_deref(), cx);
@@ -775,6 +791,16 @@ impl FilePane {
             .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
         self.apply_filter(current.as_deref(), cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn set_flat_throttle_for_test(&mut self, pause: Duration) {
+        self.flat_throttle = pause;
+    }
+
+    #[cfg(test)]
+    pub fn flat_applies(&self) -> usize {
+        self.flat_applies
     }
 
     #[cfg(test)]

@@ -440,3 +440,26 @@ fn files_with_the_same_name_in_two_folders_are_marked_apart(cx: &mut TestAppCont
     let targets = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).targets());
     assert_eq!(targets, [a.join("y").join("same.txt")]);
 }
+
+#[gpui_kit::test]
+fn a_walk_of_many_batches_is_applied_in_a_few_rearranges(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("many")).unwrap();
+    for i in 0..2600 {
+        std::fs::write(a.join("many").join(format!("f{i:04}.bin")), "").unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    pane_cx(cx, &ws, |p, _| {
+        p.set_flat_throttle_for_test(Duration::from_millis(150))
+    });
+    flat(cx, window);
+    let applies =
+        |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).pane_at(0).read(cx).flat_applies());
+    assert_eq!(applies(cx), 1);
+    assert_eq!(names(cx, &ws).len(), 2601);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(applies(cx), 1);
+    assert!(!status(cx, &ws).contains("Listing"));
+}
