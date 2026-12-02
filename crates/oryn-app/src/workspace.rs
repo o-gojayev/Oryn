@@ -79,6 +79,8 @@ pub struct Workspace {
     clipboard: Option<(oryn_core::batch::BatchKind, Vec<PathBuf>)>,
     journal: oryn_core::undo::Journal,
     info_task: Option<Task<()>>,
+    save_timer: Option<Task<()>>,
+    unsaved_window_place: bool,
     tabs: [Vec<Entity<FilePane>>; 2],
     tab_ix: [usize; 2],
     view: ViewMode,
@@ -291,6 +293,24 @@ impl Workspace {
         let focus = l.read(cx).focus.clone();
         window.focus(&focus, cx);
         let check = settings.check_updates;
+        cx.observe_window_bounds(window, |this, window, cx| {
+            if let Some(place) = crate::window_place::place_of(window, cx) {
+                this.settings.window = Some(place);
+                this.unsaved_window_place = true;
+                this.save_timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(500))
+                        .await;
+                    this.update(cx, |this, _| this.flush_window_place()).ok();
+                }));
+            }
+        })
+        .detach();
+        cx.on_app_quit(|this, _| {
+            this.flush_window_place();
+            async {}
+        })
+        .detach();
         let mut this = Self {
             favorites: oryn_core::favorites::Favorites::load(&home_dir()),
             bookmarks: oryn_core::bookmarks::Bookmarks::load(),
@@ -300,6 +320,8 @@ impl Workspace {
             clipboard: None,
             journal: Default::default(),
             info_task: None,
+            save_timer: None,
+            unsaved_window_place: false,
             tabs: [vec![l], vec![r]],
             tab_ix: [0, 0],
             view,
@@ -846,6 +868,12 @@ impl Workspace {
                 ]
             })
             .collect()
+    }
+
+    fn flush_window_place(&mut self) {
+        if std::mem::take(&mut self.unsaved_window_place) {
+            self.settings.save();
+        }
     }
 
     fn start_volumes(cx: &mut Context<Self>) -> Task<()> {
