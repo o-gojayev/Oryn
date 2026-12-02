@@ -7,6 +7,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::scale::px;
+use oryn_core::cloud::CloudState;
 use oryn_core::folder_views::{DEFAULT_ICON, FolderView, step_icon};
 use oryn_core::format::{fmt_size, list_date_text, rfc3339_millis, row_date_text};
 use oryn_core::services::remote::mount;
@@ -19,7 +20,7 @@ use oryn_core::ui::selection::{Entry, Selection};
 
 use crate::actions::*;
 use crate::click_keys::ClickKeys;
-use crate::icons::{file_icon, thumbnail};
+use crate::icons::{file_icon, icon, thumbnail};
 use crate::theme::{Palette, black_alpha, hex, palette, tag_color, white_alpha, with_alpha};
 use crate::view_store::ViewStore;
 
@@ -43,6 +44,7 @@ pub struct Row {
     pub size: Option<u64>,
     pub mtime: String,
     pub mtime_ms: i64,
+    pub cloud: CloudState,
 }
 
 impl ArrangeEntry for Row {
@@ -228,6 +230,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
                 size: it.size,
                 mtime_ms: rfc3339_millis(&it.mtime),
                 mtime: it.mtime,
+                cloud: CloudState::Local,
             })
             .collect());
     }
@@ -240,6 +243,7 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
             size: it.size,
             mtime_ms: rfc3339_millis(&it.mtime),
             mtime: it.mtime,
+            cloud: it.cloud,
         })
         .collect())
 }
@@ -321,6 +325,25 @@ fn git_badge(mark: char) -> AnyElement {
         .text_color(hex(color))
         .child(text)
         .into_any_element()
+}
+
+fn cloud_badge(row: &Row, p: &Palette) -> Option<AnyElement> {
+    let name = row.name.clone();
+    match row.cloud {
+        CloudState::Local => None,
+        CloudState::Placeholder => Some(
+            div()
+                .debug_selector(move || format!("cloud-badge-{name}"))
+                .child(icon("cloud", 13.0, p.accent))
+                .into_any_element(),
+        ),
+        CloudState::Synced => Some(
+            div()
+                .debug_selector(move || format!("cloud-local-{name}"))
+                .child(icon("check", 13.0, hex(0x34c759)))
+                .into_any_element(),
+        ),
+    }
 }
 
 fn tag_dots(tags: &[String], cx: &App) -> AnyElement {
@@ -555,6 +578,7 @@ impl FilePane {
                         size: None,
                         mtime: String::new(),
                         mtime_ms: 0,
+                        cloud: CloudState::Local,
                     });
                 }
                 rows.extend(items);
@@ -1648,7 +1672,7 @@ impl FilePane {
     }
 
     fn thumb_key(&self, row: &Row, dir: &Path, edge: u32) -> Option<oryn_core::thumbs::Key> {
-        (!row.is_dir && !row.is_parent)
+        (!row.is_dir && !row.is_parent && row.cloud != CloudState::Placeholder)
             .then(|| {
                 crate::thumbs::key_for(&dir.join(row.name.as_ref()), row.size, row.mtime_ms, edge)
             })
@@ -1797,6 +1821,15 @@ impl FilePane {
                     this.drop_into(dir.clone(), item, cx);
                 }))
             })
+            .relative()
+            .children(cloud_badge(row, p).map(|badge| {
+                div()
+                    .absolute()
+                    .top(px(6.0))
+                    .right(px(6.0))
+                    .child(badge)
+                    .into_any_element()
+            }))
             .child(thumbnail(
                 &row.name,
                 row.is_dir || row.is_parent,
@@ -1969,6 +2002,7 @@ impl FilePane {
                     })
                     .child(row.name.clone()),
             )
+            .children(cloud_badge(row, p))
             .when(row.is_dir, |d| {
                 d.child(
                     div()
@@ -2233,6 +2267,7 @@ impl FilePane {
                     .text_color(name_color)
                     .child(file_icon(&row.name, row.is_dir, false, p))
                     .child(div().truncate().child(row.name.clone()))
+                    .children(cloud_badge(row, p))
                     .children(self.tags.get(row.name.as_ref()).map(|t| tag_dots(t, cx)))
                     .children(self.git.get(row.name.as_ref()).map(|m| git_badge(*m))),
             )

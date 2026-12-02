@@ -31,6 +31,10 @@ pub struct ChecksumTool {
     pub focus: FocusHandle,
 }
 
+fn not_downloaded(path: &std::path::Path) -> bool {
+    oryn_core::cloud::listing_state(path) == oryn_core::cloud::CloudState::Placeholder
+}
+
 impl EventEmitter<ToolEvent> for ChecksumTool {}
 
 impl ChecksumTool {
@@ -49,7 +53,11 @@ impl ChecksumTool {
                 sums: None,
             })
             .collect();
-        let total = items.iter().map(|i| i.size).sum();
+        let total = items
+            .iter()
+            .filter(|i| !not_downloaded(&i.path))
+            .map(|i| i.size)
+            .sum();
         let mut tool = Self {
             items: Arc::new(Mutex::new(items)),
             done: Arc::default(),
@@ -79,6 +87,10 @@ impl ChecksumTool {
                 let n = items.lock().len();
                 for i in 0..n {
                     let path = items.lock()[i].path.clone();
+                    if not_downloaded(&path) {
+                        items.lock()[i].sums = Some(Err("Not downloaded".to_string()));
+                        continue;
+                    }
                     let res = match hash_file(&path, &done, &cancel) {
                         Ok(Some(s)) => Ok(s),
                         Ok(None) => return,
@@ -151,6 +163,21 @@ impl ChecksumTool {
 impl Focusable for ChecksumTool {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
+    }
+}
+
+#[cfg(test)]
+impl ChecksumTool {
+    pub fn outcomes(&self) -> Vec<(String, Option<Result<String, String>>)> {
+        self.items
+            .lock()
+            .iter()
+            .map(|i| {
+                let name = i.path.file_name().unwrap().to_string_lossy().into_owned();
+                let sum = i.sums.clone().map(|r| r.map(|s| s.sha256));
+                (name, sum)
+            })
+            .collect()
     }
 }
 

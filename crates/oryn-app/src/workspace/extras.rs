@@ -616,6 +616,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn dialog_title(&self) -> Option<String> {
+        self.dialog.as_ref().map(|d| d.title())
+    }
+
+    #[cfg(test)]
     pub fn dialog_clashes(&self) -> Vec<oryn_core::clash::Clash> {
         match &self.dialog {
             Some(Dialog::Transfer {

@@ -5374,5 +5374,6 @@ fn cancel_stops_a_job_that_is_waiting_to_start(cx: &mut TestAppContext) {
     assert_eq!(failed_lines(cx, &ws), None);
 }
 
+mod cloud;
 mod home;
 mod scale_zoom;
