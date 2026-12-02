@@ -21,6 +21,8 @@ actions!(
         ResetFolderView,
         CalculateFolderSizes,
         ToggleFlatView,
+        ToggleDimensionsColumn,
+        ToggleLengthColumn,
         StopListing,
         PageUp,
         PageDown,

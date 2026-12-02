@@ -10,6 +10,8 @@ pub enum SortField {
     Ext,
     Size,
     Date,
+    Dimensions,
+    Length,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +96,12 @@ pub trait ArrangeEntry {
     fn is_dir(&self) -> bool;
     fn size(&self) -> u64;
     fn mtime_ms(&self) -> i64;
+    fn pixels(&self) -> Option<u64> {
+        None
+    }
+    fn length_ms(&self) -> Option<u64> {
+        None
+    }
 }
 
 pub fn fuzzy_score(base: &str, query: &str) -> i64 {
@@ -215,6 +223,19 @@ pub fn arrange<E: ArrangeEntry>(
             }
             SortField::Size => a.size().cmp(&b.size()),
             SortField::Date => a.mtime_ms().cmp(&b.mtime_ms()),
+            SortField::Dimensions | SortField::Length => {
+                let by_pixels = order.field == SortField::Dimensions;
+                let (x, y) = if by_pixels {
+                    (a.pixels(), b.pixels())
+                } else {
+                    (a.length_ms(), b.length_ms())
+                };
+                match (x, y) {
+                    (None, Some(_)) => return Ordering::Greater,
+                    (Some(_), None) => return Ordering::Less,
+                    _ => x.cmp(&y),
+                }
+            }
         };
         let ord = primary.then_with(|| name_cmp(a.base(), b.base()));
         if order.ascending {
@@ -349,6 +370,109 @@ mod tests {
             sort(SortField::Date, true)[3..],
             ["file_c.doc", "file_b.png", "file_a.txt"]
         );
+    }
+
+    struct Media(&'static str, Option<u64>, Option<u64>);
+
+    impl ArrangeEntry for Media {
+        fn base(&self) -> &str {
+            self.0
+        }
+        fn is_dir(&self) -> bool {
+            false
+        }
+        fn size(&self) -> u64 {
+            0
+        }
+        fn mtime_ms(&self) -> i64 {
+            0
+        }
+        fn pixels(&self) -> Option<u64> {
+            self.1
+        }
+        fn length_ms(&self) -> Option<u64> {
+            self.2
+        }
+    }
+
+    fn media_order(items: &[Media], field: SortField, ascending: bool) -> Vec<&'static str> {
+        let order = SortOrder { field, ascending };
+        arrange(items, "", order, FoldersOnTop::Always, &[])
+            .into_iter()
+            .map(|i| items[i].0)
+            .collect()
+    }
+
+    #[test]
+    fn dimensions_and_length_sort_by_value_with_missing_values_last_both_ways() {
+        let items = [
+            Media("none.txt", None, None),
+            Media("big.png", Some(20_000), None),
+            Media("small.png", Some(100), None),
+            Media("song.mp3", None, Some(3000)),
+            Media("clip.mp4", None, Some(1000)),
+            Media("also_none.txt", None, None),
+        ];
+        assert_eq!(
+            media_order(&items, SortField::Dimensions, true),
+            [
+                "small.png",
+                "big.png",
+                "also_none.txt",
+                "clip.mp4",
+                "none.txt",
+                "song.mp3"
+            ]
+        );
+        assert_eq!(
+            media_order(&items, SortField::Dimensions, false),
+            [
+                "big.png",
+                "small.png",
+                "song.mp3",
+                "none.txt",
+                "clip.mp4",
+                "also_none.txt"
+            ]
+        );
+        assert_eq!(
+            media_order(&items, SortField::Length, true),
+            [
+                "clip.mp4",
+                "song.mp3",
+                "also_none.txt",
+                "big.png",
+                "none.txt",
+                "small.png"
+            ]
+        );
+        assert_eq!(
+            media_order(&items, SortField::Length, false),
+            [
+                "song.mp3",
+                "clip.mp4",
+                "small.png",
+                "none.txt",
+                "big.png",
+                "also_none.txt"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_new_sort_fields_save_by_name_and_old_names_still_load() {
+        let order = SortOrder {
+            field: SortField::Dimensions,
+            ascending: true,
+        };
+        let text = serde_json::to_string(&order).unwrap();
+        assert!(text.contains(r#""dimensions""#));
+        assert_eq!(serde_json::from_str::<SortOrder>(&text).unwrap(), order);
+        let length: SortOrder =
+            serde_json::from_str(r#"{"field":"length","ascending":false}"#).unwrap();
+        assert_eq!(length.field, SortField::Length);
+        let old: SortOrder = serde_json::from_str(r#"{"field":"size","ascending":false}"#).unwrap();
+        assert_eq!(old.field, SortField::Size);
     }
 
     #[test]

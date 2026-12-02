@@ -268,6 +268,19 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
     v
 }
 
+fn column_entries(dimensions: bool, length: bool) -> Vec<Entry> {
+    let mark = |on: bool, icon: &'static str| if on { "check" } else { icon };
+    vec![
+        item(
+            mark(dimensions, "image"),
+            "Dimensions",
+            "",
+            ToggleDimensionsColumn,
+        ),
+        item(mark(length, "clock"), "Length", "", ToggleLengthColumn),
+    ]
+}
+
 pub(super) struct MoreCtx {
     pub view: ViewMode,
     pub sort: SortField,
@@ -387,6 +400,11 @@ impl Workspace {
             PaneEvent::ContextMenu(position, on_item) => {
                 let ctx = self.menu_ctx(pane, *on_item, cx);
                 self.show_menu(*position, entries(&ctx), window, cx);
+            }
+            PaneEvent::HeaderMenu(position) => {
+                let (dimensions, length) =
+                    (self.settings.show_dimensions, self.settings.show_length);
+                self.show_menu(*position, column_entries(dimensions, length), window, cx);
             }
             PaneEvent::Drop { paths, dir } => {
                 let sources: Vec<_> = paths

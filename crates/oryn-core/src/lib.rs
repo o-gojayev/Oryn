@@ -25,6 +25,7 @@ pub mod icons;
 pub mod job_queue;
 pub mod links;
 pub mod media;
+pub mod media_columns;
 pub mod name_index;
 pub mod office;
 pub mod paste_file;

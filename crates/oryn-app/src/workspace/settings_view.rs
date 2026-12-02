@@ -3,6 +3,7 @@ use gpui_kit::*;
 
 use crate::scale::px;
 
+use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::UI_SCALES;
 use oryn_core::ui::arrange::FoldersOnTop;
 
@@ -23,9 +24,11 @@ enum Toggle {
     FolderSizes,
     CheckUpdates,
     TypeChips,
+    Dimensions,
+    Length,
 }
 
-const TOGGLES: [(Toggle, &str, &str, &str); 10] = [
+const TOGGLES: [(Toggle, &str, &str, &str); 12] = [
     (
         Toggle::ShowHidden,
         "settings-hidden",
@@ -81,6 +84,18 @@ const TOGGLES: [(Toggle, &str, &str, &str); 10] = [
         "Fill the Size column for folders in the background whenever a folder opens.",
     ),
     (
+        Toggle::Dimensions,
+        "settings-dimensions",
+        "Show Dimensions column",
+        "Add a column to the list view with the width and height of each image, filled in as the files are read.",
+    ),
+    (
+        Toggle::Length,
+        "settings-length",
+        "Show Length column",
+        "Add a column to the list view with the length of each audio and video file, filled in as the files are read.",
+    ),
+    (
         Toggle::CheckUpdates,
         "settings-updates",
         "Check for updates",
@@ -118,6 +133,8 @@ impl Workspace {
             Toggle::FolderSizes => self.settings.auto_folder_sizes,
             Toggle::CheckUpdates => self.settings.check_updates,
             Toggle::TypeChips => self.settings.type_chips,
+            Toggle::Dimensions => self.settings.show_dimensions,
+            Toggle::Length => self.settings.show_length,
         }
     }
 
@@ -158,6 +175,12 @@ impl Workspace {
                     pane.update(cx, |p, cx| p.set_type_chips(on, cx));
                 }
             }
+            Toggle::Dimensions => {
+                self.set_media_column(MediaColumn::Dimensions, !self.settings.show_dimensions, cx)
+            }
+            Toggle::Length => {
+                self.set_media_column(MediaColumn::Length, !self.settings.show_length, cx)
+            }
             Toggle::CheckUpdates => {
                 self.settings.check_updates = !self.settings.check_updates;
                 if self.settings.check_updates {
@@ -168,6 +191,32 @@ impl Workspace {
             }
         }
         self.persist(cx);
+        cx.notify();
+    }
+
+    fn set_media_column(&mut self, column: MediaColumn, on: bool, cx: &mut Context<Self>) {
+        match column {
+            MediaColumn::Dimensions => self.settings.show_dimensions = on,
+            MediaColumn::Length => self.settings.show_length = on,
+        }
+        for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
+            pane.update(cx, |p, cx| p.set_media_column(column, on, cx));
+        }
+    }
+
+    pub(super) fn toggle_media_column(
+        &mut self,
+        column: MediaColumn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = match column {
+            MediaColumn::Dimensions => !self.settings.show_dimensions,
+            MediaColumn::Length => !self.settings.show_length,
+        };
+        self.set_media_column(column, on, cx);
+        self.persist(cx);
+        self.focus_pane(self.active, window, cx);
         cx.notify();
     }
 

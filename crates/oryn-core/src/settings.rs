@@ -28,6 +28,8 @@ pub struct Settings {
     pub open_with: Vec<String>,
     pub ui_scale: u16,
     pub type_chips: bool,
+    pub show_dimensions: bool,
+    pub show_length: bool,
 }
 
 impl Default for Settings {
@@ -52,6 +54,8 @@ impl Default for Settings {
             open_with: Vec::new(),
             ui_scale: DEFAULT_UI_SCALE,
             type_chips: true,
+            show_dimensions: false,
+            show_length: false,
         }
     }
 }
@@ -245,5 +249,26 @@ mod tests {
             .unwrap()
             .contains(r#""typeChips": false"#));
         assert!(!Settings::load_from(&path).type_chips);
+    }
+
+    #[test]
+    fn media_columns_are_hidden_until_chosen_and_old_files_keep_them_hidden() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let defaults = Settings::default();
+        assert!(!defaults.show_dimensions && !defaults.show_length);
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        let old = Settings::load_from(&path);
+        assert!(!old.show_dimensions && !old.show_length);
+        let on = Settings {
+            show_dimensions: true,
+            show_length: true,
+            ..Default::default()
+        };
+        on.save_to(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""showDimensions": true"#));
+        assert!(text.contains(r#""showLength": true"#));
+        assert_eq!(Settings::load_from(&path), on);
     }
 }

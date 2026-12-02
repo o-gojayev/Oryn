@@ -39,6 +39,20 @@ pub fn fmt_duration(span: std::time::Duration) -> String {
     }
 }
 
+pub fn fmt_dimensions(width: u32, height: u32) -> String {
+    format!("{width}\u{d7}{height}")
+}
+
+pub fn fmt_length(span: std::time::Duration) -> String {
+    let secs = span.as_secs_f64().round() as u64;
+    let (hours, minutes, seconds) = (secs / 3600, secs % 3600 / 60, secs % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
 pub fn rfc3339_millis(mtime: &str) -> i64 {
     DateTime::parse_from_rfc3339(mtime)
         .map(|d| d.timestamp_millis())
@@ -113,6 +127,31 @@ mod tests {
             fmt_duration(Duration::from_secs(3 * 3600 + 25 * 60 + 9)),
             "3h 25m"
         );
+    }
+
+    #[test]
+    fn dimensions_read_as_width_times_height() {
+        assert_eq!(fmt_dimensions(1920, 1080), "1920\u{d7}1080");
+        assert_eq!(fmt_dimensions(0, 7), "0\u{d7}7");
+    }
+
+    #[test]
+    fn lengths_read_as_minutes_and_seconds_or_with_hours() {
+        use std::time::Duration;
+        assert_eq!(fmt_length(Duration::ZERO), "0:00");
+        assert_eq!(fmt_length(Duration::from_secs(5)), "0:05");
+        assert_eq!(fmt_length(Duration::from_secs(222)), "3:42");
+        assert_eq!(fmt_length(Duration::from_secs(3599)), "59:59");
+        assert_eq!(fmt_length(Duration::from_secs(3725)), "1:02:05");
+        assert_eq!(fmt_length(Duration::from_secs(36_000)), "10:00:00");
+    }
+
+    #[test]
+    fn lengths_round_to_the_nearest_second() {
+        use std::time::Duration;
+        assert_eq!(fmt_length(Duration::from_millis(2_999)), "0:03");
+        assert_eq!(fmt_length(Duration::from_millis(59_600)), "1:00");
+        assert_eq!(fmt_length(Duration::from_millis(1_400)), "0:01");
     }
 
     #[test]
