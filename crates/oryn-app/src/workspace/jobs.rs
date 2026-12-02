@@ -11,6 +11,7 @@ use oryn_core::services::fs_delete::delete_path;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
 use oryn_core::services::remote::{mount, transfer};
 use oryn_core::ui::rename::duplicate_name;
+use oryn_core::undo::Change;
 
 use super::Workspace;
 use super::dialog::Dialog;
@@ -26,6 +27,23 @@ fn name_of(path: &std::path::Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+fn items(n: usize) -> String {
+    if n == 1 {
+        "1 item".into()
+    } else {
+        format!("{n} items")
+    }
+}
+
+fn history_label(kind: BatchKind, n: usize) -> String {
+    let noun = match kind {
+        BatchKind::Copy => "Copy",
+        BatchKind::Move => "Move",
+        _ => "Move to Trash",
+    };
+    format!("{noun} of {}", items(n))
 }
 
 fn copy_out_of_archive(
@@ -156,6 +174,45 @@ impl Workspace {
         false
     }
 
+    pub(super) fn record(&mut self, label: String, change: Option<Change>) {
+        self.journal.record(label, change.into_iter().collect());
+    }
+
+    pub(crate) fn undo_label(&self) -> Option<&str> {
+        self.journal.undo_label()
+    }
+
+    pub(crate) fn redo_label(&self) -> Option<&str> {
+        self.journal.redo_label()
+    }
+
+    pub(super) fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.busy(cx) {
+            return;
+        }
+        let result = self.journal.undo();
+        self.finish_history(result, cx);
+    }
+
+    pub(super) fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.busy(cx) {
+            return;
+        }
+        let result = self.journal.redo();
+        self.finish_history(result, cx);
+    }
+
+    fn finish_history(&mut self, result: Result<String, String>, cx: &mut Context<Self>) {
+        let text = match result {
+            Ok(text) => {
+                self.refresh_all(None, cx);
+                text
+            }
+            Err(text) => text,
+        };
+        self.notify_active(text, cx);
+    }
+
     fn run_job(
         &mut self,
         label: String,
@@ -189,12 +246,15 @@ impl Workspace {
                 }
             };
             let report = futures::future::select(task, Box::pin(ticker)).await;
-            let report = match report {
+            let mut report = match report {
                 futures::future::Either::Left((r, _)) => r,
                 futures::future::Either::Right(_) => return,
             };
+            let changes = std::mem::take(&mut report.changes);
             let _ = this.update(cx, |ws, cx| {
                 ws.job = None;
+                ws.journal
+                    .record(history_label(kind, changes.len()), changes);
                 ws.active_pane().clone().update(cx, |p, _| {
                     if !report.cancelled && report.failed.is_empty() {
                         p.clear_marks();
@@ -433,6 +493,9 @@ impl Workspace {
                     let out = copy(p, src, &dir.join(&target), OverwritePolicy::Skip);
                     if out.ok {
                         report.done += 1;
+                        report
+                            .changes
+                            .extend(Change::copied(src, &dir.join(&target)));
                     } else if out.cancelled == Some(true) {
                         report.cancelled = true;
                         break;

@@ -24,6 +24,7 @@ pub mod stats;
 pub mod thumbs;
 pub mod tools;
 pub mod ui;
+pub mod undo;
 pub mod update;
 pub mod vfs;
 pub mod zip_extract;

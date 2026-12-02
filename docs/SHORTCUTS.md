@@ -38,6 +38,8 @@ On macOS, Ctrl in this table means Cmd unless a row says otherwise. Every comman
 | Ctrl+Shift+C (Cmd+Alt+C) | Copy the path |
 | Shift+F10, right-click | Context menu |
 | Ctrl+R (Cmd+R) | Refresh both panes |
+| Ctrl+Z (Cmd+Z) | Undo the last file operation |
+| Ctrl+Shift+Z (Cmd+Shift+Z) | Redo the undone file operation |
 | Ctrl+P (Cmd+P) | Command palette; type a path such as `~/Downloads` to jump |
 | Ctrl+, (Cmd+,) | Settings |
 | F3, Ctrl+Y (Cmd+Y), Preview button | Quick View: code, Markdown, images, office documents, hex; arrows step through files, Tab toggles hex, R switches Markdown between the rendered view and its source |

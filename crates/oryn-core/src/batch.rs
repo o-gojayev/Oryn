@@ -8,6 +8,7 @@ use crate::services::fs_size::path_size;
 use crate::services::fs_transfer::sink::ProgressSink;
 use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
 use crate::ui::rename::numbered_name;
+use crate::undo::Change;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchKind {
@@ -119,6 +120,7 @@ pub struct BatchReport {
     pub skipped: u64,
     pub failed: Vec<(String, String)>,
     pub cancelled: bool,
+    pub changes: Vec<Change>,
 }
 
 impl BatchReport {
@@ -135,6 +137,15 @@ impl BatchReport {
             text.push_str(&format!(" {} failed: {name}: {err}", self.failed.len()));
         }
         text
+    }
+}
+
+fn landed(kind: BatchKind, src: &Path, to: Option<&Path>) -> Option<Change> {
+    let to = to?;
+    if kind == BatchKind::Copy {
+        Change::copied(src, to)
+    } else {
+        Change::moved(src, to)
     }
 }
 
@@ -209,6 +220,9 @@ pub fn run_renamed(
         let name = name_of(src);
         progress.set_current(&name);
         let before = progress.done.load(Ordering::Relaxed);
+        let mut moved_to: Option<PathBuf> = None;
+        let mut replaced = false;
+        let mut trashed: Option<Change> = None;
         let result: Result<Option<TransferOut>, String> = match (kind, dest_dir) {
             (BatchKind::Copy | BatchKind::Move, Some(dir)) => {
                 let target = renames
@@ -218,10 +232,14 @@ pub fn run_renamed(
                 let dst = destination(dir, src, &target, policy);
                 if dst.starts_with(src) {
                     Err("can't put a folder inside itself".into())
-                } else if kind == BatchKind::Copy {
-                    Ok(Some(copy(progress, src, &dst, policy)))
                 } else {
-                    Ok(Some(move_path(progress, src, &dst, policy)))
+                    replaced = dst.symlink_metadata().is_ok();
+                    moved_to = Some(dst.clone());
+                    if kind == BatchKind::Copy {
+                        Ok(Some(copy(progress, src, &dst, policy)))
+                    } else {
+                        Ok(Some(move_path(progress, src, &dst, policy)))
+                    }
                 }
             }
             (BatchKind::Copy | BatchKind::Move | BatchKind::Extract, None) => {
@@ -235,6 +253,9 @@ pub fn run_renamed(
             }
             (BatchKind::Compress, _) => Ok(None),
             (BatchKind::Trash | BatchKind::Delete, _) => {
+                if kind == BatchKind::Trash {
+                    trashed = Change::trashed(src);
+                }
                 delete_path(&src.to_string_lossy(), kind == BatchKind::Trash, None)
                     .map(|_| None)
                     .map_err(|e| e.to_string())
@@ -253,8 +274,16 @@ pub fn run_renamed(
                 if out.src_kept != Some(true) {
                     report.done += 1;
                 }
+                if out.skipped.unwrap_or(0) == 0 && out.src_kept != Some(true) && !replaced {
+                    report
+                        .changes
+                        .extend(landed(kind, src, moved_to.as_deref()));
+                }
             }
-            Ok(None) => report.done += 1,
+            Ok(None) => {
+                report.done += 1;
+                report.changes.extend(trashed);
+            }
             Err(err) => report.failed.push((name, err)),
         }
         let target = before + files;
@@ -410,6 +439,47 @@ mod tests {
         assert!(report
             .summary(BatchKind::Move)
             .contains("Skipped 1 existing"));
+    }
+
+    #[test]
+    fn a_transfer_that_replaced_a_file_is_not_recorded_for_undo() {
+        let (_tmp, src, dst) = tree();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        for kind in [BatchKind::Copy, BatchKind::Move] {
+            fs::write(src.join("a.txt"), "new").unwrap();
+            let report = run(
+                kind,
+                &[src.join("a.txt")],
+                Some(&dst),
+                OverwritePolicy::Overwrite,
+                &Progress::default(),
+            );
+            assert_eq!(report.done, 1);
+            assert!(report.changes.is_empty());
+            assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "new");
+        }
+        let fresh = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(fresh.changes.len(), 1);
+    }
+
+    #[test]
+    fn a_trash_batch_that_fails_records_nothing_for_undo() {
+        let (_tmp, src, _dst) = tree();
+        let report = run(
+            BatchKind::Trash,
+            &[src.join("missing.txt")],
+            None,
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert!(report.changes.is_empty());
     }
 
     #[test]
