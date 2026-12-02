@@ -2,6 +2,7 @@
 
 use super::*;
 use oryn_core::disk_space::disk_space;
+#[cfg(target_os = "macos")]
 use std::process::Command;
 
 const GIB: u64 = 1024 * 1024 * 1024;
