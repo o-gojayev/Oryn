@@ -305,7 +305,7 @@ impl Workspace {
     }
 
     pub(super) fn record(&mut self, label: String, change: Option<Change>) {
-        self.journal.record(label, change.into_iter().collect());
+        self.record_changes(label, change.into_iter().collect());
     }
 
     pub(crate) fn undo_label(&self) -> Option<&str> {
@@ -397,8 +397,7 @@ impl Workspace {
                     items: report.failed.clone(),
                     retry,
                 });
-                ws.journal
-                    .record(history_label(kind, changes.len()), changes);
+                ws.record_changes(history_label(kind, changes.len()), changes);
                 ws.active_pane().clone().update(cx, |p, _| {
                     if !report.cancelled && report.failed.is_empty() {
                         p.clear_marks();

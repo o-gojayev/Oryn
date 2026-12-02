@@ -85,6 +85,7 @@ pub const COMMANDS: &[(&str, &str, Make)] = &[
     ("hash", "Checksums", || Box::new(ShowChecksums)),
     ("chart-pie", "Disk Space", || Box::new(ShowDiskSpace)),
     ("activity", "System Stats", || Box::new(ShowStats)),
+    ("house", "Home", || Box::new(ShowHome)),
     ("tag", "Tags", || Box::new(ShowTags)),
     ("server", "SFTP", || Box::new(ShowSftp)),
     ("settings", "Settings", || Box::new(OpenSettings)),

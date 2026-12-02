@@ -25,10 +25,11 @@ enum Toggle {
     VerifyCopies,
     Dual,
     Sidebar,
+    StartOnHome,
     CheckUpdates,
 }
 
-const TOGGLES: [(Toggle, &str, &str, &str); 7] = [
+const TOGGLES: [(Toggle, &str, &str, &str); 8] = [
     (
         Toggle::ShowHidden,
         "settings-hidden",
@@ -66,6 +67,12 @@ const TOGGLES: [(Toggle, &str, &str, &str); 7] = [
         "Show favourites, drives and tags on the left.",
     ),
     (
+        Toggle::StartOnHome,
+        "settings-home",
+        "Start on Home",
+        "Open Home with your recent files, favourites and drives when Oryn starts.",
+    ),
+    (
         Toggle::CheckUpdates,
         "settings-updates",
         "Check for updates",
@@ -100,6 +107,7 @@ impl Workspace {
             Toggle::VerifyCopies => self.settings.verify_copies,
             Toggle::Dual => self.dual,
             Toggle::Sidebar => self.sidebar,
+            Toggle::StartOnHome => self.settings.start_on_home,
             Toggle::CheckUpdates => self.settings.check_updates,
         }
     }
@@ -126,6 +134,7 @@ impl Workspace {
                 }
             }
             Toggle::Sidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
+            Toggle::StartOnHome => self.settings.start_on_home = !self.settings.start_on_home,
             Toggle::CheckUpdates => {
                 self.settings.check_updates = !self.settings.check_updates;
                 if self.settings.check_updates {

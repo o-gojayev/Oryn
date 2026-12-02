@@ -691,6 +691,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn home_tool(&self) -> Option<Entity<crate::tools::home::HomeTool>> {
+        self.tool_view()
+    }
+
+    #[cfg(test)]
     pub fn stats_tool(&self) -> Option<Entity<crate::tools::stats::StatsTool>> {
         self.tool.as_ref()?.stats()
     }

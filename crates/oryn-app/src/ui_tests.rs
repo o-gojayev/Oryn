@@ -30,6 +30,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         "folder_views.json",
         "keymap.json",
         "keymap.json.bad",
+        "recent.json",
     ] {
         let _ = std::fs::remove_file(data.join(name));
     }
@@ -5375,6 +5376,6 @@ fn cancel_stops_a_job_that_is_waiting_to_start(cx: &mut TestAppContext) {
     assert_eq!(failed_lines(cx, &ws), None);
 }
 
+mod home;
 mod keymap;
-
 mod scale_zoom;
