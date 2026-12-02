@@ -11,6 +11,7 @@ pub struct Settings {
     pub show_hidden: bool,
     pub confirm_delete: bool,
     pub use_trash: bool,
+    pub verify_copies: bool,
     pub dual: bool,
     pub sidebar: bool,
     pub folders_on_top: FoldersOnTop,
@@ -30,6 +31,7 @@ impl Default for Settings {
             show_hidden: true,
             confirm_delete: true,
             use_trash: true,
+            verify_copies: false,
             dual: true,
             sidebar: true,
             folders_on_top: FoldersOnTop::Always,
@@ -138,5 +140,23 @@ mod tests {
         s.save_to(&path).unwrap();
         assert!(fs::read_to_string(&path).unwrap().contains(r#""openWith""#));
         assert_eq!(Settings::load_from(&path), s);
+    }
+
+    #[test]
+    fn verify_after_copy_is_off_until_chosen_and_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        assert!(!Settings::default().verify_copies);
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert!(!Settings::load_from(&path).verify_copies);
+        let on = Settings {
+            verify_copies: true,
+            ..Default::default()
+        };
+        on.save_to(&path).unwrap();
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains(r#""verifyCopies": true"#));
+        assert!(Settings::load_from(&path).verify_copies);
     }
 }

@@ -123,6 +123,7 @@ pub fn upload(
         }
     };
     for src in sources {
+        sink.wait_if_paused();
         if sink.is_aborted() {
             up.report.cancelled = true;
             break;
@@ -321,6 +322,7 @@ impl Uploader<'_> {
         let mut buf = vec![0u8; CHUNK];
         let mut sent = 0u64;
         loop {
+            self.sink.wait_if_paused();
             if self.sink.is_aborted() {
                 return Ok(Step::Cancelled);
             }

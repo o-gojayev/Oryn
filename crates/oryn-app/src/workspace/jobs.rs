@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use oryn_core::batch::{self, BatchKind, BatchReport, Progress};
-use oryn_core::format::fmt_size;
+use oryn_core::batch::{self, BatchKind, BatchReport, Progress, RetryItem};
+use oryn_core::format::{fmt_duration, fmt_size};
 use oryn_core::services::fs_delete::delete_path;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
 use oryn_core::services::remote::{mount, transfer};
@@ -59,6 +59,7 @@ fn copy_out_of_archive(
     let mut landed = Vec::new();
     p.total.store(sources.len() as u64, Ordering::Relaxed);
     for src in sources {
+        p.wait_if_paused();
         if p.is_cancelled() {
             report.cancelled = true;
             break;
@@ -150,6 +151,93 @@ pub struct Job {
     progress: Arc<Progress>,
 }
 
+#[cfg(test)]
+static HELD: parking_lot::Mutex<Option<futures::channel::oneshot::Receiver<()>>> =
+    parking_lot::Mutex::new(None);
+
+#[cfg(test)]
+pub fn hold_next_job() -> futures::channel::oneshot::Sender<()> {
+    let (release, gate) = futures::channel::oneshot::channel();
+    *HELD.lock() = Some(gate);
+    release
+}
+
+#[cfg(test)]
+async fn hold_job() {
+    let gate = HELD.lock().take();
+    if let Some(gate) = gate {
+        let _ = gate.await;
+    }
+}
+
+const SHOWN_FAILURES: usize = 50;
+
+pub struct Failed {
+    kind: BatchKind,
+    policy: OverwritePolicy,
+    items: Vec<(String, String)>,
+    retry: Vec<RetryItem>,
+}
+
+pub struct JobView {
+    pub title: String,
+    pub file: String,
+    pub bytes: String,
+    pub speed: Option<String>,
+    pub eta: Option<String>,
+    pub paused: bool,
+}
+
+fn job_view(label: &str, progress: &Progress) -> JobView {
+    let paused = progress.is_paused();
+    let done = progress.done.load(Ordering::Relaxed);
+    let total = progress.total.load(Ordering::Relaxed);
+    let bytes_total = progress.bytes_total.load(Ordering::Relaxed);
+    let title = if paused {
+        "Paused".to_string()
+    } else if progress.is_verifying() {
+        "Verifying".to_string()
+    } else {
+        format!("{label}\u{2026}")
+    };
+    let bytes = if bytes_total > 0 {
+        format!(
+            "{} of {}",
+            fmt_size(Some(progress.bytes_done().min(bytes_total))),
+            fmt_size(Some(bytes_total))
+        )
+    } else {
+        format!("{done} of {total}")
+    };
+    let moving = bytes_total > 0 && !paused;
+    JobView {
+        title,
+        file: progress.current.lock().clone(),
+        bytes,
+        speed: progress
+            .speed()
+            .filter(|_| moving)
+            .map(|s| format!("{}/s", fmt_size(Some(s)))),
+        eta: progress
+            .time_left()
+            .filter(|_| moving)
+            .map(|left| format!("{} left", fmt_duration(left))),
+        paused,
+    }
+}
+
+fn failure_lines(items: &[(String, String)]) -> Vec<String> {
+    let mut lines: Vec<String> = items
+        .iter()
+        .take(SHOWN_FAILURES)
+        .map(|(name, error)| format!("{name}: {error}"))
+        .collect();
+    if items.len() > SHOWN_FAILURES {
+        lines.push(format!("and {} more", items.len() - SHOWN_FAILURES));
+    }
+    lines
+}
+
 impl Workspace {
     pub(super) fn refresh_all(&mut self, focus: Option<&str>, cx: &mut Context<Self>) {
         let active = self.active;
@@ -172,6 +260,46 @@ impl Workspace {
             return true;
         }
         false
+    }
+
+    pub(super) fn retry_failed(&mut self, cx: &mut Context<Self>) {
+        self.failed.take().into_iter().for_each(
+            |Failed {
+                 kind,
+                 policy,
+                 retry,
+                 ..
+             }| {
+                self.run_job(
+                    kind.verb().into(),
+                    kind,
+                    policy,
+                    move |p| batch::retry(kind, &retry, policy, p),
+                    cx,
+                )
+            },
+        );
+    }
+
+    pub(super) fn skip_failed(&mut self, cx: &mut Context<Self>) {
+        self.failed = None;
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub fn job_view_for_test(&self) -> Option<JobView> {
+        let job = self.job.as_ref()?;
+        Some(job_view(&job.label, &job.progress))
+    }
+
+    #[cfg(test)]
+    pub fn job_progress_for_test(&self) -> Option<Arc<Progress>> {
+        self.job.as_ref().map(|j| j.progress.clone())
+    }
+
+    #[cfg(test)]
+    pub fn failed_lines_for_test(&self) -> Option<Vec<String>> {
+        self.failed.as_ref().map(|f| failure_lines(&f.items))
     }
 
     pub(super) fn record(&mut self, label: String, change: Option<Change>) {
@@ -217,10 +345,13 @@ impl Workspace {
         &mut self,
         label: String,
         kind: BatchKind,
+        policy: OverwritePolicy,
         work: impl FnOnce(&Progress) -> BatchReport + Send + 'static,
         cx: &mut Context<Self>,
     ) {
         let progress = Arc::new(Progress::default());
+        progress.set_verify(self.settings.verify_copies);
+        self.failed = None;
         self.job = Some(Job {
             label,
             progress: progress.clone(),
@@ -228,7 +359,11 @@ impl Workspace {
         cx.notify();
         let task = cx.background_spawn({
             let progress = progress.clone();
-            async move { work(&progress) }
+            async move {
+                #[cfg(test)]
+                hold_job().await;
+                work(&progress)
+            }
         });
         cx.spawn(async move |this, cx| {
             let ticker = {
@@ -251,8 +386,15 @@ impl Workspace {
                 futures::future::Either::Right(_) => return,
             };
             let changes = std::mem::take(&mut report.changes);
+            let retry = std::mem::take(&mut report.retry);
             let _ = this.update(cx, |ws, cx| {
                 ws.job = None;
+                ws.failed = (!report.failed.is_empty()).then(|| Failed {
+                    kind,
+                    policy,
+                    items: report.failed.clone(),
+                    retry,
+                });
                 ws.journal
                     .record(history_label(kind, changes.len()), changes);
                 ws.active_pane().clone().update(cx, |p, _| {
@@ -313,6 +455,7 @@ impl Workspace {
             return self.run_job(
                 kind.verb().into(),
                 kind,
+                policy,
                 move |p| upload_job(kind, &id, &remote_dir, &sources, policy, &renames, p),
                 cx,
             );
@@ -327,6 +470,7 @@ impl Workspace {
             return self.run_job(
                 kind.verb().into(),
                 kind,
+                policy,
                 move |p| copy_out_job(kind, &sources, &dest, policy, &renames, p),
                 cx,
             );
@@ -335,6 +479,7 @@ impl Workspace {
         self.run_job(
             label,
             kind,
+            policy,
             move |p| batch::run_renamed(kind, &sources, dest.as_deref(), policy, &renames, p),
             cx,
         );
@@ -479,6 +624,7 @@ impl Workspace {
         self.run_job(
             "Duplicating".into(),
             BatchKind::Copy,
+            OverwritePolicy::Skip,
             move |p| {
                 let mut report = BatchReport::default();
                 p.total.store(sources.len() as u64, Ordering::Relaxed);
@@ -567,17 +713,35 @@ impl Workspace {
         let fraction = job.progress.fraction();
         let done = job.progress.done.load(Ordering::Relaxed);
         let total = job.progress.total.load(Ordering::Relaxed);
-        let current = job.progress.current.lock().clone();
         let cancelling = job.progress.is_cancelled();
-        let bytes_total = job.progress.bytes_total.load(Ordering::Relaxed);
-        let amount = if bytes_total > 0 {
-            format!(
-                "{} of {}",
-                fmt_size(Some(job.progress.bytes_done().min(bytes_total))),
-                fmt_size(Some(bytes_total))
-            )
-        } else {
-            format!("{done} of {total}")
+        let view = job_view(&job.label, &job.progress);
+        let paused = view.paused;
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Button)
+                .aria_label(label)
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .bg(white_alpha(0.08))
+                .border_1()
+                .border_color(white_alpha(0.1))
+                .text_color(hex(0xd1d1d6))
+                .cursor_pointer()
+                .hover(|s| s.bg(white_alpha(0.14)))
+                .when(cancelling, |d| d.opacity(0.5))
+                .child(label)
+        };
+        let stat = |id: &'static str, text: String| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .text_size(px(11.0))
+                .text_color(p.text_muted)
+                .child(text)
         };
         Some(
             div()
@@ -613,16 +777,20 @@ impl Workspace {
                         .justify_between()
                         .child(
                             div()
+                                .id("job-title")
+                                .debug_selector(|| "job-title".into())
                                 .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_strong)
-                                .child(format!("{}\u{2026}", job.label)),
+                                .child(view.title),
                         )
                         .child(
                             div()
+                                .id("job-bytes")
+                                .debug_selector(|| "job-bytes".into())
                                 .text_size(px(11.5))
                                 .text_color(p.text_muted)
-                                .child(amount),
+                                .child(view.bytes),
                         ),
                 )
                 .child(
@@ -647,36 +815,134 @@ impl Workspace {
                         .gap(px(10.0))
                         .child(
                             div()
+                                .id("job-file")
+                                .debug_selector(|| "job-file".into())
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(11.5))
                                 .text_color(p.text_secondary)
-                                .child(current),
+                                .child(view.file),
                         )
                         .child(
-                            div()
-                                .id("job-cancel")
-                                .role(Role::Button)
-                                .aria_label("Cancel")
-                                .px(px(10.0))
-                                .py(px(3.0))
-                                .rounded(px(6.0))
-                                .text_size(px(12.0))
-                                .bg(white_alpha(0.08))
-                                .border_1()
-                                .border_color(white_alpha(0.1))
-                                .text_color(hex(0xd1d1d6))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(white_alpha(0.14)))
-                                .when(cancelling, |d| d.opacity(0.5))
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            button("job-pause", if paused { "Resume" } else { "Pause" }).on_click(
+                                cx.listener(|this, _, _, cx| {
                                     if let Some(job) = &this.job {
-                                        job.progress.cancel();
+                                        if job.progress.is_paused() {
+                                            job.progress.resume();
+                                        } else {
+                                            job.progress.pause();
+                                        }
                                     }
                                     cx.notify();
-                                }))
-                                .child(if cancelling { "Cancelling" } else { "Cancel" }),
+                                }),
+                            ),
+                        )
+                        .child(
+                            button(
+                                "job-cancel",
+                                if cancelling { "Cancelling" } else { "Cancel" },
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.job.iter().for_each(|job| job.progress.cancel());
+                                cx.notify();
+                            })),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .children(view.speed.map(|text| stat("job-speed", text)))
+                        .children(view.eta.map(|text| stat("job-eta", text))),
+                )
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_failed(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let failed = self.failed.as_ref()?;
+        let lines = failure_lines(&failed.items);
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .debug_selector(move || id.into())
+                .role(Role::Button)
+                .aria_label(label)
+                .px(px(10.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .text_size(px(12.0))
+                .bg(white_alpha(0.08))
+                .border_1()
+                .border_color(white_alpha(0.1))
+                .text_color(hex(0xd1d1d6))
+                .cursor_pointer()
+                .hover(|s| s.bg(white_alpha(0.14)))
+                .child(label)
+        };
+        Some(
+            div()
+                .id("job-failed")
+                .debug_selector(|| "job-failed".into())
+                .role(Role::Status)
+                .aria_label(SharedString::from(format!("{} failed", failed.items.len())))
+                .absolute()
+                .right(px(20.0))
+                .bottom(px(40.0))
+                .w(px(340.0))
+                .p(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .rounded(px(12.0))
+                .bg(hex(0x242428).opacity(0.97))
+                .border_1()
+                .border_color(white_alpha(0.12))
+                .shadow(vec![BoxShadow {
+                    color: black_alpha(0.6),
+                    offset: point(px(0.0), px(12.0)),
+                    blur_radius: px(36.0),
+                    spread_radius: px(0.0),
+                    inset: false,
+                }])
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_strong)
+                        .child(format!("{} failed", failed.items.len())),
+                )
+                .child(
+                    div()
+                        .id("job-failed-list")
+                        .max_h(px(220.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .children(lines.into_iter().map(|line| {
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(p.text_secondary)
+                                .child(line)
+                        })),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .when(!failed.retry.is_empty(), |d| {
+                            d.child(
+                                button("job-retry", "Retry")
+                                    .on_click(cx.listener(|this, _, _, cx| this.retry_failed(cx))),
+                            )
+                        })
+                        .child(
+                            button("job-skip-failed", "Skip")
+                                .on_click(cx.listener(|this, _, _, cx| this.skip_failed(cx))),
                         ),
                 )
                 .into_any_element(),

@@ -7,7 +7,7 @@ pub mod conflicts;
 mod engine;
 pub mod sink;
 
-pub use engine::{is_newer, CopyError, CopyStats, OverwritePolicy};
+pub use engine::{is_newer, CopyError, CopyStats, FileFailure, OverwritePolicy, MISMATCH};
 use engine::{should_copy_instead_of_rename, CopyEngine};
 use sink::ProgressSink;
 
@@ -44,6 +44,8 @@ pub struct TransferOut {
     pub skipped: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub src_kept: Option<bool>,
+    #[serde(skip)]
+    pub failures: Vec<FileFailure>,
 }
 
 impl TransferOut {
@@ -55,6 +57,7 @@ impl TransferOut {
             copied: Some(stats.copied + stats.symlinks),
             skipped: Some(stats.skipped_existing + stats.symlinks_skipped),
             src_kept: None,
+            failures: Vec::new(),
         }
     }
 
@@ -66,6 +69,7 @@ impl TransferOut {
             copied: None,
             skipped: None,
             src_kept: None,
+            failures: Vec::new(),
         }
     }
 
@@ -77,7 +81,13 @@ impl TransferOut {
             copied: None,
             skipped: None,
             src_kept: None,
+            failures: Vec::new(),
         }
+    }
+
+    pub fn with_failures(mut self, failures: Vec<FileFailure>) -> Self {
+        self.failures = failures;
+        self
     }
 
     pub fn from_engine(result: Result<CopyStats, CopyError>) -> Self {
@@ -95,7 +105,17 @@ pub fn copy(
     dst: &Path,
     policy: OverwritePolicy,
 ) -> TransferOut {
-    TransferOut::from_engine(CopyEngine::new(sink, policy, src).run(src, dst))
+    let (result, failures) = CopyEngine::new(sink, policy, src).run_detailed(src, dst);
+    TransferOut::from_engine(result).with_failures(failures)
+}
+
+fn remove_source(src: &Path) -> Result<(), CopyError> {
+    if src.is_dir() {
+        fs::remove_dir_all(src)?;
+    } else {
+        fs::remove_file(src)?;
+    }
+    Ok(())
 }
 
 pub fn move_path(
@@ -127,20 +147,16 @@ pub fn move_path(
         Err(_) => {}
     }
 
-    let result = CopyEngine::new(sink, policy, src)
-        .run(src, dst)
-        .and_then(|stats| {
-            if stats.is_complete() {
-                if src.is_dir() {
-                    fs::remove_dir_all(src).map_err(CopyError::from)?;
-                } else {
-                    fs::remove_file(src).map_err(CopyError::from)?;
-                }
-            }
-            Ok(stats)
-        });
-    let kept = matches!(&result, Ok(stats) if !stats.is_complete());
-    let mut out = TransferOut::from_engine(result);
+    let (result, failures) = CopyEngine::new(sink, policy, src).run_detailed(src, dst);
+    let complete = |stats: &CopyStats| stats.is_complete() && failures.is_empty();
+    let result = result.and_then(|stats| {
+        if complete(&stats) {
+            remove_source(src)?;
+        }
+        Ok(stats)
+    });
+    let kept = matches!(&result, Ok(stats) if !complete(stats));
+    let mut out = TransferOut::from_engine(result).with_failures(failures);
     if kept {
         out.src_kept = Some(true);
     }
@@ -159,6 +175,43 @@ mod tests {
         assert!(control.is_aborted());
         control.reset();
         assert!(!control.is_aborted());
+    }
+
+    #[test]
+    fn a_finished_move_removes_a_file_or_a_folder_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("one.txt");
+        let dir = tmp.path().join("folder");
+        fs::write(&file, "x").unwrap();
+        fs::create_dir_all(dir.join("inner")).unwrap();
+        remove_source(&file).unwrap();
+        remove_source(&dir).unwrap();
+        assert!(!file.exists() && !dir.exists());
+        assert!(remove_source(&file).is_err());
+    }
+
+    #[test]
+    fn a_move_onto_a_filled_folder_copies_then_removes_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("new.txt"), "new").unwrap();
+        fs::write(dst.join("old.txt"), "old").unwrap();
+        let out = move_path(&TransferControlSink, &src, &dst, OverwritePolicy::Overwrite);
+        assert!(out.ok && out.src_kept.is_none() && out.failures.is_empty());
+        assert!(!src.exists());
+        assert_eq!(fs::read_to_string(dst.join("new.txt")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(dst.join("old.txt")).unwrap(), "old");
+    }
+
+    struct TransferControlSink;
+
+    impl ProgressSink for TransferControlSink {
+        fn emit(&self, _: serde_json::Value) {}
+        fn is_aborted(&self) -> bool {
+            false
+        }
     }
 
     #[test]
