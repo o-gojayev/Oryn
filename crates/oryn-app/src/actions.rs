@@ -33,6 +33,8 @@ actions!(
         GoParent,
         GoBack,
         GoForward,
+        GoBackTo,
+        GoForwardTo,
         ToggleMark,
         ZoomIn,
         ZoomOut,
