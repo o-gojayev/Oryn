@@ -425,3 +425,23 @@ fn a_drag_inside_one_pane_drops_on_a_folder_row_and_can_open_folders_first(
         b"hello"
     );
 }
+
+#[gpui_kit::test]
+fn every_marked_item_is_dropped_into_the_folder_that_opened(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = nested();
+    std::fs::write(a.join("second.txt"), "two").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    click_with(cx, window, "row-notes.txt", Modifiers::none());
+    click_with(cx, window, "row-second.txt", toggle_key());
+
+    grab(cx, window, "row-second.txt");
+    hover(cx, window, "row-x");
+    open_after(cx, &ws);
+    let empty = below(cx, window, "row-y");
+    release(cx, window, empty);
+    finish(cx, &ws);
+
+    assert_eq!(std::fs::read(b.join("x/notes.txt")).unwrap(), b"hello");
+    assert_eq!(std::fs::read(b.join("x/second.txt")).unwrap(), b"two");
+}
