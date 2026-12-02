@@ -701,6 +701,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn trash_tool(&self) -> Option<Entity<crate::tools::trash::TrashTool>> {
+        self.tool_view()
+    }
+
+    #[cfg(test)]
     pub fn stats_tool(&self) -> Option<Entity<crate::tools::stats::StatsTool>> {
         self.tool.as_ref()?.stats()
     }

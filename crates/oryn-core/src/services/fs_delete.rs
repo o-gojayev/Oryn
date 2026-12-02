@@ -21,7 +21,11 @@ pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) ->
 
     let path = Path::new(cleaned);
     if use_trash {
+        #[cfg(target_os = "macos")]
+        let before = crate::trash_view::trash_names();
         trash::delete(cleaned).map_err(|e| anyhow::anyhow!("Failed to move to trash: {e}"))?;
+        #[cfg(target_os = "macos")]
+        crate::trash_view::note_trashed(&before, path);
         if path.symlink_metadata().is_ok() {
             anyhow::bail!("Failed to move to trash: item is still present at original path");
         }

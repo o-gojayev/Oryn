@@ -16,6 +16,7 @@ use oryn_core::tools::repo::{DiffLine, LineKind, parse_diff};
 use oryn_core::ui::rename::{numbered_name, validate_name};
 use oryn_core::update::Release;
 
+use oryn_core::trash_view::TrashEntry;
 use oryn_core::undo::Change;
 
 use super::Workspace;
@@ -78,6 +79,14 @@ pub enum Dialog {
     },
     RenameBookmark {
         index: usize,
+    },
+    TrashClash {
+        entries: Vec<TrashEntry>,
+        names: Vec<String>,
+    },
+    TrashPurge {
+        entries: Vec<TrashEntry>,
+        all: bool,
     },
 }
 
@@ -183,6 +192,10 @@ fn names(sources: &[PathBuf]) -> String {
     text
 }
 
+fn names_text(list: &[String]) -> String {
+    names(&list.iter().map(PathBuf::from).collect::<Vec<_>>())
+}
+
 fn rename_suggestion(dest: &Path, source: &Path) -> String {
     let name = source
         .file_name()
@@ -268,6 +281,9 @@ impl Dialog {
             Dialog::SetEditor => "Editor".into(),
             Dialog::AddBookmark { .. } => "Add Bookmark".into(),
             Dialog::RenameBookmark { .. } => "Rename Bookmark".into(),
+            Dialog::TrashClash { .. } => "Restore".into(),
+            Dialog::TrashPurge { all: true, .. } => "Empty Trash".into(),
+            Dialog::TrashPurge { all: false, .. } => "Delete Permanently".into(),
         }
     }
 
@@ -289,6 +305,8 @@ impl Dialog {
             Dialog::SetEditor => "set-editor",
             Dialog::AddBookmark { .. } => "add-bookmark",
             Dialog::RenameBookmark { .. } => "rename-bookmark",
+            Dialog::TrashClash { .. } => "trash-clash",
+            Dialog::TrashPurge { .. } => "trash-purge",
         }
     }
 
@@ -342,6 +360,15 @@ impl Dialog {
                 sources,
                 permanent: true,
             } => format!("{}. This can't be undone.", names(sources)),
+            Dialog::TrashClash { names, .. } => format!(
+                "{} already exists in the original folder. Your choice applies to all {}.",
+                names_text(names),
+                count(names.len())
+            ),
+            Dialog::TrashPurge { entries, .. } => format!(
+                "{} will be deleted for good. This can't be undone.",
+                count(entries.len())
+            ),
             Dialog::GoTo => "Type or paste a path. ~ stands for your home folder.".into(),
             Dialog::Info { .. } | Dialog::OpenWith { .. } => String::new(),
             Dialog::SetEditor => {
@@ -377,6 +404,8 @@ impl Dialog {
         !matches!(
             self,
             Dialog::Delete { .. }
+                | Dialog::TrashClash { .. }
+                | Dialog::TrashPurge { .. }
                 | Dialog::Download { .. }
                 | Dialog::Info { .. }
                 | Dialog::Update { .. }
@@ -456,6 +485,17 @@ impl Dialog {
             Dialog::Delete {
                 permanent: true, ..
             } => vec![("Delete".into(), Choice::Confirm, Tone::Danger)],
+            Dialog::TrashClash { .. } => vec![
+                ("Skip".into(), Choice::Skip, Tone::Plain),
+                ("Keep Both".into(), Choice::KeepBoth, Tone::Plain),
+                ("Replace".into(), Choice::Overwrite, Tone::Danger),
+            ],
+            Dialog::TrashPurge { all: true, .. } => {
+                vec![("Empty Trash".into(), Choice::Confirm, Tone::Danger)]
+            }
+            Dialog::TrashPurge { all: false, .. } => {
+                vec![("Delete Permanently".into(), Choice::Confirm, Tone::Danger)]
+            }
             Dialog::GoTo => vec![("Go".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Info { .. } => Vec::new(),
             Dialog::Update { stage, .. } => match stage {
@@ -902,6 +942,8 @@ impl Workspace {
                 dropped,
                 ..
             } => self.start_transfer(kind, sources, dest, dropped, window, cx),
+            Dialog::TrashClash { entries, .. } => self.restore_chosen(entries, choice, window, cx),
+            Dialog::TrashPurge { entries, all } => self.purge_chosen(entries, all, window, cx),
             Dialog::Delete { sources, permanent } => {
                 self.close_prompt(window, cx);
                 let kind = if permanent {
@@ -968,8 +1010,12 @@ impl Workspace {
 
     pub(super) fn render_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
+        let restoring = matches!(dialog, Dialog::TrashClash { .. });
         let button = |id: usize, label: SharedString, tone: Tone, choice: Choice| {
             let selector = match choice {
+                Choice::Overwrite if restoring => "restore-replace".to_string(),
+                Choice::KeepBoth if restoring => "restore-keep-both".to_string(),
+                Choice::Skip if restoring => "restore-skip".to_string(),
                 Choice::ReplaceIfNewer => "conflict-replace-if-newer".to_string(),
                 Choice::Compare => "conflict-compare".to_string(),
                 _ => format!("dialog-{label}"),
