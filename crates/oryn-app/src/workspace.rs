@@ -766,11 +766,15 @@ impl Workspace {
             })
     }
 
-    fn folder_drop(item: Stateful<Div>, dir: PathBuf, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn drop_in_folder(
+        &mut self,
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if dir.is_dir() {
-            file_drop_target(item, dir, cx, Self::drop_paths)
-        } else {
-            item
+            self.drop_paths(paths, dir, window, cx);
         }
     }
 
@@ -850,7 +854,7 @@ impl Workspace {
                             .child(icon("eject", 13.0, p.text_muted)),
                     )
                 });
-                let row = Self::folder_drop(row, v.mount.clone(), cx);
+                let row = file_drop_target(row, v.mount.clone(), cx, Self::drop_in_folder);
                 let space = DiskSpace {
                     total: v.total,
                     free: v.free,
@@ -934,7 +938,7 @@ impl Workspace {
                         }))
                         .child("\u{00d7}"),
                 );
-                Self::folder_drop(item, path.clone(), cx).into_any_element()
+                file_drop_target(item, path.clone(), cx, Self::drop_in_folder).into_any_element()
             })
             .collect();
         let bookmark_hint = if cfg!(target_os = "macos") {
@@ -1006,7 +1010,12 @@ impl Workspace {
                         }))
                         .child("\u{00d7}"),
                 );
-                Self::folder_drop(item, b.target(), cx).into_any_element()
+                if b.item.is_none() || b.target().is_dir() {
+                    file_drop_target(item, b.target(), cx, Self::drop_in_folder)
+                } else {
+                    item
+                }
+                .into_any_element()
             })
             .collect();
         let searches: Vec<AnyElement> = self
