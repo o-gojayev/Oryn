@@ -691,11 +691,13 @@ mod tests {
     use oryn_core::services::fs_transfer::OverwritePolicy;
     use oryn_core::services::remote::mount;
 
-    use crate::ui_tests::{
-        HomeGuard, dirs, make_zip, mount_server, open, pane_notice, serial, test_server,
-    };
+    #[cfg(unix)]
+    use crate::ui_tests::{HomeGuard, mount_server, test_server};
+    use crate::ui_tests::{dirs, make_zip, open, pane_notice, serial};
 
-    use super::{copy_out_job, upload_job};
+    use super::copy_out_job;
+    #[cfg(unix)]
+    use super::upload_job;
 
     #[test]
     fn moving_archive_members_out_keeps_the_archive() {
