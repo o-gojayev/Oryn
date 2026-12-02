@@ -129,6 +129,7 @@ impl Workspace {
                     window,
                     cx,
                 );
+                self.select_stem(&name, cx);
             }
             Err(e) => self.report(format!("Could not paste: {e}"), cx),
         }

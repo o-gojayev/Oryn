@@ -114,6 +114,28 @@ fn the_grid_zooms_with_the_keys_and_stops_at_both_ends(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn grid_rows_are_spaced_evenly(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    for n in 0..40 {
+        std::fs::write(a.join(format!("f{n:02}.txt")), "x").unwrap();
+    }
+    let (window, _ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ViewGrid);
+    let mut tops: Vec<f32> = (0..24)
+        .map(|n| {
+            bounds_of(cx, window, leak(format!("row-f{n:02}.txt")))
+                .top()
+                .as_f32()
+        })
+        .collect();
+    tops.dedup();
+    let steps: Vec<f32> = tops.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(steps.len() >= 3, "{tops:?}");
+    assert!(steps.iter().all(|s| *s == 64.0 + 56.0 + 6.0), "{steps:?}");
+}
+
+#[gpui_kit::test]
 fn the_wheel_with_ctrl_zooms_the_grid_and_a_plain_wheel_does_not(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();

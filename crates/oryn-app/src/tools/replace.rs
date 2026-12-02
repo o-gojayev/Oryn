@@ -27,6 +27,13 @@ pub struct ReplaceTool {
 
 impl EventEmitter<ToolEvent> for ReplaceTool {}
 
+#[cfg(test)]
+impl ReplaceTool {
+    pub fn fields(&self) -> [Entity<InputState>; 3] {
+        [self.find.clone(), self.replace.clone(), self.glob.clone()]
+    }
+}
+
 impl ReplaceTool {
     pub fn new(ctx: &ToolContext, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let find = input("Find", window, cx, |t, _, cx| t.preview(cx));

@@ -2,6 +2,8 @@ use std::collections::HashSet;
 
 use regex::Regex;
 
+use crate::format::plural;
+
 pub trait Entry {
     fn base(&self) -> &str;
     fn is_dir(&self) -> bool;
@@ -166,7 +168,8 @@ impl Selection {
             }
         }
         Some(format!(
-            "Selected *.{ext}: {hit} file(s), {} total.",
+            "Selected *.{ext}: {}, {} total.",
+            plural(hit, "file"),
             self.bases.len()
         ))
     }
@@ -286,7 +289,7 @@ mod tests {
         let msg = sel.select_by_extension(&items, Some(&items[1])).unwrap();
         assert!(sel.contains("app.min.js") && sel.contains("bundle.min.js"));
         assert!(!sel.contains("folder.js"));
-        assert!(msg.starts_with("Selected *.js"));
+        assert_eq!(msg, "Selected *.js: 2 files, 2 total.");
     }
 
     #[test]

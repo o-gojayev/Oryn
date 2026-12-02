@@ -422,6 +422,11 @@ impl Workspace {
         &self.tabs[side][self.tab_ix[side]]
     }
 
+    #[cfg(test)]
+    pub fn active_for_test(&self) -> usize {
+        self.active
+    }
+
     fn active_pane(&self) -> &Entity<FilePane> {
         self.pane(self.active)
     }
