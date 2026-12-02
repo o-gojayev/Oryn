@@ -5418,6 +5418,8 @@ mod copy_contents;
 mod copy_path;
 mod eject;
 mod empty_folders;
+#[cfg(unix)]
+mod exact_names;
 mod flat_view;
 mod folder_sizes;
 mod folder_with_selection;
