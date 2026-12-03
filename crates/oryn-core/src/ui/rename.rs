@@ -1,5 +1,6 @@
 use regex::Regex;
 
+use crate::no_replace::rename_to_free_name;
 use crate::open_in::{explain, Budget, Need};
 
 use crate::tools::launch::Os;
@@ -283,10 +284,18 @@ struct Staged {
     new: String,
 }
 
-fn free_temp(dir: &std::path::Path, stamp: u32, i: usize) -> String {
+fn free_temp(
+    dir: &std::path::Path,
+    stamp: u32,
+    i: usize,
+    avoid: &std::collections::HashSet<String>,
+) -> String {
     (0..)
         .map(|n| format!(".oryn-rename-{stamp}-{i}-{n}"))
-        .find(|name| std::fs::symlink_metadata(dir.join(name)).is_err())
+        .find(|name| {
+            !avoid.contains(&name.to_lowercase())
+                && std::fs::symlink_metadata(dir.join(name)).is_err()
+        })
         .expect("an unused temporary name")
 }
 
@@ -296,19 +305,25 @@ fn stranded_message(message: String, stranded: &[(String, String)]) -> String {
     })
 }
 
-fn give_back(dir: &std::path::Path, staged: &[Staged], landed: usize) -> Vec<(String, String)> {
+type Mover<'a> = &'a dyn Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
+
+fn give_back(
+    dir: &std::path::Path,
+    staged: &[Staged],
+    landed: usize,
+    mv: Mover,
+) -> Vec<(String, String)> {
     let mut stranded = Vec::new();
     let mut back = Vec::new();
     for (i, s) in staged.iter().enumerate() {
-        if i >= landed || std::fs::rename(dir.join(&s.new), dir.join(&s.tmp)).is_ok() {
+        if i >= landed || mv(&dir.join(&s.new), &dir.join(&s.tmp)).is_ok() {
             back.push(s);
         } else {
             stranded.push((s.old.clone(), s.new.clone()));
         }
     }
     for s in back {
-        let taken = std::fs::symlink_metadata(dir.join(&s.old)).is_ok();
-        if taken || std::fs::rename(dir.join(&s.tmp), dir.join(&s.old)).is_err() {
+        if mv(&dir.join(&s.tmp), &dir.join(&s.old)).is_err() {
             stranded.push((s.old.clone(), s.tmp.clone()));
         }
     }
@@ -319,17 +334,29 @@ pub fn apply_plan(
     dir: &std::path::Path,
     planned: &[Planned],
 ) -> (Vec<(String, String)>, Option<String>) {
+    apply_plan_with(dir, planned, &rename_to_free_name)
+}
+
+fn apply_plan_with(
+    dir: &std::path::Path,
+    planned: &[Planned],
+    mv: Mover,
+) -> (Vec<(String, String)>, Option<String>) {
     if let Some(bad) = planned.iter().find(|p| p.problem.is_some()) {
         let e = format!("{}: {}", bad.new, bad.problem.unwrap_or("problem"));
         return (Vec::new(), Some(e));
     }
     let moves: Vec<&Planned> = planned.iter().filter(|p| p.old != p.new).collect();
     let stamp = std::process::id();
+    let avoid: std::collections::HashSet<String> = planned
+        .iter()
+        .flat_map(|p| [p.old.to_lowercase(), p.new.to_lowercase()])
+        .collect();
     let mut staged: Vec<Staged> = Vec::new();
     for (i, p) in moves.iter().enumerate() {
-        let tmp = free_temp(dir, stamp, i);
-        if let Err(e) = std::fs::rename(dir.join(&p.old), dir.join(&tmp)) {
-            let stranded = give_back(dir, &staged, 0);
+        let tmp = free_temp(dir, stamp, i, &avoid);
+        if let Err(e) = mv(&dir.join(&p.old), &dir.join(&tmp)) {
+            let stranded = give_back(dir, &staged, 0, mv);
             let text = format!("{}: {e}.", p.old);
             let text = explain(
                 &[(dir.join(&p.old).as_path(), Need::Change)],
@@ -349,15 +376,19 @@ pub fn apply_plan(
         .iter()
         .find(|p| std::fs::symlink_metadata(dir.join(&p.new)).is_ok())
     {
-        let stranded = give_back(dir, &staged, 0);
+        let stranded = give_back(dir, &staged, 0, mv);
         let taken = format!("\u{201c}{}\u{201d} already exists.", p.new);
         let message = stranded_message(taken, &stranded);
         return (stranded, Some(message));
     }
     for (landed, s) in staged.iter().enumerate() {
-        if let Err(e) = std::fs::rename(dir.join(&s.tmp), dir.join(&s.new)) {
-            let stranded = give_back(dir, &staged, landed);
-            let text = format!("{}: {e}.", s.old);
+        if let Err(e) = mv(&dir.join(&s.tmp), &dir.join(&s.new)) {
+            let stranded = give_back(dir, &staged, landed, mv);
+            let text = if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!("\u{201c}{}\u{201d} already exists.", s.new)
+            } else {
+                format!("{}: {e}.", s.old)
+            };
             let text = explain(
                 &[
                     (dir.join(&s.new).as_path(), Need::Change),
@@ -553,6 +584,109 @@ mod tests {
         assert!(apply_plan(tmp.path(), &missing).1.is_some());
     }
 
+    fn pair(old: &str, new: &str) -> Planned {
+        Planned {
+            old: old.into(),
+            new: new.into(),
+            problem: None,
+        }
+    }
+
+    fn read(dir: &std::path::Path, name: &str) -> String {
+        std::fs::read_to_string(dir.join(name)).unwrap()
+    }
+
+    fn plant_before(
+        dir: &std::path::Path,
+        name: &'static str,
+        content: &'static str,
+    ) -> impl Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()> {
+        let dir = dir.to_path_buf();
+        move |from, to| {
+            if to == dir.join(name) {
+                std::fs::write(to, content).unwrap();
+            }
+            rename_to_free_name(from, to)
+        }
+    }
+
+    #[test]
+    fn a_file_that_appears_on_a_new_name_during_the_batch_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "second").unwrap();
+        let planned = vec![pair("a.txt", "c.txt"), pair("b.txt", "d.txt")];
+        let mv = plant_before(tmp.path(), "d.txt", "intruder");
+        let (stranded, error) = apply_plan_with(tmp.path(), &planned, &mv);
+        assert!(stranded.is_empty());
+        assert_eq!(error.unwrap(), "\u{201c}d.txt\u{201d} already exists.");
+        assert_eq!(read(tmp.path(), "d.txt"), "intruder");
+        assert_eq!(read(tmp.path(), "a.txt"), "first");
+        assert_eq!(read(tmp.path(), "b.txt"), "second");
+        assert!(!tmp.path().join("c.txt").exists());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn a_file_that_appears_on_an_old_name_while_names_go_back_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "second").unwrap();
+        let planned = vec![pair("a.txt", "c.txt"), pair("b.txt", "d.txt")];
+        let late = plant_before(tmp.path(), "a.txt", "intruder");
+        let dir = tmp.path().to_path_buf();
+        let mv = move |from: &std::path::Path, to: &std::path::Path| {
+            if to == dir.join("d.txt") {
+                std::fs::write(to, "blocker").unwrap();
+            }
+            late(from, to)
+        };
+        let (stranded, error) = apply_plan_with(tmp.path(), &planned, &mv);
+        assert_eq!(stranded.len(), 1);
+        assert_eq!(stranded[0].0, "a.txt");
+        assert!(error.unwrap().contains("\"a.txt\" is now \".oryn-rename-"));
+        assert_eq!(read(tmp.path(), "a.txt"), "intruder");
+        assert_eq!(read(tmp.path(), &stranded[0].1), "first");
+        assert_eq!(read(tmp.path(), "b.txt"), "second");
+        assert_eq!(read(tmp.path(), "d.txt"), "blocker");
+    }
+
+    #[test]
+    fn a_new_name_that_looks_like_a_temporary_name_is_not_used_as_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "second").unwrap();
+        let looks = format!(".oryn-rename-{}-0-0", std::process::id());
+        let planned = vec![pair("a.txt", &looks), pair("b.txt", "c.txt")];
+        let (renamed, error) = apply_plan(tmp.path(), &planned);
+        assert_eq!(error, None);
+        assert_eq!(renamed.len(), 2);
+        assert_eq!(read(tmp.path(), &looks), "first");
+        assert_eq!(read(tmp.path(), "c.txt"), "second");
+    }
+
+    #[test]
+    fn an_old_name_that_looks_like_a_temporary_name_is_not_used_as_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let looks = format!(".oryn-rename-{}-1-0", std::process::id());
+        std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
+        std::fs::write(tmp.path().join(&looks), "second").unwrap();
+        let planned = vec![pair("a.txt", "x.txt"), pair(&looks, "y.txt")];
+        let (_, error) = apply_plan(tmp.path(), &planned);
+        assert_eq!(error, None);
+        assert_eq!(read(tmp.path(), "x.txt"), "first");
+        assert_eq!(read(tmp.path(), "y.txt"), "second");
+    }
+
+    #[test]
+    fn a_temporary_name_taken_on_disk_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let name = ".oryn-rename-7-0-0";
+        std::fs::write(tmp.path().join(name), "x").unwrap();
+        let avoid = std::collections::HashSet::new();
+        assert_eq!(free_temp(tmp.path(), 7, 0, &avoid), ".oryn-rename-7-0-1");
+    }
+
     #[test]
     fn numbered_names_count_up() {
         let taken = ["report (2).txt"];
@@ -598,7 +732,7 @@ mod tests {
             old: "a.txt".into(),
             new: "b.txt".into(),
         }];
-        assert!(give_back(tmp.path(), &staged, 1).is_empty());
+        assert!(give_back(tmp.path(), &staged, 1, &rename_to_free_name).is_empty());
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
             "one"
@@ -617,7 +751,7 @@ mod tests {
             new: "b.txt".into(),
         }];
         assert_eq!(
-            give_back(tmp.path(), &staged, 0),
+            give_back(tmp.path(), &staged, 0, &rename_to_free_name),
             [("a.txt".to_string(), "t0".to_string())]
         );
         assert_eq!(
@@ -639,7 +773,7 @@ mod tests {
             new: "b.txt".into(),
         }];
         assert_eq!(
-            give_back(tmp.path(), &staged, 1),
+            give_back(tmp.path(), &staged, 1, &rename_to_free_name),
             [("a.txt".to_string(), "b.txt".to_string())]
         );
     }
@@ -655,7 +789,7 @@ mod tests {
             new: "b.txt".into(),
         }];
         assert_eq!(
-            give_back(tmp.path(), &staged, 0),
+            give_back(tmp.path(), &staged, 0, &rename_to_free_name),
             [(long, "t0".to_string())]
         );
     }

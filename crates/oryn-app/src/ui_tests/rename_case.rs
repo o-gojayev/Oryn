@@ -135,3 +135,34 @@ fn a_link_whose_target_is_gone_can_be_renamed(cx: &mut TestAppContext) {
     assert_eq!(dialog_kind_of(cx, &ws), None);
     assert_eq!(listed(&a), ["gone renamed", "notes.txt"]);
 }
+
+#[cfg(any(target_os = "macos", windows))]
+#[gpui_kit::test]
+fn a_case_only_rename_works_next_to_a_hard_link_of_the_file(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::hard_link(a.join("notes.txt"), a.join("twin.txt")).unwrap();
+    if !a.join("NOTES.TXT").exists() {
+        return;
+    }
+    let (window, ws) = open(cx, &a, &b);
+    rename_to(cx, window, &ws, "notes.txt", "NOTES.TXT");
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(listed(&a), ["NOTES.TXT", "twin.txt"]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_name_of_a_hard_link_of_the_file_is_refused(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::hard_link(a.join("notes.txt"), a.join("twin.txt")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    rename_to(cx, window, &ws, "notes.txt", "twin.txt");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("rename"));
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some("\u{201c}twin.txt\u{201d} already exists.")
+    );
+    assert_eq!(listed(&a), ["notes.txt", "twin.txt"]);
+}
