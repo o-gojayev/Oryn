@@ -43,6 +43,8 @@ use crate::size_store::SizeStore;
 use crate::theme::{Palette, black_alpha, hex, palette, tag_color, with_alpha};
 use crate::view_store::ViewStore;
 
+mod keys;
+
 mod selection;
 
 mod thumbs;
@@ -1016,14 +1018,6 @@ impl FilePane {
         cx.notify();
     }
 
-    fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
-        self.zoom(1, cx);
-    }
-
-    fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
-        self.zoom(-1, cx);
-    }
-
     fn tile_min(&self) -> f32 {
         f32::from(self.icon) + TILE_SIDE
     }
@@ -1087,19 +1081,6 @@ impl FilePane {
         cx.notify();
     }
 
-    fn invert_selection(&mut self, _: &InvertSelection, _: &mut Window, cx: &mut Context<Self>) {
-        let (rows, selection) = self.marks_mut();
-        let text = selection.invert(rows);
-        self.reset_anchor();
-        self.report(text, cx);
-    }
-
-    fn clear_selection(&mut self, _: &ClearSelection, _: &mut Window, cx: &mut Context<Self>) {
-        let text = self.marks_mut().1.clear();
-        self.reset_anchor();
-        self.report(text, cx);
-    }
-
     pub fn set_filter(&mut self, text: &str, cx: &mut Context<Self>) {
         if self.filter == text {
             return;
@@ -1150,26 +1131,6 @@ impl FilePane {
         cx.notify();
     }
 
-    fn on_type_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let m = ev.keystroke.modifiers;
-        if m.control || m.platform || m.alt {
-            return;
-        }
-        let typed = ev
-            .keystroke
-            .key_char
-            .as_deref()
-            .and_then(|s| s.chars().next())
-            .filter(|c| !c.is_control() && *c != ' ');
-        if let Some(c) = typed {
-            self.type_char(c, cx);
-        }
-    }
-
-    fn type_space(&mut self, _: &TypeSpace, _: &mut Window, cx: &mut Context<Self>) {
-        self.type_char(' ', cx);
-    }
-
     fn render_type_badge(&self, p: &Palette) -> impl IntoElement {
         let miss = self.type_miss;
         div()
@@ -1201,184 +1162,6 @@ impl FilePane {
                 p.text_strong
             })
             .child(SharedString::from(self.type_buf.text().to_string()))
-    }
-
-    fn walk(&mut self, step: Step, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_type(cx);
-        if !extend {
-            step(self, window, cx);
-            self.reset_anchor();
-            return;
-        }
-        let from = self.active_cursor();
-        step(self, window, cx);
-        let target = self.active_cursor();
-        self.pick(from, target, PickMode::Extend);
-        self.notice = None;
-        cx.notify();
-    }
-
-    fn step_up(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.view == ViewMode::Columns {
-            return self.col_step(-1, cx);
-        }
-        let step = self.vertical_step();
-        if self.cursor >= step {
-            self.set_cursor(self.cursor - step, cx);
-        }
-    }
-
-    fn step_down(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.view == ViewMode::Columns {
-            return self.col_step(1, cx);
-        }
-        let step = self.vertical_step();
-        if self.cursor + step < self.rows.len() {
-            self.set_cursor(self.cursor + step, cx);
-        }
-    }
-
-    fn step_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        match self.view {
-            ViewMode::Grid => self.set_cursor(self.cursor.saturating_sub(1), cx),
-            ViewMode::Columns => self.col_left(cx),
-            ViewMode::List => {}
-        }
-    }
-
-    fn step_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        match self.view {
-            ViewMode::Grid => self.set_cursor(self.cursor + 1, cx),
-            ViewMode::Columns => self.col_right(cx),
-            ViewMode::List => {}
-        }
-    }
-
-    fn step_page_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.page_rows(window);
-        if self.view == ViewMode::Columns {
-            return self.col_step(-(n as isize), cx);
-        }
-        self.set_cursor(self.cursor.saturating_sub(n), cx);
-    }
-
-    fn step_page_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.page_rows(window);
-        if self.view == ViewMode::Columns {
-            return self.col_step(n as isize, cx);
-        }
-        self.set_cursor(self.cursor + n, cx);
-    }
-
-    fn step_home(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.view == ViewMode::Columns {
-            return self.col_select(self.col_ix, 0, cx);
-        }
-        self.set_cursor(0, cx);
-    }
-
-    fn step_end(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        if self.view == ViewMode::Columns {
-            return self.col_select(self.col_ix, self.col_len(), cx);
-        }
-        self.set_cursor(usize::MAX, cx);
-    }
-
-    fn move_up(&mut self, _: &MoveUp, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_up, false, w, cx);
-    }
-
-    fn move_down(&mut self, _: &MoveDown, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_down, false, w, cx);
-    }
-
-    fn move_left(&mut self, _: &MoveLeft, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_left, false, w, cx);
-    }
-
-    fn move_right(&mut self, _: &MoveRight, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_right, false, w, cx);
-    }
-
-    fn page_up(&mut self, _: &PageUp, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_page_up, false, w, cx);
-    }
-
-    fn page_down(&mut self, _: &PageDown, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_page_down, false, w, cx);
-    }
-
-    fn home(&mut self, _: &MoveHome, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_home, false, w, cx);
-    }
-
-    fn end(&mut self, _: &MoveEnd, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_end, false, w, cx);
-    }
-
-    fn select_up(&mut self, _: &SelectUp, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_up, true, w, cx);
-    }
-
-    fn select_down(&mut self, _: &SelectDown, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_down, true, w, cx);
-    }
-
-    fn select_left(&mut self, _: &SelectLeft, w: &mut Window, cx: &mut Context<Self>) {
-        if self.view == ViewMode::Grid {
-            self.walk(Self::step_left, true, w, cx);
-        }
-    }
-
-    fn select_right(&mut self, _: &SelectRight, w: &mut Window, cx: &mut Context<Self>) {
-        if self.view == ViewMode::Grid {
-            self.walk(Self::step_right, true, w, cx);
-        }
-    }
-
-    fn select_page_up(&mut self, _: &SelectPageUp, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_page_up, true, w, cx);
-    }
-
-    fn select_page_down(&mut self, _: &SelectPageDown, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_page_down, true, w, cx);
-    }
-
-    fn select_home(&mut self, _: &SelectHome, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_home, true, w, cx);
-    }
-
-    fn select_end(&mut self, _: &SelectEnd, w: &mut Window, cx: &mut Context<Self>) {
-        self.walk(Self::step_end, true, w, cx);
-    }
-
-    fn toggle_mark(&mut self, _: &ToggleMark, w: &mut Window, cx: &mut Context<Self>) {
-        let at = self.active_cursor();
-        if let Some(scope) = self.scope() {
-            scope.selection.toggle_at(scope.rows, at);
-        }
-        self.notice = None;
-        self.walk(Self::step_down, false, w, cx);
-        cx.notify();
-    }
-
-    fn mark_all(&mut self, _: &MarkAll, _: &mut Window, cx: &mut Context<Self>) {
-        let (rows, selection) = self.marks_mut();
-        let sum = selection.summary(rows);
-        if sum.sel_count == sum.total_files + sum.total_dirs {
-            selection.deselect_all(rows);
-        } else {
-            selection.select_all(rows);
-        }
-        self.reset_anchor();
-        cx.notify();
-    }
-
-    fn open_entry(&mut self, _: &OpenEntry, _: &mut Window, cx: &mut Context<Self>) {
-        if self.view == ViewMode::Columns {
-            return self.col_open(cx);
-        }
-        self.open_at(self.cursor, cx);
     }
 
     fn header_cell(
