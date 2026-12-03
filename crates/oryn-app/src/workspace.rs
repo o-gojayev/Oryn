@@ -2274,6 +2274,12 @@ impl Workspace {
             let on = show_preview && i == active;
             pane.update(cx, |p, cx| p.set_preview_shown(on, cx));
         }
+        for i in 0..2 {
+            let bar = self.settings.selection_bar && i == active;
+            self.pane(i)
+                .clone()
+                .update(cx, |p, cx| p.set_selection_bar(bar, cx));
+        }
 
         div()
             .id("workspace")

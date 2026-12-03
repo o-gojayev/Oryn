@@ -32,6 +32,7 @@ enum Toggle {
     Dimensions,
     Length,
     Preview,
+    SelectionBar,
 }
 
 pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
@@ -42,7 +43,7 @@ pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
     "List files and folders whose names start with a dot."
 };
 
-const TOGGLES: [(Toggle, Section, &str, &str, &str); 14] = [
+const TOGGLES: [(Toggle, Section, &str, &str, &str); 15] = [
     (
         Toggle::ShowHidden,
         Section::Files,
@@ -126,6 +127,13 @@ const TOGGLES: [(Toggle, Section, &str, &str, &str); 14] = [
         "settings-preview",
         "Preview panel",
         "Shows the selected file on the right.",
+    ),
+    (
+        Toggle::SelectionBar,
+        Section::Look,
+        "settings-selection-bar",
+        "Selection bar",
+        "Shows cut, copy and delete under the files.",
     ),
     (
         Toggle::Spring,
@@ -262,6 +270,7 @@ impl Workspace {
             Toggle::Dimensions => self.settings.show_dimensions,
             Toggle::Length => self.settings.show_length,
             Toggle::Preview => self.preview_panel,
+            Toggle::SelectionBar => self.settings.selection_bar,
         }
     }
 
@@ -288,6 +297,7 @@ impl Workspace {
             }
             Toggle::Sidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
             Toggle::Preview => self.toggle_preview_panel(&TogglePreviewPanel, window, cx),
+            Toggle::SelectionBar => self.settings.selection_bar = !self.settings.selection_bar,
             Toggle::StartOnHome => self.settings.start_on_home = !self.settings.start_on_home,
             Toggle::FolderSizes => {
                 let on = !self.settings.auto_folder_sizes;
