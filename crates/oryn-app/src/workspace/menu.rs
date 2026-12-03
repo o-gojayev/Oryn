@@ -329,7 +329,7 @@ fn type_entries(picked: &[FileType]) -> Vec<Entry> {
             ToggleTypeImages,
         ),
         item(
-            mark(on(FileType::Videos), "oryn/file-media"),
+            mark(on(FileType::Videos), "play"),
             "Videos",
             "",
             ToggleTypeVideos,
