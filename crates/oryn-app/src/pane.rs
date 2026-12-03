@@ -194,6 +194,8 @@ pub enum PaneEvent {
     Opened(PathBuf),
     OpenedFile(PathBuf),
     OpenTab(PathBuf),
+    Back,
+    Forward,
 }
 
 #[derive(Clone)]
@@ -898,7 +900,8 @@ impl FilePane {
         }
         if matches!(self.order.field, SortField::Dimensions | SortField::Length) {
             let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-            self.apply_filter(current.as_deref(), cx);
+            self.arrange_in_place(current.as_deref());
+            self.reset_columns(cx);
         }
         cx.notify();
     }
@@ -1188,7 +1191,8 @@ impl FilePane {
             }
             if self.order.field == SortField::Size {
                 let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-                self.apply_filter(current.as_deref(), cx);
+                self.arrange_in_place(current.as_deref());
+                self.reset_columns(cx);
             }
             cx.notify();
         }
@@ -1338,7 +1342,26 @@ impl FilePane {
         self.pending.as_deref().unwrap_or(&self.path)
     }
 
+    fn arrange_in_place(&mut self, keep: Option<&str>) {
+        let anchor = self
+            .marker
+            .anchor()
+            .and_then(|i| self.rows.get(i))
+            .map(|r| r.name.clone());
+        self.arrange_rows(keep);
+        let anchor = anchor.and_then(|n| self.rows.iter().position(|r| r.name == n));
+        self.marker.move_anchor(anchor);
+    }
+
     fn apply_filter(&mut self, focus_name: Option<&str>, cx: &mut Context<Self>) {
+        self.arrange_rows(focus_name);
+        self.marker.reset();
+        self.scroll
+            .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
+        self.reset_columns(cx);
+    }
+
+    fn arrange_rows(&mut self, focus_name: Option<&str>) {
         let order = arrange(
             &self.all_rows,
             &self.filter,
@@ -1353,10 +1376,6 @@ impl FilePane {
         self.cursor = focus_name
             .and_then(|n| self.rows.iter().position(|r| r.name.as_ref() == n))
             .unwrap_or(0);
-        self.marker.reset();
-        self.scroll
-            .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
-        self.reset_columns(cx);
     }
 
     pub fn toggle_type(&mut self, kind: FileType, cx: &mut Context<Self>) {
@@ -1964,11 +1983,13 @@ impl FilePane {
                 }
                 rows.extend(items);
                 self.all_rows = rows;
+                self.error = None;
                 self.apply_cached_sizes(cx);
                 self.apply_cached_media(cx);
                 self.selection.retain(&self.all_rows);
+                self.marker.retain(&self.all_rows);
                 let old = self.cursor;
-                self.apply_filter(keep.as_deref(), cx);
+                self.arrange_in_place(keep.as_deref());
                 let found = keep
                     .as_deref()
                     .is_some_and(|k| self.rows.iter().any(|r| r.name.as_ref() == k));
@@ -1976,7 +1997,11 @@ impl FilePane {
                     self.cursor = old.min(self.rows.len() - 1);
                     self.scroll
                         .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
+                } else if focus.is_some() {
+                    self.scroll
+                        .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
                 }
+                self.reset_columns(cx);
             }
             Err(err) => self.error = Some(format!("Can't open this folder: {err}").into()),
         }
@@ -3604,6 +3629,20 @@ impl Render for FilePane {
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     cx.emit(PaneEvent::ContextMenu(ev.position, false));
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PaneEvent::Back);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PaneEvent::Forward);
                 }),
             )
             .drag_over::<DragItem>(|s, _, _, cx| {

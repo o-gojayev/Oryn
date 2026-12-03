@@ -424,6 +424,8 @@ impl Workspace {
                 self.remember_path(path, RecentKind::File, Reason::Opened)
             }
             PaneEvent::OpenTab(path) => self.open_background_tab(path.clone(), window, cx),
+            PaneEvent::Back => self.navigate_history(false, window, cx),
+            PaneEvent::Forward => self.navigate_history(true, window, cx),
             PaneEvent::ContextMenu(position, on_item) => {
                 let ctx = self.menu_ctx(pane, *on_item, cx);
                 self.show_menu(*position, entries(&ctx), window, cx);

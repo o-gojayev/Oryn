@@ -10,10 +10,10 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::disk_space::DiskSpace;
 use oryn_core::eject::ejectable;
-use oryn_core::format::fmt_size;
+use oryn_core::format::{fmt_size, plural};
 use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::Settings;
-use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label};
+use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label, volume_label_parts};
 use oryn_core::tools::launch::Os;
 
 use crate::actions::*;
@@ -79,6 +79,8 @@ pub struct Workspace {
     clipboard: Option<(oryn_core::batch::BatchKind, Vec<PathBuf>)>,
     journal: oryn_core::undo::Journal,
     info_task: Option<Task<()>>,
+    save_timer: Option<Task<()>>,
+    unsaved_window_place: bool,
     tabs: [Vec<Entity<FilePane>>; 2],
     tab_ix: [usize; 2],
     view: ViewMode,
@@ -126,6 +128,9 @@ pub struct Workspace {
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
     drag_armed: bool,
     hold: Option<Task<()>>,
+    quitting: bool,
+    #[cfg(test)]
+    quit_asked: bool,
 }
 
 struct Place {
@@ -175,6 +180,23 @@ fn system_drive() -> Place {
     }
 }
 
+fn folder_title(title: SharedString) -> Stateful<Div> {
+    div()
+        .id("folder-title")
+        .debug_selector(|| "folder-title".into())
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .child(title)
+}
+
+fn crumb_link(i: usize, label: &str) -> Stateful<Div> {
+    div()
+        .id(("crumb", i))
+        .debug_selector(move || format!("crumb-{i}"))
+        .role(Role::Link)
+        .aria_label(label.to_string())
+}
+
 fn crumbs(path: &Path, home: &Path, root_label: &str) -> Vec<(String, PathBuf)> {
     use std::path::Component;
     let mut out = Vec::new();
@@ -200,6 +222,29 @@ fn crumbs(path: &Path, home: &Path, root_label: &str) -> Vec<(String, PathBuf)> 
         }
     }
     out
+}
+
+pub(crate) fn drive_text(i: usize, v: &Volume, os: Os) -> Div {
+    let (name, letter) = volume_label_parts(v, os);
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .debug_selector(move || format!("drive-name-{i}"))
+                .child(name),
+        )
+        .when(!letter.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .debug_selector(move || format!("drive-letter-{i}"))
+                    .child(letter),
+            )
+        })
 }
 
 fn disk_usage(space: DiskSpace, p: &Palette) -> Div {
@@ -291,6 +336,24 @@ impl Workspace {
         let focus = l.read(cx).focus.clone();
         window.focus(&focus, cx);
         let check = settings.check_updates;
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let last = this.settings.window.clone();
+            this.settings.window = crate::window_place::place_of(window, cx).or(last);
+            this.unsaved_window_place = true;
+            this.save_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                this.update(cx, |this, _| this.flush_window_place()).ok();
+            }));
+        })
+        .detach();
+        cx.on_app_quit(|this, _| {
+            this.flush_window_place();
+            async {}
+        })
+        .detach();
+        cx.on_release(|this, _| this.flush_window_place()).detach();
         let mut this = Self {
             favorites: oryn_core::favorites::Favorites::load(&home_dir()),
             bookmarks: oryn_core::bookmarks::Bookmarks::load(),
@@ -300,6 +363,8 @@ impl Workspace {
             clipboard: None,
             journal: Default::default(),
             info_task: None,
+            save_timer: None,
+            unsaved_window_place: false,
             tabs: [vec![l], vec![r]],
             tab_ix: [0, 0],
             view,
@@ -347,11 +412,20 @@ impl Workspace {
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
             drag_armed: false,
             hold: None,
+            quitting: false,
+            #[cfg(test)]
+            quit_asked: false,
         };
         if std::env::var_os("ORYN_NO_WATCH").is_none() {
             this.watch = Some(Self::start_watch(cx));
             this._volumes_task = Some(Self::start_volumes(cx));
         }
+        let closing = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            closing
+                .update(cx, |ws, cx| ws.close_requested(window, cx))
+                .unwrap_or(true)
+        });
         this.restore_pinned(window, cx);
         if this.settings.start_on_home {
             this.open_tool(ToolKind::Home, window, cx);
@@ -732,6 +806,16 @@ impl Workspace {
         self.focus_pane(self.active, window, cx);
     }
 
+    fn navigate_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_pane(window, cx, |p, cx| {
+            if forward {
+                p.go_forward(cx)
+            } else {
+                p.go_back(cx)
+            }
+        });
+    }
+
     fn section_header(
         &self,
         key: &'static str,
@@ -805,10 +889,22 @@ impl Workspace {
         selected: bool,
         p: &Palette,
     ) -> Stateful<Div> {
+        let text = div().flex_1().min_w_0().truncate().child(label.clone());
+        Self::sidebar_row(id, label, lead, text, selected, p)
+    }
+
+    fn sidebar_row(
+        id: impl Into<ElementId>,
+        label: SharedString,
+        lead: AnyElement,
+        text: Div,
+        selected: bool,
+        p: &Palette,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .role(Role::Link)
-            .aria_label(label.clone())
+            .aria_label(label)
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -825,7 +921,7 @@ impl Workspace {
             .when(!selected, |d| d.hover(|s| s.bg(white_alpha(0.05))))
             .cursor_pointer()
             .child(lead)
-            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(text)
     }
 
     fn volume_rows(&self, current: &Path, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -838,10 +934,11 @@ impl Workspace {
                 let middle = v.mount.clone();
                 let menu_for = v.mount.clone();
                 let eject_for = v.mount.clone();
-                let row = Self::sidebar_item(
+                let row = Self::sidebar_row(
                     ("drive", i),
                     volume_label(v, os).into(),
                     icon(volume_icon(v), 16.0, p.accent).into_any_element(),
+                    drive_text(i, v, os),
                     current == v.mount,
                     p,
                 )
@@ -890,6 +987,12 @@ impl Workspace {
                 ]
             })
             .collect()
+    }
+
+    fn flush_window_place(&mut self) {
+        if std::mem::take(&mut self.unsaved_window_place) {
+            self.settings.save();
+        }
     }
 
     fn start_volumes(cx: &mut Context<Self>) -> Task<()> {
@@ -1168,8 +1271,6 @@ impl Workspace {
             .child(
                 div()
                     .id("sidebar-scroll")
-                    .flex()
-                    .flex_col()
                     .flex_1()
                     .overflow_y_scroll()
                     .px(px(8.0))
@@ -1435,17 +1536,13 @@ impl Workspace {
                 )
             })
             .child(
-                div()
-                    .id("folder-title")
-                    .debug_selector(|| "folder-title".into())
-                    .role(Role::Heading)
+                folder_title(title.clone())
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(18.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(p.text_strong)
-                    .child(title.clone()),
+                    .text_color(p.text_strong),
             )
             .child(self.render_tabs(p, cx))
             .when_some(self.update.clone(), |d, rel| {
@@ -1861,10 +1958,7 @@ impl Workspace {
                 let armed = armed_target.as_deref() == Some(target.as_path());
                 let watch = target.clone();
                 out.push(
-                    div()
-                        .id(("crumb", i))
-                        .debug_selector(move || format!("crumb-{i}"))
-                        .role(Role::Link)
+                    crumb_link(i, &label)
                         .relative()
                         .px(px(6.0))
                         .py(px(2.0))
@@ -2002,16 +2096,12 @@ impl Workspace {
             notice.to_string()
         } else if n > 0 {
             format!("{n} of {total} selected ({}){note}", fmt_size(Some(bytes)))
-        } else if let Some(all) = pane.type_filter_total() {
-            format!(
-                "{total} of {all} items \u{2014} {}{note}",
-                fmt_size(Some(total_bytes))
-            )
         } else {
-            format!(
-                "{total} items \u{2014} {}{note}",
-                fmt_size(Some(total_bytes))
-            )
+            let count = match pane.type_filter_total() {
+                Some(all) if all != 1 => format!("{total} of {all} items"),
+                _ => plural(total, "item"),
+            };
+            format!("{count} \u{2014} {}{note}", fmt_size(Some(total_bytes)))
         }
     }
 
@@ -2030,10 +2120,19 @@ impl Workspace {
             .bg(p.bg)
             .text_size(px(11.5))
             .text_color(p.text_muted)
-            .child(div().flex_1().child(left))
+            .child(
+                div().flex_1().min_w_0().child(
+                    div()
+                        .truncate()
+                        .debug_selector(|| "status-left".into())
+                        .child(left),
+                ),
+            )
             .child(
                 div()
                     .id("status-term")
+                    .debug_selector(|| "status-term".into())
+                    .flex_none()
                     .role(Role::Button)
                     .aria_label("Toggle terminal")
                     .flex()
@@ -2063,7 +2162,12 @@ impl Workspace {
                     .justify_end()
                     .min_w_0()
                     .text_color(p.text_dim)
-                    .child(div().truncate().child(path)),
+                    .child(
+                        div()
+                            .truncate()
+                            .debug_selector(|| "status-path".into())
+                            .child(path),
+                    ),
             )
     }
 }
@@ -2100,6 +2204,14 @@ impl Workspace {
             .role(Role::Application)
             .aria_label("Oryn")
             .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.end_spring(cx)))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _: &MouseDownEvent, w, cx| this.navigate_history(false, w, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _: &MouseDownEvent, w, cx| this.navigate_history(true, w, cx)),
+            )
             .on_action(cx.listener(Self::switch_pane))
             .on_action(cx.listener(Self::toggle_panes))
             .on_action(
@@ -2219,7 +2331,7 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &ShowSftp, w, cx| this.open_tool(ToolKind::Sftp, w, cx)),
             )
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &Quit, w, cx| this.request_quit(w, cx)))
             .on_action(cx.listener(Self::add_favorite))
             .on_action(cx.listener(Self::add_bookmark))
             .on_action(cx.listener(Self::rename_saved_search))
@@ -2307,6 +2419,30 @@ impl Workspace {
             .children(self.render_quick(cx))
             .children(self.render_menu(&p, cx))
             .children(self.render_dialog(&p, cx))
+    }
+}
+
+#[cfg(test)]
+mod spoken_name_tests {
+    use super::{crumb_link, folder_title};
+    use gpui_kit::{Div, Element, Role, Stateful};
+
+    fn spoken(element: Stateful<Div>) -> Option<String> {
+        let mut node = accesskit::Node::new(element.a11y_role().unwrap_or(Role::Unknown));
+        element.write_a11y_info(&mut node);
+        node.label().map(str::to_string)
+    }
+
+    #[test]
+    fn a_path_part_is_read_by_its_text() {
+        let name = spoken(crumb_link(2, "Documents"));
+        assert_eq!(name.as_deref(), Some("Documents"));
+    }
+
+    #[test]
+    fn the_folder_title_is_read_by_the_folder_name() {
+        let name = spoken(folder_title("Projects".into()));
+        assert_eq!(name.as_deref(), Some("Projects"));
     }
 }
 
