@@ -103,7 +103,7 @@ fn middle_click_on_a_row_that_is_gone_does_nothing(cx: &mut TestAppContext) {
         });
         let mut v = VisualTestContext::from_window(window, cx);
         v.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
-        assert_eq!(tab_paths(cx, &ws), [root.clone()]);
+        assert_eq!(tab_paths(cx, &ws), std::slice::from_ref(&root));
     }
 }
 
