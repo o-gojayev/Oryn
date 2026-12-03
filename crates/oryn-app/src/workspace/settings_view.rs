@@ -1,20 +1,22 @@
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::scale::px;
 
 use oryn_core::media_columns::MediaColumn;
-use oryn_core::settings::{RowHeight, ThemeChoice, UI_SCALES};
+use oryn_core::settings::{RowHeight, ThemeChoice};
 use oryn_core::settings_sections::{Section, matches};
-use oryn_core::spring::Delay;
 use oryn_core::ui::arrange::FoldersOnTop;
 
 use super::Workspace;
 use crate::actions::*;
 use crate::pane::ViewMode;
-use crate::scrollbar::{Scroll, Scrollbar, Step};
-use crate::theme::{OrynTheme, Palette, TRAYS, black_alpha, hex, with_alpha};
+use crate::scrollbar::{Scroll, Step};
+use crate::theme::{OrynTheme, Palette};
+
+mod choices;
+mod chrome;
+mod toggles;
 
 #[derive(Clone, Copy)]
 enum Toggle {
@@ -446,807 +448,82 @@ impl Workspace {
         let scroll: Scroll = self.settings_scroll.clone();
         let query = self.settings_query(cx).trim().to_string();
         let searching = !query.is_empty();
-        let current = cx.try_global::<OrynTheme>().map(|t| t.tray).unwrap_or(0) % TRAYS.len();
-        let section = |label: &'static str| {
-            div()
-                .mb(px(8.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text_muted)
-                .child(label.to_uppercase())
-        };
-        let rule = |sel: &'static str| {
-            div()
-                .debug_selector(move || sel.into())
-                .flex_none()
-                .h(px(1.0))
-                .bg(p.ink(0.1))
-        };
-        let theme_choice = self.settings.theme;
-        let theme_modes = [
-            (ThemeChoice::Light, "Light"),
-            (ThemeChoice::Dark, "Dark"),
-            (ThemeChoice::System, "System"),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(ix, (choice, label))| {
-            let on = theme_choice == choice;
-            let handle = self.theme_focus[ix].clone().tab_stop(on);
-            div()
-                .id(("theme", ix))
-                .debug_selector(move || format!("theme-{}", label.to_lowercase()))
-                .track_focus(&handle)
-                .role(Role::RadioButton)
-                .aria_label(label)
-                .aria_selected(on)
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py(px(5.0))
-                .rounded(px(6.0))
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .text_color(if on { p.on_accent } else { p.text })
-                .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    w.focus(&this.theme_focus[ix], cx);
-                    this.pick_theme(choice, cx)
-                }))
-                .child(label)
-        });
-        let row_height = self.settings.row_height;
-        let row_height_modes = [
-            (RowHeight::Compact, "Compact"),
-            (RowHeight::Normal, "Normal"),
-            (RowHeight::Roomy, "Roomy"),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(ix, (choice, label))| {
-            let on = row_height == choice;
-            let handle = self.row_height_focus[ix].clone().tab_stop(on);
-            div()
-                .id(("row-height", ix))
-                .debug_selector(move || format!("row-height-{}", label.to_lowercase()))
-                .track_focus(&handle)
-                .role(Role::RadioButton)
-                .aria_label(label)
-                .aria_selected(on)
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py(px(5.0))
-                .rounded(px(6.0))
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .text_color(if on { p.on_accent } else { p.text })
-                .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    w.focus(&this.row_height_focus[ix], cx);
-                    this.pick_row_height(choice, cx)
-                }))
-                .child(label)
-        });
-        let swatches = TRAYS.iter().enumerate().map(|(ix, tray)| {
-            let on = ix == current;
-            let c = hex(tray.accent);
-            div()
-                .id(("tray", ix))
-                .debug_selector(move || format!("tray-{ix}"))
-                .role(Role::RadioButton)
-                .aria_label(tray.name)
-                .aria_selected(on)
-                .tab_stop(true)
-                .flex()
-                .flex_col()
-                .items_center()
-                .gap(px(6.0))
-                .w(px(72.0))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_tray(ix, cx)))
-                .child(
-                    div()
-                        .size(px(30.0))
-                        .rounded_full()
-                        .bg(c)
-                        .border_2()
-                        .border_color(if on {
-                            hex(0xffffff)
-                        } else {
-                            with_alpha(c, 0.4)
-                        })
-                        .shadow(vec![BoxShadow {
-                            color: with_alpha(c, if on { 0.55 } else { 0.25 }),
-                            offset: point(px(0.0), px(3.0)),
-                            blur_radius: px(10.0),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }]),
-                )
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_center()
-                        .text_color(if on { p.text_strong } else { p.text_muted })
-                        .child(tray.name),
-                )
-        });
-        let views = [
-            (ViewMode::List, "List"),
-            (ViewMode::Grid, "Grid"),
-            (ViewMode::Columns, "Columns"),
-        ]
-        .into_iter()
-        .map(|(mode, label)| {
-            let on = self.view == mode;
-            div()
-                .id(SharedString::from(format!("view-{label}")))
-                .role(Role::RadioButton)
-                .aria_label(label)
-                .aria_selected(on)
-                .tab_stop(true)
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py(px(5.0))
-                .rounded(px(6.0))
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .text_color(if on { p.on_accent } else { p.text })
-                .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
-                .on_click(cx.listener(move |this, _, w, cx| this.pick_view(mode, w, cx)))
-                .child(label)
-        });
-        let folder_modes = [
-            (FoldersOnTop::Always, "Always"),
-            (FoldersOnTop::ExceptDate, "Except by date"),
-            (FoldersOnTop::Never, "Never"),
-        ]
-        .into_iter()
-        .map(|(mode, label)| {
-            let on = self.settings.folders_on_top == mode;
-            div()
-                .id(SharedString::from(format!("folders-{label}")))
-                .debug_selector(move || format!("folders-{label}"))
-                .role(Role::RadioButton)
-                .aria_label(label)
-                .aria_selected(on)
-                .tab_stop(true)
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py(px(5.0))
-                .rounded(px(6.0))
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .text_color(if on { p.on_accent } else { p.text })
-                .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
-                .on_click(cx.listener(move |this, _, _, cx| this.set_folders_on_top(mode, cx)))
-                .child(label)
-        });
-        let scales = UI_SCALES.into_iter().map(|percent| {
-            let on = self.settings.ui_scale == percent;
-            div()
-                .id(("scale", usize::from(percent)))
-                .debug_selector(move || format!("settings-scale-{percent}"))
-                .role(Role::RadioButton)
-                .aria_label(format!("{percent}%"))
-                .aria_selected(on)
-                .tab_stop(true)
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py(px(5.0))
-                .rounded(px(6.0))
-                .text_size(px(12.5))
-                .cursor_pointer()
-                .text_color(if on { p.on_accent } else { p.text })
-                .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
-                .on_click(cx.listener(move |this, _, w, cx| this.pick_scale(percent, w, cx)))
-                .child(format!("{percent}%"))
-        });
-        let spring_on = self.settings.spring_loading;
-        let delays = Delay::ALL.into_iter().map(|delay| {
-            let on = self.settings.spring_delay == delay;
-            let label = delay.label();
-            div()
-                .id(SharedString::from(format!("spring-delay-{label}")))
-                .debug_selector(move || format!("spring-delay-{label}"))
-                .role(Role::RadioButton)
-                .aria_label(label)
-                .aria_selected(on)
-                .tab_stop(true)
-                .flex_1()
-                .flex()
-                .justify_center()
-                .py(px(5.0))
-                .rounded(px(6.0))
-                .text_size(px(12.5))
-                .text_color(if on { p.on_accent } else { p.text })
-                .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
-                .when(spring_on, |d| {
-                    d.cursor_pointer().on_click(
-                        cx.listener(move |this, _, _, cx| this.set_spring(true, delay, cx)),
-                    )
-                })
-                .child(label)
-        });
-        let group = div()
-            .id("spring-delay-group")
-            .debug_selector(|| "spring-delay-group".into())
-            .role(Role::RadioGroup)
-            .aria_label(DELAY_TITLE)
-            .test_support()
-            .flex()
-            .flex_col()
-            .pb(px(8.0))
-            .when(!spring_on, |d| d.opacity(0.5))
-            .child(
-                div()
-                    .mt(px(4.0))
-                    .flex()
-                    .p(px(2.0))
-                    .gap(px(2.0))
-                    .rounded(px(8.0))
-                    .bg(p.ink(0.06))
-                    .children(delays),
-            )
-            .child(
-                div()
-                    .mt(px(6.0))
-                    .text_size(px(11.5))
-                    .text_color(p.text_muted)
-                    .child("How long to hold a drag over a folder before it opens: 0.4, 0.7 or 1.2 seconds."),
-            );
-        let editor = if self.settings.editor.trim().is_empty() {
-            "System text editor".to_string()
+        let controls = settings_controls(self, p, cx);
+        let body = visible_body(controls, p, self.settings_section, &query, searching);
+        Some(chrome::overlay(
+            self, p, cx, focus, &scroll, body, searching,
+        ))
+    }
+}
+
+fn settings_controls(ws: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Vec<Control> {
+    let mut controls = vec![
+        choices::theme_control(ws, p, cx),
+        choices::accent_control(p, cx),
+        choices::row_height_control(ws, p, cx),
+        choices::view_control(ws, p, cx),
+        choices::scale_control(ws, p, cx),
+        choices::folders_control(ws, p, cx),
+    ];
+    let mut group = Some(choices::spring_delay_control(ws, p, cx));
+    for entry in TOGGLES {
+        let spring = matches!(entry.0, Toggle::Spring);
+        controls.push(toggles::toggle_control(ws, p, cx, entry));
+        if spring {
+            controls.extend(group.take());
+        }
+    }
+    controls.push(toggles::editor_control(ws, p, cx));
+    controls
+}
+
+fn visible_body(
+    controls: Vec<Control>,
+    p: &Palette,
+    section: Section,
+    query: &str,
+    searching: bool,
+) -> Vec<AnyElement> {
+    let mut body: Vec<AnyElement> = Vec::new();
+    let mut shown_section: Option<Section> = None;
+    for control in controls {
+        let visible = if searching {
+            matches(query, &[control.title, control.words])
         } else {
-            self.settings.editor.clone()
+            control.section == section
         };
-        let editor_row = div()
-            .id("editor-row")
-            .debug_selector(|| "editor-row".into())
-            .role(Role::Button)
-            .aria_label("Editor")
-            .tab_stop(true)
-            .flex()
-            .items_center()
-            .gap(px(12.0))
-            .py(px(8.0))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, w, cx| this.set_editor(&SetEditor, w, cx)))
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(p.text_strong)
-                            .child("Editor"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(p.text_muted)
-                            .child(editor),
-                    ),
-            );
-        let theme_control =
-            Control {
-                section: Section::Look,
-                title: "Theme",
-                words: "Light Dark System colour theme follows the computer",
-                el: div()
-                    .flex()
-                    .flex_col()
-                    .child(section("Theme"))
-                    .child(
-                        div()
-                            .id("theme-group")
-                            .debug_selector(|| "theme-group".into())
-                            .key_context("ThemeGroup")
-                            .on_action(cx.listener(|this, _: &PickThemeBefore, w, cx| {
-                                this.step_theme(-1, w, cx)
-                            }))
-                            .on_action(cx.listener(|this, _: &PickThemeAfter, w, cx| {
-                                this.step_theme(1, w, cx)
-                            }))
-                            .role(Role::RadioGroup)
-                            .aria_label("Theme")
-                            .flex()
-                            .p(px(2.0))
-                            .gap(px(2.0))
-                            .rounded(px(8.0))
-                            .bg(p.ink(0.06))
-                            .children(theme_modes),
-                    )
-                    .into_any_element(),
-            };
-        let mut controls: Vec<Control> = vec![
-            theme_control,
-            Control {
-                section: Section::Look,
-                title: "Accent color",
-                words: "Selection, folders and buttons. Pick a colour theme tray.",
-                el: div()
-                    .flex()
-                    .flex_col()
-                    .child(section("Accent"))
-                    .child(
-                        div()
-                            .debug_selector(|| "settings-accent".into())
-                            .flex()
-                            .justify_between()
-                            .children(swatches),
-                    )
-                    .into_any_element(),
-            },
-            Control {
-                section: Section::Look,
-                title: "Row height",
-                words: "How close the rows of a list are. Compact Normal Roomy",
-                el: div()
-                    .flex()
-                    .flex_col()
-                    .child(section("Row height"))
-                    .child(
-                        div()
-                            .id("row-height-group")
-                            .debug_selector(|| "row-height-group".into())
-                            .key_context("RowHeightGroup")
-                            .on_action(cx.listener(|this, _: &PickRowHeightBefore, w, cx| {
-                                this.step_row_height(-1, w, cx)
-                            }))
-                            .on_action(cx.listener(|this, _: &PickRowHeightAfter, w, cx| {
-                                this.step_row_height(1, w, cx)
-                            }))
-                            .role(Role::RadioGroup)
-                            .aria_label("Row height")
-                            .flex()
-                            .p(px(2.0))
-                            .gap(px(2.0))
-                            .rounded(px(8.0))
-                            .bg(p.ink(0.06))
-                            .children(row_height_modes),
-                    )
-                    .child(
-                        div()
-                            .mt(px(6.0))
-                            .text_size(px(11.5))
-                            .text_color(p.text_muted)
-                            .child("How close the rows of a list are."),
-                    )
-                    .into_any_element(),
-            },
-            Control {
-                section: Section::Look,
-                title: "View",
-                words: "List Grid Columns how a folder opens",
-                el: div()
-                    .flex()
-                    .flex_col()
-                    .child(section("View"))
-                    .child(
-                        div()
-                            .flex()
-                            .p(px(2.0))
-                            .gap(px(2.0))
-                            .rounded(px(8.0))
-                            .bg(p.ink(0.06))
-                            .children(views),
-                    )
-                    .into_any_element(),
-            },
-        ];
-        controls.push(Control {
-            section: Section::Look,
-            title: "Interface scale",
-            words: "Zoom the whole interface from 80% to 150%",
-            el: div()
-                .flex()
-                .flex_col()
-                .child(section("Interface scale"))
-                .child(
-                    div()
-                        .flex()
-                        .p(px(2.0))
-                        .gap(px(2.0))
-                        .rounded(px(8.0))
-                        .bg(p.ink(0.06))
-                        .children(scales),
-                )
-                .into_any_element(),
-        });
-        controls.push(Control {
-            section: Section::Files,
-            title: "Folders on top",
-            words: "Keep folders above files when sorting. Except by date mixes them when sorting by date modified.",
-            el: div()
-                .flex()
-                .flex_col()
-                .child(section("Folders on top"))
-                .child(
-                    div()
-                        .debug_selector(|| "settings-folders".into())
-                        .flex()
-                        .p(px(2.0))
-                        .gap(px(2.0))
-                        .rounded(px(8.0))
-                        .bg(p.ink(0.06))
-                        .children(folder_modes),
-                )
-                .child(
-                    div()
-                        .mt(px(6.0))
-                        .text_size(px(11.5))
-                        .text_color(p.text_muted)
-                        .child(
-                            "Keep folders above files when sorting. \"Except by date\" mixes them when sorting by date modified.",
-                        ),
-                )
-                .into_any_element(),
-        });
-        let mut group = Some(group);
-        for (t, sec, sel, label, hint) in TOGGLES {
-            let on = self.toggle_value(t);
-            let el = div()
-                .id(sel)
-                .debug_selector(|| sel.into())
-                .role(Role::Switch)
-                .aria_label(label)
-                .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                .tab_stop(true)
-                .flex()
-                .items_center()
-                .gap(px(12.0))
-                .py(px(8.0))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, w, cx| this.flip(t, w, cx)))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(p.text_strong)
-                                .child(label),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(|| format!("{sel}-hint"))
-                                .text_size(px(11.5))
-                                .text_color(p.text_muted)
-                                .child(hint),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .w(px(36.0))
-                        .h(px(20.0))
-                        .p(px(2.0))
-                        .rounded_full()
-                        .flex()
-                        .when(on, |d| d.justify_end().bg(p.accent))
-                        .when(!on, |d| d.bg(p.ink(0.16)))
-                        .child(div().size(px(16.0)).rounded_full().bg(hex(0xffffff))),
-                )
-                .into_any_element();
-            controls.push(Control {
-                section: sec,
-                title: label,
-                words: hint,
-                el,
-            });
-            if matches!(t, Toggle::Spring) {
-                controls.extend(group.take().map(|el| Control {
-                    section: Section::Files,
-                    title: DELAY_TITLE,
-                    words: "Short Normal Long 0.4 0.7 1.2 seconds",
-                    el: el.into_any_element(),
-                }));
-            }
+        if !visible {
+            continue;
         }
-        controls.push(Control {
-            section: Section::Editor,
-            title: "Editor",
-            words: "Program used to open a file with F4",
-            el: editor_row.into_any_element(),
-        });
-        let mut body: Vec<AnyElement> = Vec::new();
-        let mut shown_section: Option<Section> = None;
-        for control in controls {
-            let visible = if searching {
-                matches(&query, &[control.title, control.words])
-            } else {
-                control.section == self.settings_section
-            };
-            if !visible {
-                continue;
-            }
-            if searching && shown_section != Some(control.section) {
-                shown_section = Some(control.section);
-                body.push(
-                    div()
-                        .mt(px(8.0))
-                        .mb(px(4.0))
-                        .text_size(px(11.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text_muted)
-                        .child(control.section.title().to_uppercase())
-                        .into_any_element(),
-                );
-            }
-            let gap = if control.section == Section::Look && !body.is_empty() {
-                10.0
-            } else {
-                0.0
-            };
-            body.push(div().pt(px(gap)).child(control.el).into_any_element());
-        }
-        if searching && body.is_empty() {
+        if searching && shown_section != Some(control.section) {
+            shown_section = Some(control.section);
             body.push(
                 div()
-                    .py(px(12.0))
-                    .text_size(px(13.0))
+                    .mt(px(8.0))
+                    .mb(px(4.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text_muted)
-                    .child(format!("No settings match \"{query}\"."))
+                    .child(control.section.title().to_uppercase())
                     .into_any_element(),
             );
         }
-        let heading = if searching {
-            "Search results"
+        let gap = if control.section == Section::Look && !body.is_empty() {
+            10.0
         } else {
-            self.settings_section.title()
+            0.0
         };
-        let sidebar_rows = Section::ALL.iter().enumerate().map(|(ix, &s)| {
-            let on = !searching && s == self.settings_section;
-            div()
-                .id(selector(s))
-                .track_focus(&self.settings_rows[ix])
-                .debug_selector(move || selector(s).into())
-                .role(Role::Tab)
-                .aria_label(s.title())
-                .aria_selected(on)
-                .tab_stop(true)
-                .flex()
-                .items_center()
-                .px(px(10.0))
-                .py(px(6.0))
-                .rounded(px(7.0))
-                .text_size(px(13.0))
-                .cursor_pointer()
-                .text_color(if on { p.on_accent } else { p.text })
-                .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|h| h.bg(p.ink(0.08))))
-                .on_click(cx.listener(move |this, _, w, cx| this.pick_section(s, w, cx)))
-                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, w, cx| {
-                    if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                        this.pick_section(s, w, cx);
-                    }
-                }))
-                .child(s.title())
-        });
-        let search_box = self.settings_search.as_ref().map(|search| {
-            div()
-                .debug_selector(|| "settings-search".into())
-                .flex()
-                .pb(px(8.0))
-                .child(crate::tools::field(search, p))
-        });
-        Some(
-            div()
-                .id("settings-overlay")
-                .key_context("Dialog SettingsDialog")
-                .track_focus(focus)
-                .on_action(cx.listener(|this, _: &CancelPrompt, w, cx| this.close_settings(w, cx)))
-                .on_action(
-                    cx.listener(|this, _: &MoveUp, _, cx| {
-                        this.scroll_settings(Step::Line(-1.0), cx)
-                    }),
-                )
-                .on_action(cx.listener(|this, _: &MoveDown, _, cx| {
-                    this.scroll_settings(Step::Line(1.0), cx)
-                }))
-                .on_action(
-                    cx.listener(|this, _: &PageUp, _, cx| {
-                        this.scroll_settings(Step::Page(-1.0), cx)
-                    }),
-                )
-                .on_action(cx.listener(|this, _: &PageDown, _, cx| {
-                    this.scroll_settings(Step::Page(1.0), cx)
-                }))
-                .on_action(
-                    cx.listener(|this, _: &MoveHome, _, cx| this.scroll_settings(Step::Start, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &MoveEnd, _, cx| this.scroll_settings(Step::End, cx)),
-                )
-                .on_action(
-                    cx.listener(|this, _: &SettingsNextFocus, w, cx| {
-                        this.settings_tab(false, w, cx)
-                    }),
-                )
-                .on_action(cx.listener(|this, _: &SettingsPreviousFocus, w, cx| {
-                    this.settings_tab(true, w, cx)
-                }))
-                .occlude()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_start()
-                .justify_center()
-                .pt(relative(0.05))
-                .bg(black_alpha(0.55))
-                .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx)))
-                .child(
-                    div()
-                        .id("settings")
-                        .tab_group()
-                        .debug_selector(|| "settings-dialog".into())
-                        .role(Role::Dialog)
-                        .aria_label("Settings")
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .w(px(720.0))
-                        .max_w(relative(0.95))
-                        .max_h(relative(0.9))
-                        .flex()
-                        .flex_col()
-                        .py(px(20.0))
-                        .px(px(24.0))
-                        .rounded(px(14.0))
-                        .bg(p.card.opacity(0.97))
-                        .border_1()
-                        .border_color(p.ink(0.12))
-                        .shadow(vec![BoxShadow {
-                            color: black_alpha(0.75),
-                            offset: point(px(0.0), px(28.0)),
-                            blur_radius: px(70.0),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }])
-                        .child(
-                            div()
-                                .debug_selector(|| "settings-title".into())
-                                .pb(px(12.0))
-                                .text_size(px(15.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text_strong)
-                                .child("Settings"),
-                        )
-                        .child(rule("settings-rule-top"))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_1()
-                                .min_h_0()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .w(px(180.0))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .pt(px(8.0))
-                                        .pr(px(12.0))
-                                        .children(search_box)
-                                        .child(
-                                            div()
-                                                .key_context("SettingsSections")
-                                                .on_action(cx.listener(
-                                                    |this, _: &MoveSectionUp, w, cx| {
-                                                        this.step_section(-1, w, cx)
-                                                    },
-                                                ))
-                                                .on_action(cx.listener(
-                                                    |this, _: &MoveSectionDown, w, cx| {
-                                                        this.step_section(1, w, cx)
-                                                    },
-                                                ))
-                                                .flex()
-                                                .flex_col()
-                                                .gap(px(2.0))
-                                                .children(sidebar_rows),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .min_h_0()
-                                        .child(
-                                            div()
-                                                .debug_selector(|| "settings-section-title".into())
-                                                .pt(px(8.0))
-                                                .pb(px(8.0))
-                                                .text_size(px(14.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.text_strong)
-                                                .child(heading),
-                                        )
-                                        .child(
-                                            div()
-                                                .relative()
-                                                .flex()
-                                                .flex_col()
-                                                .flex_1()
-                                                .min_h_0()
-                                                .child(
-                                                    div()
-                                                        .id("settings-body")
-                                                        .debug_selector(|| "settings-body".into())
-                                                        .track_scroll(scroll.handle())
-                                                        .flex()
-                                                        .flex_col()
-                                                        .flex_1()
-                                                        .min_h_0()
-                                                        .pt(px(4.0))
-                                                        .pb(px(4.0))
-                                                        .overflow_y_scroll()
-                                                        .children(body),
-                                                )
-                                                .child(Scrollbar::new(
-                                                    "settings-scrollbar",
-                                                    &scroll,
-                                                )),
-                                        ),
-                                ),
-                        )
-                        .child(rule("settings-rule-bottom"))
-                        .child(
-                            div()
-                                .mt(px(16.0))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(p.text_muted)
-                                        .child(concat!("Oryn ", env!("CARGO_PKG_VERSION"))),
-                                )
-                                .child(
-                                    div()
-                                        .id("settings-done")
-                                        .debug_selector(|| "btn-settings-done".into())
-                                        .role(Role::Button)
-                                        .aria_label("Done")
-                                        .tab_stop(true)
-                                        .px(px(16.0))
-                                        .py(px(6.0))
-                                        .rounded(px(7.0))
-                                        .bg(p.accent)
-                                        .text_size(px(13.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.on_accent)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(p.accent_hover))
-                                        .on_click(
-                                            cx.listener(|this, _, w, cx| {
-                                                this.close_settings(w, cx)
-                                            }),
-                                        )
-                                        .child("Done"),
-                                ),
-                        ),
-                )
-                .into_any_element(),
-        )
+        body.push(div().pt(px(gap)).child(control.el).into_any_element());
     }
+    if searching && body.is_empty() {
+        body.push(
+            div()
+                .py(px(12.0))
+                .text_size(px(13.0))
+                .text_color(p.text_muted)
+                .child(format!("No settings match \"{query}\"."))
+                .into_any_element(),
+        );
+    }
+    body
 }
