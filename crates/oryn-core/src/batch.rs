@@ -721,6 +721,12 @@ fn run_steps(
                         report
                             .changes
                             .extend(landed(kind, src, moved_to.as_deref()));
+                    } else if out.src_kept == Some(true) && !replaced {
+                        report.changes.extend(
+                            out.moved
+                                .iter()
+                                .filter_map(|(from, to)| Change::moved(from, to)),
+                        );
                     }
                 }
             }
@@ -1603,7 +1609,9 @@ mod tests {
     fn corrupt_after_copy(p: &Progress, name: &'static str) {
         p.on_copied(move |dst| {
             let landed = name_of(dst);
-            if landed == name || landed == format!(".{name}.oryn-part") {
+            if landed == name
+                || (landed.starts_with(&format!(".{name}.")) && landed.ends_with(".oryn-part"))
+            {
                 fs::write(dst, "corrupted").unwrap();
             }
         });
@@ -1822,6 +1830,55 @@ mod tests {
         assert_eq!(progress.total.load(Ordering::Relaxed), 3);
         assert_eq!(progress.bytes_total.load(Ordering::Relaxed), 12);
         assert_eq!(progress.done.load(Ordering::Relaxed), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_names_of_one_file_both_leave_the_source_of_a_move_to_another_disk() {
+        let (_tmp, src, dst) = folder_with_three_files();
+        fs::hard_link(src.join("folder/a.txt"), src.join("folder/a-link.txt")).unwrap();
+        let _refused = refuse_renames();
+        let report = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert!(report.failed.is_empty());
+        assert!(!src.join("folder").exists());
+        assert!(dst.join("folder/a.txt").exists());
+        assert!(dst.join("folder/a-link.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_partial_move_to_a_new_folder_leaves_undo_a_step_for_the_files_that_moved() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, src, dst) = folder_with_three_files();
+        let locked = src.join("folder/c.txt");
+        fs::create_dir(src.join("folder/sub")).unwrap();
+        fs::write(src.join("folder/sub/d.txt"), "data").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let _refused = refuse_renames();
+        let mut report = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(report.failed.len(), 1);
+        assert!(dst.join("folder/a.txt").exists() && locked.exists());
+        assert!(!src.join("folder/a.txt").exists());
+        let mut journal = crate::undo::Journal::default();
+        journal.record("Move", std::mem::take(&mut report.changes));
+        journal.undo().unwrap();
+        assert!(src.join("folder/a.txt").exists());
+        assert!(src.join("folder/sub/d.txt").exists());
+        assert!(!dst.join("folder/a.txt").exists());
+        assert!(!dst.join("folder/sub/d.txt").exists());
     }
 
     struct RefusedRenames;

@@ -99,6 +99,13 @@ fn expect_stamp(path: &Path, want: u64) -> Result<(), String> {
     Err(changed_since(path))
 }
 
+fn expect_unchanged_parked(home: &Path, parked: Option<&Path>, want: u64) -> Result<(), String> {
+    match parked {
+        Some(hidden) if stamp(hidden) != Some(want) => Err(changed_since(home)),
+        _ => Ok(()),
+    }
+}
+
 fn expect_shallow(path: &Path, want: u64) -> Result<(), String> {
     if shallow_stamp(path) == Some(want) {
         return Ok(());
@@ -834,17 +841,21 @@ impl Change {
                 src,
                 dst,
                 src_stamp,
-                ..
+                dst_stamp,
+                parked,
             } => {
                 expect_stamp(src, *src_stamp)?;
+                expect_unchanged_parked(dst, parked.as_deref(), *dst_stamp)?;
                 expect_free(dst)
             }
             Change::Created {
                 path,
                 folder,
                 content,
-                ..
+                stamp,
+                parked,
             } => {
+                expect_unchanged_parked(path, parked.as_deref(), *stamp)?;
                 expect_free(path)?;
                 match content {
                     None if !*folder => Err(not_kept(path)),
@@ -2854,6 +2865,36 @@ mod tests {
         let err = change.discard_rollback(&refuse).unwrap_err();
         assert!(err.contains("kept there until the next Redo"), "{err}");
         assert!(change.is_parked());
+    }
+
+    #[test]
+    fn redo_leaves_a_parked_file_that_was_edited_and_says_so() {
+        let t = tmp();
+        let src = folder_of_two(t.path(), "src");
+        let dst = t.path().join("copy");
+        copy_to(&src, &dst).unwrap();
+        let mut change = Change::copied(&src, &dst).unwrap();
+        change.undo_act(&rename_to_free_name).unwrap();
+        let hidden = hidden_name("copy", 0);
+        fs::write(t.path().join(&hidden).join("one.txt"), "edited").unwrap();
+        let err = change.redo_check().unwrap_err();
+        assert!(err.contains("was changed after this operation"), "{err}");
+        assert!(!dst.exists());
+        assert_eq!(
+            fs::read_to_string(t.path().join(&hidden).join("one.txt")).unwrap(),
+            "edited"
+        );
+    }
+
+    #[test]
+    fn redo_puts_back_a_parked_file_nobody_touched() {
+        let t = tmp();
+        let src = folder_of_two(t.path(), "src");
+        let dst = t.path().join("copy");
+        copy_to(&src, &dst).unwrap();
+        let mut change = Change::copied(&src, &dst).unwrap();
+        change.undo_act(&rename_to_free_name).unwrap();
+        change.redo_check().unwrap();
     }
 
     #[test]
