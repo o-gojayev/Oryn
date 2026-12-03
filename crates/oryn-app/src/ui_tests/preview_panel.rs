@@ -1,6 +1,7 @@
 use super::*;
 use crate::media_store::{PreviewRead, READS};
 use crate::pane::{FilePane, Preview, listing_is_local};
+use oryn_core::cloud::{CloudState, simulate};
 use oryn_core::media_columns::MediaValue;
 use oryn_core::services::remote::mount;
 use std::sync::atomic::Ordering;
@@ -377,4 +378,188 @@ fn the_columns_view_shows_the_file_of_the_column_with_the_cursor(cx: &mut TestAp
     cx.run_until_parked();
     assert!(matches!(facts(cx, &ws), Preview::File { name, .. } if name == "deep.png"));
     assert!(fact(cx, &ws, "Dimensions").is_some_and(|d| d.contains("30")));
+}
+
+fn open_columns_in_album(cx: &mut TestAppContext, window: AnyWindowHandle, file: &'static str) {
+    click(cx, window, "tool-preview-panel");
+    send(cx, window, crate::actions::ViewColumns);
+    cx.run_until_parked();
+    click(cx, window, "col-0-album");
+    cx.run_until_parked();
+    if !file.is_empty() {
+        click(cx, window, file);
+        cx.run_until_parked();
+    }
+    frame(cx, window);
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn a_nested_file_shows_its_own_tags_not_those_of_a_root_file_with_the_same_name(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("album")).unwrap();
+    write_png(&a.join("album/same.png"), 30, 20);
+    write_png(&a.join("same.png"), 30, 20);
+    let mut tags = oryn_core::tools::tags::Tags::load();
+    tags.toggle(&[a.join("same.png")], "Red");
+    tags.toggle(&[a.join("album/same.png")], "Blue");
+    tags.save();
+    let (window, ws) = open(cx, &a, &b);
+    open_columns_in_album(cx, window, "col-1-same.png");
+    assert!(matches!(facts(cx, &ws), Preview::File { tags, .. } if tags == ["Blue"]));
+}
+
+#[gpui_kit::test]
+fn a_nested_file_without_tags_shows_none_even_when_a_root_file_has_its_name(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("album")).unwrap();
+    write_png(&a.join("album/same.png"), 30, 20);
+    write_png(&a.join("same.png"), 30, 20);
+    let mut tags = oryn_core::tools::tags::Tags::load();
+    tags.toggle(&[a.join("same.png")], "Red");
+    tags.save();
+    let (window, ws) = open(cx, &a, &b);
+    open_columns_in_album(cx, window, "col-1-same.png");
+    assert!(matches!(facts(cx, &ws), Preview::File { tags, .. } if tags.is_empty()));
+}
+
+#[gpui_kit::test]
+fn a_root_file_in_the_columns_view_keeps_its_tags(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("album")).unwrap();
+    write_png(&a.join("same.png"), 30, 20);
+    let mut tags = oryn_core::tools::tags::Tags::load();
+    tags.toggle(&[a.join("same.png")], "Red");
+    tags.save();
+    let (window, ws) = open(cx, &a, &b);
+    open_columns_in_album(cx, window, "");
+    click(cx, window, "col-0-same.png");
+    cx.run_until_parked();
+    assert!(matches!(facts(cx, &ws), Preview::File { tags, .. } if tags == ["Red"]));
+}
+
+#[gpui_kit::test]
+fn a_folder_target_in_a_nested_column_shows_that_columns_folder(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("album")).unwrap();
+    for name in ["one.txt", "two.txt", "three.txt"] {
+        std::fs::write(a.join("album").join(name), "x").unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    open_columns_in_album(cx, window, "");
+    pane_do(cx, &ws, 0, |p, cx| p.leave_nested_cursor_empty(cx));
+    frame(cx, window);
+    cx.run_until_parked();
+    assert!(matches!(
+        facts(cx, &ws),
+        Preview::Folder { name, summary, .. } if name == "album" && summary == "3 items"
+    ));
+    let known = std::fs::metadata(a.join("album"))
+        .and_then(|m| m.created())
+        .is_ok();
+    assert_eq!(fact(cx, &ws, "Created").is_some(), known);
+    let loaded = pane_do(cx, &ws, 0, |p, _| p.preview_path());
+    assert_eq!(loaded, Some(a.join("album")));
+}
+
+#[gpui_kit::test]
+fn a_cloud_placeholder_picture_has_its_dimensions_never_read(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    simulate(&a.join("mid.png"), Some(CloudState::Placeholder));
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    assert_eq!(fact(cx, &ws, "Dimensions"), None);
+    assert!(matches!(
+        facts(cx, &ws),
+        Preview::File { picture: false, .. }
+    ));
+    assert!(fact(cx, &ws, "Modified").is_some());
+    move_cursor(cx, &ws, "tiny.png");
+    cx.run_until_parked();
+    assert_eq!(fact(cx, &ws, "Dimensions").as_deref(), Some("10\u{d7}10"));
+    simulate(&a.join("mid.png"), None);
+}
+
+fn tab_pane(cx: &mut TestAppContext, ws: &Entity<Workspace>, ix: usize) -> Entity<FilePane> {
+    cx.update(|cx| ws.read(cx).tab_pane_at(0, ix))
+}
+
+fn idle(cx: &mut TestAppContext, pane: &Entity<FilePane>) -> bool {
+    cx.update(|cx| pane.read(cx).preview_is_idle())
+}
+
+#[gpui_kit::test]
+fn a_tab_that_stops_being_shown_drops_its_preview_and_loads_it_again_on_return(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    let first = tab_pane(cx, &ws, 0);
+    assert!(!idle(cx, &first));
+    send(cx, window, crate::actions::NewTab);
+    cx.run_until_parked();
+    frame(cx, window);
+    cx.run_until_parked();
+    assert!(idle(cx, &first));
+    send(cx, window, crate::actions::PrevTab);
+    cx.run_until_parked();
+    frame(cx, window);
+    cx.run_until_parked();
+    assert!(!idle(cx, &first));
+    assert_eq!(fact(cx, &ws, "Dimensions").as_deref(), Some("40\u{d7}30"));
+}
+
+#[gpui_kit::test]
+fn going_back_to_the_first_tab_clears_the_second_tab(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    send(cx, window, crate::actions::NewTab);
+    cx.run_until_parked();
+    frame(cx, window);
+    let second = tab_pane(cx, &ws, 1);
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    assert!(!idle(cx, &second));
+    send(cx, window, crate::actions::PrevTab);
+    cx.run_until_parked();
+    frame(cx, window);
+    cx.run_until_parked();
+    assert!(idle(cx, &second));
+}
+
+#[gpui_kit::test]
+fn hiding_the_panel_while_another_tab_is_current_clears_every_tab(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    let first = tab_pane(cx, &ws, 0);
+    send(cx, window, crate::actions::NewTab);
+    cx.run_until_parked();
+    frame(cx, window);
+    click(cx, window, "tool-preview-panel");
+    cx.run_until_parked();
+    frame(cx, window);
+    assert!(idle(cx, &first));
+    let second = tab_pane(cx, &ws, 1);
+    assert!(idle(cx, &second));
 }
