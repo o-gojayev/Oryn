@@ -19,6 +19,10 @@ pub struct DiskTool {
     pub focus: FocusHandle,
 }
 
+fn count(n: u64, noun: &str) -> String {
+    format!("{n} {noun}{}", ["s", ""][(n == 1) as usize])
+}
+
 impl EventEmitter<ToolEvent> for DiskTool {}
 
 impl DiskTool {
@@ -129,6 +133,11 @@ impl Render for DiskTool {
                         let color = hex(BAR_COLORS[ix % BAR_COLORS.len()]);
                         let path = PathBuf::from(&item.path);
                         let is_dir = item.is_dir;
+                        let note = if is_dir {
+                            count(item.files, "file")
+                        } else {
+                            "File".into()
+                        };
                         div()
                             .id(("disk", ix))
                             .w_full()
@@ -161,13 +170,11 @@ impl Render for DiskTool {
                                             .child(item.name.clone()),
                                     )
                                     .child(
-                                        div().text_size(px(10.5)).text_color(p.text_muted).child(
-                                            if item.is_dir {
-                                                format!("{} files", item.files)
-                                            } else {
-                                                "File".into()
-                                            },
-                                        ),
+                                        div()
+                                            .debug_selector(|| format!("disk-{}-{note}", item.name))
+                                            .text_size(px(10.5))
+                                            .text_color(p.text_muted)
+                                            .child(note.clone()),
                                     ),
                             )
                             .child(
@@ -209,10 +216,10 @@ impl Render for DiskTool {
         let summary = data
             .map(|d| {
                 format!(
-                    "{} in {} files and {} folders",
+                    "{} in {} and {}",
                     fmt_size(Some(d.total_size)),
-                    d.total_files,
-                    d.total_dirs
+                    count(d.total_files, "file"),
+                    count(d.total_dirs, "folder")
                 )
             })
             .unwrap_or_default();
@@ -227,7 +234,12 @@ impl Render for DiskTool {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(div().flex_1().child(header("Disk Space", summary, &p)))
+                    .child(
+                        div()
+                            .debug_selector(|| format!("disk-summary-{summary}"))
+                            .flex_1()
+                            .child(header("Disk Space", summary.clone(), &p)),
+                    )
                     .child(
                         button(
                             "disk-reload",
@@ -267,5 +279,43 @@ impl Render for DiskTool {
                 false,
                 &p,
             ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::TestAppContext;
+
+    use crate::ui_tests::{bounds_of, dirs, frame, open, send, serial};
+
+    #[gpui_kit::test]
+    fn one_file_and_one_folder_are_written_in_the_singular(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        std::fs::create_dir(a.join("one")).unwrap();
+        std::fs::write(a.join("one/a.txt"), "xy").unwrap();
+        let (window, _ws) = open(cx, &a, &b);
+        send(cx, window, crate::actions::ShowDiskSpace);
+        frame(cx, window);
+        bounds_of(cx, window, "disk-one-1 file");
+        bounds_of(cx, window, "disk-notes.txt-File");
+        bounds_of(cx, window, "disk-summary-7 B in 2 files and 1 folder");
+    }
+
+    #[gpui_kit::test]
+    fn several_files_and_none_are_written_in_the_plural(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        for name in ["two/a.txt", "two/b.txt"] {
+            std::fs::create_dir_all(a.join("two")).unwrap();
+            std::fs::write(a.join(name), "x").unwrap();
+        }
+        std::fs::create_dir(a.join("none")).unwrap();
+        let (window, _ws) = open(cx, &a, &b);
+        send(cx, window, crate::actions::ShowDiskSpace);
+        frame(cx, window);
+        bounds_of(cx, window, "disk-two-2 files");
+        bounds_of(cx, window, "disk-none-0 files");
+        bounds_of(cx, window, "disk-summary-7 B in 3 files and 2 folders");
     }
 }
