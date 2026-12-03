@@ -182,6 +182,124 @@ fn a_file_dropped_on_a_file_in_the_columns_view_lands_in_the_folder_of_that_colu
     assert!(names_in(&a.join("docs")).is_empty());
 }
 
+fn grab(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
+    let from = bounds_of(cx, window, sel).center();
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_mouse_move(from, None, Modifiers::none());
+    v.simulate_event(MouseDownEvent {
+        position: from,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 1,
+        first_mouse: false,
+    });
+    v.simulate_mouse_move(
+        from + Point::new(px(6.0), px(0.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    v.run_until_parked();
+}
+
+fn carry(cx: &mut TestAppContext, window: AnyWindowHandle, to: Point<gpui_kit::Pixels>) {
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    v.run_until_parked();
+}
+
+fn let_go(cx: &mut TestAppContext, window: AnyWindowHandle, to: Point<gpui_kit::Pixels>) {
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_event(MouseUpEvent {
+        position: to,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 1,
+    });
+    v.run_until_parked();
+}
+
+fn drag_row(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    sel: &'static str,
+    to: Point<gpui_kit::Pixels>,
+) {
+    grab(cx, window, sel);
+    carry(cx, window, to);
+    let_go(cx, window, to);
+}
+
+#[gpui_kit::test]
+fn a_file_dragged_inside_the_columns_view_lands_in_the_folder_under_the_pointer(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b, _c) = setup();
+    std::fs::create_dir(a.join("docs").join("deep")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    columns_with_docs_open(cx, window, &ws);
+    let file_row = column_of(cx, window, "x.txt");
+    let deep_row = column_of(cx, window, "deep");
+    let to = bounds_of(cx, window, deep_row).center();
+    drag_row(cx, window, file_row, to);
+    finish(cx, &ws);
+    assert_eq!(names_in(&a.join("docs").join("deep")), ["x.txt"]);
+    assert_eq!(names_in(&a.join("docs")), ["deep"]);
+}
+
+#[gpui_kit::test]
+fn a_file_dragged_to_the_empty_space_of_another_column_lands_in_its_folder(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b, _c) = setup();
+    std::fs::write(a.join("docs").join("inner.txt"), "inner").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    columns_with_docs_open(cx, window, &ws);
+    for (dragged, beside) in [("x.txt", "inner.txt"), ("inner.txt", "x.txt")] {
+        let row = column_of(cx, window, dragged);
+        let last = column_of(cx, window, beside);
+        let last = bounds_of(cx, window, last);
+        let to = Point::new(last.center().x, last.bottom() + px(150.0));
+        drag_row(cx, window, row, to);
+        finish(cx, &ws);
+    }
+    assert_eq!(names_in(&a), ["docs", "inner.txt", "notes.txt", "x.txt"]);
+    assert_eq!(names_in(&a.join("docs")), ["inner.txt", "x.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_file_dragged_a_little_inside_its_own_column_is_copied_nowhere(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b, _c) = setup();
+    let (window, ws) = open(cx, &a, &b);
+    columns_with_docs_open(cx, window, &ws);
+    let x = column_of(cx, window, "x.txt");
+    let to = bounds_of(cx, window, x).center() + Point::new(px(12.0), px(0.0));
+    drag_row(cx, window, x, to);
+    finish(cx, &ws);
+    assert_eq!(names_in(&a), ["docs", "notes.txt", "x.txt"]);
+    assert!(names_in(&a.join("docs")).is_empty());
+}
+
+#[gpui_kit::test]
+fn a_folder_row_in_the_columns_view_is_highlighted_below_a_dragged_file(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b, _c) = setup();
+    let (window, ws) = open(cx, &a, &b);
+    columns_with_docs_open(cx, window, &ws);
+    let file_row = column_of(cx, window, "x.txt");
+    let notes_row = column_of(cx, window, "notes.txt");
+    let docs_row = column_of(cx, window, "docs");
+    grab(cx, window, file_row);
+    for (row, highlighted) in [(docs_row, true), (notes_row, false)] {
+        let at = bounds_of(cx, window, row).center();
+        carry(cx, window, at);
+        assert_eq!(is_highlighted(cx, window, row), highlighted, "{row}");
+    }
+    let_go(cx, window, Point::new(px(-1.0), px(20.0)));
+}
+
 fn is_highlighted(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) -> bool {
     let row = bounds_of(cx, window, sel);
     cx.update_window(window, |_, window, cx| {
