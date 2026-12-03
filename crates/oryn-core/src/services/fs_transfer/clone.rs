@@ -235,6 +235,7 @@ mod tests {
         chflags(&src.join("sub"), "uchg");
         let _unlock = Unlocked(src.join("sub"));
 
+        assert!(plan_of(&src.join("sub"), &tmp.path().join("dst"), LIMIT).is_none());
         assert!(plan_of(&src, &tmp.path().join("dst"), LIMIT).is_none());
     }
 
@@ -300,6 +301,11 @@ mod tests {
         assert_eq!(fs::read(&dst).unwrap(), b"run");
         assert_eq!(mode(&dst), 0o4755);
         assert_eq!(mtime(&dst), 1_550_000_000);
+    }
+
+    #[test]
+    fn a_name_that_no_disk_can_hold_is_not_cloned() {
+        assert!(!clonefile(Path::new("a\0b"), Path::new("copy")));
     }
 
     #[test]
