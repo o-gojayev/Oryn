@@ -164,7 +164,7 @@ function Start-App {
 }
 function Own-Clipboard {
     $root = $files.TrimEnd("\") + "\"
-    $list = @([System.Windows.Forms.Clipboard]::GetFileDropList())
+    try { $list = @([System.Windows.Forms.Clipboard]::GetFileDropList()) } catch { return $false }
     if ($list.Count -eq 0) { return $false }
     return @($list | Where-Object { -not $_.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) }).Count -eq 0
 }
@@ -207,6 +207,7 @@ try {
             Start-Sleep -Milliseconds 700
             $b = @(Nodes | ForEach-Object { $_.Key + "|" + $_.On })
             if (-not $secret) { Shot "$id-a" }
+            if ($t.Name -like "Paste*" -and -not (Own-Clipboard)) { Write-Output "$id|SKIPPED|$($t.Key)|the clipboard holds something else"; continue }
             Mouse ($e.X + $e.W / 2) ($e.Y + $e.H / 2) "left"
             Start-Sleep -Milliseconds 1100
             $script:p.Refresh()

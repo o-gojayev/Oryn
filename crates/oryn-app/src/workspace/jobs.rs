@@ -740,16 +740,15 @@ impl Workspace {
     }
 
     pub(super) fn cut_moving(&self, cut: &[PathBuf]) -> bool {
-        let holds = |held: &Option<Vec<PathBuf>>| {
-            held.as_ref()
-                .is_some_and(|held| cut.iter().all(|p| held.contains(p)))
+        let takes = |held: &Option<Vec<PathBuf>>, paths: &[PathBuf]| {
+            held.is_some() && cut.iter().any(|p| paths.contains(p))
         };
-        self.jobs.iter().any(|j| holds(&j.cut))
+        self.jobs.iter().any(|j| takes(&j.cut, &j.paths))
             || self
                 .queue
                 .waiting()
                 .into_iter()
-                .any(|(_, q)| holds(&q.target.cut))
+                .any(|(_, q)| takes(&q.target.cut, &q.target.paths))
     }
 
     pub(super) fn start_batch(
