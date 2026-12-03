@@ -30,6 +30,7 @@ pub mod links;
 pub mod media;
 pub mod media_columns;
 pub mod name_index;
+pub mod network_drives;
 pub mod office;
 pub mod paste_file;
 pub mod path_format;
