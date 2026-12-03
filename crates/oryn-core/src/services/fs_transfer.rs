@@ -88,11 +88,37 @@ pub fn copy(
     TransferOut::from_engine(result).with_failures(failures)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static REFUSE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn rename_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    if REFUSE_RENAME.with(std::cell::Cell::get) {
+        #[cfg(unix)]
+        return Err(std::io::Error::from_raw_os_error(libc::EXDEV));
+        #[cfg(windows)]
+        return Err(std::io::Error::from_raw_os_error(17));
+    }
+    fs::rename(src, dst)
+}
+
 pub fn move_path(
     sink: &dyn ProgressSink,
     src: &Path,
     dst: &Path,
     policy: OverwritePolicy,
+) -> TransferOut {
+    move_path_then(sink, src, dst, policy, &|| {})
+}
+
+pub fn move_path_then(
+    sink: &dyn ProgressSink,
+    src: &Path,
+    dst: &Path,
+    policy: OverwritePolicy,
+    before_copy: &dyn Fn(),
 ) -> TransferOut {
     let dst_exists = fs::symlink_metadata(dst).is_ok();
     if policy.keeps_path(src, dst) {
@@ -104,7 +130,7 @@ pub fn move_path(
         return out;
     }
 
-    match fs::rename(src, dst) {
+    match rename_path(src, dst) {
         Ok(()) => {
             return TransferOut::success(CopyStats {
                 copied: 1,
@@ -117,6 +143,7 @@ pub fn move_path(
         Err(_) => {}
     }
 
+    before_copy();
     let (result, failures) = CopyEngine::new(sink, policy, src).run_move(src, dst);
     let mut out = TransferOut::from_engine(result).with_failures(failures);
     if out.ok && fs::symlink_metadata(src).is_ok() {
