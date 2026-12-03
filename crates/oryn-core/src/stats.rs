@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use sysinfo::{Disk, Disks, System};
 
 use crate::eject::is_network_fs;
+use crate::network_drives::network_volumes;
 use crate::tools::launch::Os;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,14 +71,16 @@ fn volume_of(d: &Disk) -> Volume {
 }
 
 pub fn list_volumes() -> Vec<Volume> {
-    volumes_or_none(Disks::new_with_refreshed_list())
+    volumes_or_none(Disks::new_with_refreshed_list(), network_volumes())
 }
 
-fn volumes_or_none<E>(disks: Result<Disks, E>) -> Vec<Volume> {
-    match disks {
-        Ok(disks) => real_volumes(disks.iter().map(volume_of).collect()),
+fn volumes_or_none<E>(disks: Result<Disks, E>, network: Vec<Volume>) -> Vec<Volume> {
+    let mut vols: Vec<Volume> = match disks {
+        Ok(disks) => disks.iter().map(volume_of).collect(),
         Err(_) => Vec::new(),
-    }
+    };
+    vols.extend(network);
+    real_volumes(vols)
 }
 
 pub fn volume_label(v: &Volume, os: Os) -> String {
@@ -347,7 +350,15 @@ mod tests {
 
     #[test]
     fn a_failed_disk_list_gives_no_volumes() {
-        assert!(volumes_or_none::<&str>(Err("no disk list")).is_empty());
+        assert!(volumes_or_none::<&str>(Err("no disk list"), Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_failed_disk_list_still_shows_network_drives() {
+        let mut share = named("photos (\\\\nas)", "Z:\\", false);
+        share.network = true;
+        let kept = volumes_or_none::<&str>(Err("no disk list"), vec![share.clone()]);
+        assert_eq!(kept, [share]);
     }
 
     #[test]

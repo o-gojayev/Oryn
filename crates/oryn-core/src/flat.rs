@@ -53,7 +53,10 @@ pub fn walk(
 }
 
 fn is_hidden(entry: &DirEntry) -> bool {
-    entry.file_name().to_string_lossy().starts_with('.')
+    crate::hidden::is_hidden(
+        &entry.file_name().to_string_lossy(),
+        entry.metadata().ok().as_ref(),
+    )
 }
 
 fn file_of(root: &Path, entry: &DirEntry) -> FlatFile {
