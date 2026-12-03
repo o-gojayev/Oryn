@@ -5471,6 +5471,7 @@ mod name_rules;
 mod network_drives;
 mod open_in;
 mod open_new_tab;
+mod pane_paths;
 mod paste_file;
 mod pinned_tabs;
 mod plain_error;
