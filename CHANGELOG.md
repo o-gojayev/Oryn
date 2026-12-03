@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- The last row of Settings was cut off and could not be scrolled fully into view, and scrolled rows touched the title. Settings now scroll to the end, show lines below the title and above Done, and have a draggable scroll bar, and Page Up, Page Down, Home, End and the arrow keys scroll them.
 - The Short, Normal and Long delay choices sat below Check for updates. They now sit right under Open folders while dragging, are dimmed and cannot be changed while it is off, and a screen reader names them as a group.
 - Quitting no longer stops a running copy or move without a word. Quit (Cmd+Q, Ctrl+Q), the window's close button and the system close button ask first how many jobs are not finished: Keep working (Enter or Escape) lets them finish, and Quit anyway cancels the running jobs, drops the waiting ones and quits once the running ones have stopped.
 - Tab could leave Batch Rename, a tool, the palette or a dialog and move the focus to the file list behind it, so the next keys went to the wrong place. The focus now stays inside: after the last field Tab goes back to the first, Shift+Tab goes the other way, and a dialog with one field keeps the focus.

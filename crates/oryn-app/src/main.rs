@@ -11,6 +11,7 @@ mod opener;
 mod pane;
 mod quick_view;
 mod scale;
+mod scrollbar;
 mod size_store;
 mod terminal;
 mod theme;
