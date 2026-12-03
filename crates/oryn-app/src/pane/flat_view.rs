@@ -2,15 +2,15 @@ use super::*;
 
 impl FilePane {
     pub fn is_flat(&self) -> bool {
-        self.flat.is_some()
+        self.flat.current.is_some()
     }
 
     pub fn flat_note(&self) -> String {
-        match self.flat.as_ref().map(|f| f.state) {
+        match self.flat.current.as_ref().map(|f| f.state) {
             Some(Walk::Running) => " \u{2014} Listing files\u{2026}".into(),
             Some(Walk::Capped) => format!(
                 " \u{2014} Showing the first {} files.",
-                fmt_count(self.flat_cap)
+                fmt_count(self.flat.cap)
             ),
             Some(Walk::Stopped) => " \u{2014} Listing stopped.".into(),
             Some(Walk::Done) | None => String::new(),
@@ -18,13 +18,13 @@ impl FilePane {
     }
 
     pub fn toggle_flat(&mut self, cx: &mut Context<Self>) {
-        if self.flat.is_some() {
+        if self.flat.current.is_some() {
             return self.load(self.path.clone(), None, cx);
         }
         if self.in_archive() || self.in_remote() {
             return self.report("Flat View works on folders on this computer.".into(), cx);
         }
-        self.flat = Some(Flat {
+        self.flat.current = Some(Flat {
             cancel: Arc::new(AtomicBool::new(false)),
             task: None,
             state: Walk::Running,
@@ -43,18 +43,23 @@ impl FilePane {
     }
 
     fn stop_walk_flag(&self) {
-        for flat in self.flat.iter() {
+        for flat in self.flat.current.iter() {
             flat.cancel.store(true, Ordering::Relaxed);
         }
     }
 
     pub(super) fn stop_flat(&mut self) {
         self.stop_walk_flag();
-        self.view = self.flat.take().map_or(self.view, |f| f.prior_view);
+        self.view = self.flat.current.take().map_or(self.view, |f| f.prior_view);
     }
 
     pub fn stop_listing(&mut self, cx: &mut Context<Self>) {
-        let Some(flat) = self.flat.as_mut().filter(|f| f.state == Walk::Running) else {
+        let Some(flat) = self
+            .flat
+            .current
+            .as_mut()
+            .filter(|f| f.state == Walk::Running)
+        else {
             return;
         };
         flat.cancel.store(true, Ordering::Relaxed);
@@ -64,7 +69,7 @@ impl FilePane {
     }
 
     pub(super) fn start_walk(&mut self, keep: Option<String>, fresh: bool, cx: &mut Context<Self>) {
-        let (root, hidden, cap) = (self.path.clone(), self.show_hidden, self.flat_cap);
+        let (root, hidden, cap) = (self.path.clone(), self.show_hidden, self.flat.cap);
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<FlatFile>>();
         let worker = cx.background_spawn({
@@ -77,7 +82,7 @@ impl FilePane {
                 })
             }
         });
-        let pause = self.flat_throttle;
+        let pause = self.flat.throttle;
         let executor = cx.background_executor().clone();
         let task = cx.spawn(async move |this, cx| {
             while let Some(mut batch) = rx.next().await {
@@ -90,9 +95,13 @@ impl FilePane {
             let capped = worker.await;
             let _ = this.update(cx, |p, cx| p.finish_flat(capped, keep.as_deref(), cx));
         });
-        let prior_view = self.flat.as_ref().map_or(self.view, |f| f.prior_view);
+        let prior_view = self
+            .flat
+            .current
+            .as_ref()
+            .map_or(self.view, |f| f.prior_view);
         self.stop_walk_flag();
-        self.flat = Some(Flat {
+        self.flat.current = Some(Flat {
             cancel,
             task: Some(task),
             state: Walk::Running,
@@ -105,12 +114,13 @@ impl FilePane {
     fn add_flat(&mut self, batch: Vec<FlatFile>, cx: &mut Context<Self>) {
         if self
             .flat
+            .current
             .as_mut()
             .is_some_and(|f| std::mem::take(&mut f.fresh))
         {
             self.all_rows.clear();
         }
-        self.flat_applies += 1;
+        self.flat.applies += 1;
         self.all_rows.extend(batch.into_iter().map(flat_row));
         self.apply_cached_media(cx);
         let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
@@ -120,7 +130,7 @@ impl FilePane {
     }
 
     fn finish_flat(&mut self, capped: bool, keep: Option<&str>, cx: &mut Context<Self>) {
-        for flat in self.flat.iter_mut() {
+        for flat in self.flat.current.iter_mut() {
             flat.state = if capped { Walk::Capped } else { Walk::Done };
             if std::mem::take(&mut flat.fresh) {
                 self.all_rows.clear();
@@ -136,12 +146,12 @@ impl FilePane {
 
     #[cfg(test)]
     pub fn set_flat_throttle_for_test(&mut self, pause: Duration) {
-        self.flat_throttle = pause;
+        self.flat.throttle = pause;
     }
 
     #[cfg(test)]
     pub fn flat_applies(&self) -> usize {
-        self.flat_applies
+        self.flat.applies
     }
 
     #[cfg(test)]
@@ -151,11 +161,11 @@ impl FilePane {
 
     #[cfg(test)]
     pub fn flat_cancel_flag(&self) -> Option<Arc<AtomicBool>> {
-        self.flat.as_ref().map(|f| f.cancel.clone())
+        self.flat.current.as_ref().map(|f| f.cancel.clone())
     }
 
     #[cfg(test)]
     pub fn set_flat_cap_for_test(&mut self, cap: usize) {
-        self.flat_cap = cap;
+        self.flat.cap = cap;
     }
 }

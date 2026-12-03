@@ -48,7 +48,7 @@ impl FilePane {
             return None;
         };
         let dir = self.cursor_dir();
-        (self.preview_shown && listing_is_local(dir))
+        (self.preview.shown && listing_is_local(dir))
             .then(|| self.thumb_key(&row, dir, crate::thumbs::INSPECTOR_EDGE))
             .flatten()
     }
@@ -61,7 +61,8 @@ impl FilePane {
 
     pub(super) fn want_inspector_thumb(&mut self, cx: &mut Context<Self>) {
         let keys: Vec<_> = self
-            .columns
+            .column
+            .list
             .last()
             .and_then(|c| {
                 c.selected()

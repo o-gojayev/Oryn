@@ -325,8 +325,8 @@ impl FilePane {
     }
 
     pub(super) fn folder_totals(&self) -> usize {
-        let rows = match self.columns.get(self.col_ix) {
-            Some(col) if self.view == ViewMode::Columns && self.col_ix > 0 => &col.rows,
+        let rows = match self.column.list.get(self.column.ix) {
+            Some(col) if self.view == ViewMode::Columns && self.column.ix > 0 => &col.rows,
             _ => &self.rows,
         };
         rows.iter().filter(|r| !r.is_parent).count()

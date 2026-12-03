@@ -517,6 +517,49 @@ fn tag_dots(tags: &[String], cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+struct ColumnState {
+    list: Vec<Column>,
+    ix: usize,
+    scroll: ScrollHandle,
+    task: Option<Task<()>>,
+    chain: VecDeque<SharedString>,
+    kept: Vec<(PathBuf, Selection)>,
+    restore: Option<usize>,
+}
+
+struct SizeState {
+    wanted: bool,
+    revalidating: HashSet<SharedString>,
+    unmeasurable: HashSet<SharedString>,
+    cancel: Arc<AtomicBool>,
+    task: Option<Task<()>>,
+}
+
+struct MediaState {
+    task: Option<Task<()>>,
+    pending: HashSet<SharedString>,
+}
+
+struct PreviewState {
+    shown: bool,
+    load: Option<PreviewLoad>,
+    task: Option<Task<()>>,
+}
+
+struct FlatState {
+    current: Option<Flat>,
+    cap: usize,
+    throttle: Duration,
+    applies: usize,
+}
+
+struct TypeState {
+    buf: TypeBuffer,
+    miss: bool,
+    clear: Option<Task<()>>,
+    epoch: Instant,
+}
+
 pub struct FilePane {
     thumbs: crate::thumbs::Thumbs,
     pub path: PathBuf,
@@ -544,17 +587,13 @@ pub struct FilePane {
     pub row_height: RowHeight,
     pub show_dimensions: bool,
     pub show_length: bool,
-    preview_shown: bool,
+    preview: PreviewState,
     selection_bar: bool,
     bar_was_shown: bool,
-    preview: Option<PreviewLoad>,
-    preview_task: Option<Task<()>>,
     types: Vec<FileType>,
     grid_width: f32,
     date_head_w: f32,
-    columns: Vec<Column>,
-    col_ix: usize,
-    col_scroll: ScrollHandle,
+    column: ColumnState,
     filter: String,
     scroll: UniformListScrollHandle,
     back: Vec<PathBuf>,
@@ -568,27 +607,12 @@ pub struct FilePane {
     load_task: Option<Task<()>>,
     loading_task: Option<Task<()>>,
     refresh_task: Option<Task<()>>,
-    column_task: Option<Task<()>>,
-    column_chain: VecDeque<SharedString>,
-    column_kept: Vec<(PathBuf, Selection)>,
-    column_restore: Option<usize>,
     pub auto_sizes: bool,
-    sizes_wanted: bool,
+    sizes: SizeState,
     measuring: HashMap<SharedString, i128>,
-    revalidating: HashSet<SharedString>,
-    unmeasurable: HashSet<SharedString>,
-    size_cancel: Arc<AtomicBool>,
-    size_task: Option<Task<()>>,
-    media_task: Option<Task<()>>,
-    media_pending: HashSet<SharedString>,
-    flat: Option<Flat>,
-    flat_cap: usize,
-    flat_throttle: Duration,
-    flat_applies: usize,
-    type_buf: TypeBuffer,
-    type_miss: bool,
-    type_clear: Option<Task<()>>,
-    type_epoch: Instant,
+    media: MediaState,
+    flat: FlatState,
+    typing: TypeState,
     spring: Spring,
 }
 
@@ -634,17 +658,25 @@ impl FilePane {
             row_height: RowHeight::Normal,
             show_dimensions: false,
             show_length: false,
-            preview_shown: false,
+            preview: PreviewState {
+                shown: false,
+                load: None,
+                task: None,
+            },
             selection_bar: false,
             bar_was_shown: false,
-            preview: None,
-            preview_task: None,
             types: Vec::new(),
             grid_width: 0.0,
             date_head_w: DATE_COL,
-            columns: Vec::new(),
-            col_ix: 0,
-            col_scroll: ScrollHandle::new(),
+            column: ColumnState {
+                list: Vec::new(),
+                ix: 0,
+                scroll: ScrollHandle::new(),
+                task: None,
+                chain: VecDeque::new(),
+                kept: Vec::new(),
+                restore: None,
+            },
             filter: String::new(),
             scroll: UniformListScrollHandle::new(),
             back: Vec::new(),
@@ -658,27 +690,31 @@ impl FilePane {
             load_task: None,
             loading_task: None,
             refresh_task: None,
-            column_task: None,
-            column_chain: VecDeque::new(),
-            column_kept: Vec::new(),
-            column_restore: None,
             auto_sizes: false,
-            sizes_wanted: false,
+            sizes: SizeState {
+                wanted: false,
+                revalidating: HashSet::new(),
+                unmeasurable: HashSet::new(),
+                cancel: Arc::new(AtomicBool::new(false)),
+                task: None,
+            },
             measuring: HashMap::new(),
-            revalidating: HashSet::new(),
-            unmeasurable: HashSet::new(),
-            size_cancel: Arc::new(AtomicBool::new(false)),
-            size_task: None,
-            media_task: None,
-            media_pending: HashSet::new(),
-            flat: None,
-            flat_cap: flat::CAP,
-            flat_throttle: FLAT_THROTTLE,
-            flat_applies: 0,
-            type_buf: TypeBuffer::default(),
-            type_miss: false,
-            type_clear: None,
-            type_epoch: cx.background_executor().now(),
+            typing: TypeState {
+                buf: TypeBuffer::default(),
+                miss: false,
+                clear: None,
+                epoch: cx.background_executor().now(),
+            },
+            flat: FlatState {
+                current: None,
+                cap: flat::CAP,
+                throttle: FLAT_THROTTLE,
+                applies: 0,
+            },
+            media: MediaState {
+                task: None,
+                pending: HashSet::new(),
+            },
             spring: Spring {
                 timer: SpringTimer::default(),
                 enabled: true,
@@ -1091,7 +1127,7 @@ impl Render for FilePane {
 
         div()
             .id("pane")
-            .key_context(if self.type_buf.is_empty() {
+            .key_context(if self.typing.buf.is_empty() {
                 "FilePane"
             } else {
                 "FilePane TypeJumping"
@@ -1190,7 +1226,7 @@ impl Render for FilePane {
             })
             .child(body)
             .when(bar, |d| d.child(self.render_selection_bar(&p, cx)))
-            .when(!self.type_buf.is_empty(), |d| {
+            .when(!self.typing.buf.is_empty(), |d| {
                 d.child(self.render_type_badge(&p))
             })
             .when_some(self.sync_side, |d, side| {

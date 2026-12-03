@@ -6,8 +6,8 @@ impl FilePane {
     }
 
     pub(super) fn stop_sizing(&mut self) {
-        self.size_cancel.store(true, Ordering::Relaxed);
-        self.size_task = None;
+        self.sizes.cancel.store(true, Ordering::Relaxed);
+        self.sizes.task = None;
         self.measuring.clear();
     }
 
@@ -23,15 +23,15 @@ impl FilePane {
         {
             row.size = store.get(&self.path.join(row.name.as_ref()), row.stamp);
             if row.size.is_some() {
-                self.revalidating.insert(row.name.clone());
+                self.sizes.revalidating.insert(row.name.clone());
             } else {
-                self.revalidating.remove(&row.name);
+                self.sizes.revalidating.remove(&row.name);
             }
         }
     }
 
     pub fn calculate_sizes(&mut self, cx: &mut Context<Self>) {
-        self.sizes_wanted = true;
+        self.sizes.wanted = true;
         self.measure_missing(cx);
     }
 
@@ -44,7 +44,7 @@ impl FilePane {
         if !self.sizing_applies() || self.pending.is_some() {
             return;
         }
-        let wanted = self.auto_sizes || self.sizes_wanted;
+        let wanted = self.auto_sizes || self.sizes.wanted;
         let still_current = |name: &SharedString, stamp: i128| {
             self.all_rows
                 .iter()
@@ -60,8 +60,8 @@ impl FilePane {
         let todo: Vec<(SharedString, i128)> = self
             .all_rows
             .iter()
-            .filter(|r| r.is_dir && !r.is_parent && !self.unmeasurable.contains(&r.name))
-            .filter(|r| (wanted && r.size.is_none()) || self.revalidating.contains(&r.name))
+            .filter(|r| r.is_dir && !r.is_parent && !self.sizes.unmeasurable.contains(&r.name))
+            .filter(|r| (wanted && r.size.is_none()) || self.sizes.revalidating.contains(&r.name))
             .map(|r| (r.name.clone(), r.stamp))
             .collect();
         if todo
@@ -72,12 +72,12 @@ impl FilePane {
         }
         self.stop_sizing();
         let cancel = Arc::new(AtomicBool::new(false));
-        self.size_cancel = cancel.clone();
+        self.sizes.cancel = cancel.clone();
         self.measuring = todo.iter().cloned().collect();
         let store = SizeStore::shared(cx);
         let dir = self.path.clone();
         let executor = cx.background_executor().clone();
-        self.size_task = Some(cx.spawn(async move |this, cx| {
+        self.sizes.task = Some(cx.spawn(async move |this, cx| {
             let finished = futures::stream::iter(todo.into_iter().map(|(name, stamp)| {
                 let folder = dir.join(name.as_ref());
                 let (cancel, store) = (cancel.clone(), store.clone());
@@ -113,7 +113,7 @@ impl FilePane {
     ) {
         if self.measuring.get(name) == Some(&stamp) {
             self.measuring.remove(name);
-            self.revalidating.remove(name);
+            self.sizes.revalidating.remove(name);
             if let Some((bytes, incomplete)) = outcome {
                 for row in self
                     .all_rows
@@ -125,7 +125,7 @@ impl FilePane {
                     row.incomplete = incomplete;
                 }
             } else {
-                self.unmeasurable.insert(name.clone());
+                self.sizes.unmeasurable.insert(name.clone());
             }
             if self.order.field == SortField::Size {
                 let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
@@ -144,7 +144,7 @@ impl FilePane {
 
     #[cfg(test)]
     pub fn size_cancel_flag(&self) -> Arc<AtomicBool> {
-        self.size_cancel.clone()
+        self.sizes.cancel.clone()
     }
 
     pub(super) fn size_cell(&self, row: &Row) -> String {

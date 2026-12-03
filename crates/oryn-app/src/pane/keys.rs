@@ -132,14 +132,14 @@ impl FilePane {
 
     fn step_home(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.view == ViewMode::Columns {
-            return self.col_select(self.col_ix, 0, cx);
+            return self.col_select(self.column.ix, 0, cx);
         }
         self.set_cursor(0, cx);
     }
 
     fn step_end(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         if self.view == ViewMode::Columns {
-            return self.col_select(self.col_ix, self.col_len(), cx);
+            return self.col_select(self.column.ix, self.col_len(), cx);
         }
         self.set_cursor(usize::MAX, cx);
     }

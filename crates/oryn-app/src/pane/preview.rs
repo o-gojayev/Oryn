@@ -32,6 +32,7 @@ impl FilePane {
         mtime_ms: i64,
     ) -> Option<&PreviewLoad> {
         self.preview
+            .load
             .as_ref()
             .filter(|p| p.path == path && p.size == size && p.mtime_ms == mtime_ms)
     }
@@ -95,29 +96,29 @@ impl FilePane {
 
     #[cfg(test)]
     pub(crate) fn preview_path(&self) -> Option<PathBuf> {
-        self.preview.as_ref().map(|p| p.path.clone())
+        self.preview.load.as_ref().map(|p| p.path.clone())
     }
 
     #[cfg(test)]
     pub(crate) fn preview_is_idle(&self) -> bool {
-        self.preview.is_none() && self.preview_task.is_none()
+        self.preview.load.is_none() && self.preview.task.is_none()
     }
 
     pub(crate) fn set_preview_shown(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.preview_shown == on {
+        if self.preview.shown == on {
             return;
         }
-        self.preview_shown = on;
+        self.preview.shown = on;
         if on {
             self.want_preview(cx);
         } else {
-            self.preview = None;
-            self.preview_task = None;
+            self.preview.load = None;
+            self.preview.task = None;
         }
     }
 
     pub fn want_preview(&mut self, cx: &mut Context<Self>) {
-        if !self.preview_shown {
+        if !self.preview.shown {
             return;
         }
         let (path, size, mtime_ms, row, wants_dims, plain, dir) = match self.preview_target() {
@@ -152,7 +153,7 @@ impl FilePane {
         let cached = size
             .filter(|_| wants_dims)
             .and_then(|size| store.get(&path, size, mtime_ms));
-        self.preview = Some(PreviewLoad {
+        self.preview.load = Some(PreviewLoad {
             path: path.clone(),
             size,
             mtime_ms,
@@ -162,7 +163,7 @@ impl FilePane {
             tags: Vec::new(),
         });
         let with_tags = row.is_some() && dir != self.path;
-        self.preview_task = None;
+        self.preview.task = None;
         if let Some(row) = row.as_ref().filter(|_| plain) {
             let keys = self
                 .thumb_key(row, &dir, crate::thumbs::INSPECTOR_EDGE)
@@ -177,7 +178,7 @@ impl FilePane {
         let dims_key = size
             .filter(|_| wants_dims && cached.is_none())
             .map(|size| (size, mtime_ms));
-        self.preview_task = Some(cx.spawn(async move |this, cx| {
+        self.preview.task = Some(cx.spawn(async move |this, cx| {
             let read = cx
                 .background_spawn({
                     let path = path.clone();
@@ -194,7 +195,7 @@ impl FilePane {
         read: PreviewRead,
         cx: &mut Context<Self>,
     ) {
-        if let Some(load) = self.preview.as_mut().filter(|p| p.path == path) {
+        if let Some(load) = self.preview.load.as_mut().filter(|p| p.path == path) {
             load.media = read.media.or(load.media);
             load.created = read.created;
             load.tags = read.tags;

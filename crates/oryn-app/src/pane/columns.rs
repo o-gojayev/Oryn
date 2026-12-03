@@ -2,16 +2,21 @@ use super::*;
 
 impl FilePane {
     pub(super) fn reset_columns(&mut self, cx: &mut Context<Self>) {
-        self.column_task = None;
+        self.column.task = None;
         self.stop_restore();
         if self.view != ViewMode::Columns {
-            self.columns.clear();
-            self.col_ix = 0;
+            self.column.list.clear();
+            self.column.ix = 0;
             return;
         }
-        let same_root = self.columns.first().is_some_and(|c| c.path == self.path);
+        let same_root = self
+            .column
+            .list
+            .first()
+            .is_some_and(|c| c.path == self.path);
         let chain: Vec<SharedString> = if same_root {
-            self.columns
+            self.column
+                .list
                 .iter()
                 .map_while(|c| c.selected().map(|r| r.name.clone()))
                 .collect()
@@ -22,36 +27,38 @@ impl FilePane {
                 .map(|r| vec![r.name.clone()])
                 .unwrap_or_default()
         };
-        let keep_ix = if same_root { self.col_ix } else { 0 };
-        self.column_kept = std::mem::take(&mut self.columns)
+        let keep_ix = if same_root { self.column.ix } else { 0 };
+        self.column.kept = std::mem::take(&mut self.column.list)
             .into_iter()
             .filter(|_| same_root)
             .map(|c| (c.path, c.selection))
             .collect();
         let root: Vec<Row> = self.rows.iter().filter(|r| !r.is_parent).cloned().collect();
-        self.columns = vec![Column::new(self.path.clone(), root)];
-        self.column_chain = chain.into();
-        self.column_restore = Some(keep_ix);
+        self.column.list = vec![Column::new(self.path.clone(), root)];
+        self.column.chain = chain.into();
+        self.column.restore = Some(keep_ix);
         self.continue_columns(cx);
     }
 
     pub(super) fn stop_restore(&mut self) {
-        self.column_restore = None;
-        self.column_chain.clear();
-        self.column_kept.clear();
+        self.column.restore = None;
+        self.column.chain.clear();
+        self.column.kept.clear();
     }
 
     fn continue_columns(&mut self, cx: &mut Context<Self>) {
-        if self.column_restore.is_none() {
+        if self.column.restore.is_none() {
             return;
         }
-        let ci = self.columns.len() - 1;
-        let found = self
-            .column_chain
-            .pop_front()
-            .and_then(|name| self.columns[ci].rows.iter().position(|r| r.name == name));
+        let ci = self.column.list.len() - 1;
+        let found = self.column.chain.pop_front().and_then(|name| {
+            self.column.list[ci]
+                .rows
+                .iter()
+                .position(|r| r.name == name)
+        });
         if let Some(ix) = found {
-            let col = &mut self.columns[ci];
+            let col = &mut self.column.list[ci];
             col.cursor = Some(ix);
             col.scroll.scroll_to_item(ix, ScrollStrategy::Center);
             if self.expand_from(ci, cx) {
@@ -62,9 +69,9 @@ impl FilePane {
     }
 
     fn end_restore(&mut self) {
-        let want = self.column_restore.unwrap_or(self.col_ix);
+        let want = self.column.restore.unwrap_or(self.column.ix);
         self.stop_restore();
-        self.col_ix = want.min(self.columns.len() - 1);
+        self.column.ix = want.min(self.column.list.len() - 1);
     }
 
     fn push_column(&mut self, path: PathBuf, mut rows: Vec<Row>, cx: &mut Context<Self>) {
@@ -72,28 +79,30 @@ impl FilePane {
             rows.retain(|r| !r.hidden);
         }
         let mut col = Column::new(path, self.arranged(rows));
-        if let Some((_, sel)) = self.column_kept.iter().find(|(p, _)| *p == col.path) {
+        if let Some((_, sel)) = self.column.kept.iter().find(|(p, _)| *p == col.path) {
             col.selection = sel.clone();
             col.selection.retain(&col.rows);
         }
-        self.columns.push(col);
-        if self.column_restore.is_none() {
-            self.col_scroll.scroll_to_item(self.columns.len() - 1);
+        self.column.list.push(col);
+        if self.column.restore.is_none() {
+            self.column
+                .scroll
+                .scroll_to_item(self.column.list.len() - 1);
         }
         self.continue_columns(cx);
         cx.notify();
     }
 
     fn expand_from(&mut self, ci: usize, cx: &mut Context<Self>) -> bool {
-        self.columns.truncate(ci + 1);
-        self.column_task = None;
-        let col = &self.columns[ci];
+        self.column.list.truncate(ci + 1);
+        self.column.task = None;
+        let col = &self.column.list[ci];
         let Some(row) = col.selected().filter(|r| r.is_dir) else {
             return false;
         };
         let child = col.path.join(row.name.as_ref());
         let read = read_listing(child.clone(), cx);
-        self.column_task = Some(cx.spawn(async move |this, cx| {
+        self.column.task = Some(cx.spawn(async move |this, cx| {
             let outcome = read.await;
             let _ = this.update(cx, |p, cx| match outcome {
                 Ok(rows) => p.push_column(child, rows, cx),
@@ -107,7 +116,7 @@ impl FilePane {
     }
 
     pub(super) fn col_select(&mut self, ci: usize, ri: usize, cx: &mut Context<Self>) {
-        let Some(col) = self.columns.get_mut(ci) else {
+        let Some(col) = self.column.list.get_mut(ci) else {
             return;
         };
         if col.rows.is_empty() {
@@ -117,7 +126,7 @@ impl FilePane {
         col.cursor = Some(ri);
         col.scroll.scroll_to_item(ri, ScrollStrategy::Nearest);
         let name = col.rows[ri].name.clone();
-        self.col_ix = ci;
+        self.column.ix = ci;
         self.stop_restore();
         self.expand_from(ci, cx);
         if ci == 0
@@ -128,22 +137,25 @@ impl FilePane {
         {
             self.cursor = ix;
         }
-        let last = self.columns.len() - 1;
-        let tail = if self.columns[last].selected().is_some_and(|r| !r.is_dir) {
+        let last = self.column.list.len() - 1;
+        let tail = if self.column.list[last].selected().is_some_and(|r| !r.is_dir) {
             last + 1
         } else {
             last
         };
-        self.col_scroll.scroll_to_item(tail);
+        self.column.scroll.scroll_to_item(tail);
         cx.notify();
     }
 
     pub(super) fn col_current(&self) -> Option<usize> {
-        self.columns.get(self.col_ix).and_then(|c| c.cursor)
+        self.column.list.get(self.column.ix).and_then(|c| c.cursor)
     }
 
     pub(super) fn col_len(&self) -> usize {
-        self.columns.get(self.col_ix).map_or(0, |c| c.rows.len())
+        self.column
+            .list
+            .get(self.column.ix)
+            .map_or(0, |c| c.rows.len())
     }
 
     pub(super) fn col_step(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -151,19 +163,19 @@ impl FilePane {
             None => 0,
             Some(cur) => cur.saturating_add_signed(delta),
         };
-        self.col_select(self.col_ix, next, cx);
+        self.col_select(self.column.ix, next, cx);
     }
 
     pub(super) fn col_left(&mut self, cx: &mut Context<Self>) {
-        if self.col_ix == 0 {
+        if self.column.ix == 0 {
             self.go_parent(cx);
             return;
         }
-        self.col_ix -= 1;
-        self.column_task = None;
+        self.column.ix -= 1;
+        self.column.task = None;
         self.stop_restore();
-        self.columns.truncate(self.col_ix + 2);
-        if let Some(child) = self.columns.get_mut(self.col_ix + 1) {
+        self.column.list.truncate(self.column.ix + 2);
+        if let Some(child) = self.column.list.get_mut(self.column.ix + 1) {
             child.cursor = None;
         }
         cx.notify();
@@ -171,22 +183,24 @@ impl FilePane {
 
     pub(super) fn col_right(&mut self, cx: &mut Context<Self>) {
         let has_child = self
-            .columns
-            .get(self.col_ix)
+            .column
+            .list
+            .get(self.column.ix)
             .and_then(Column::selected)
             .is_some_and(|r| r.is_dir);
         if has_child
             && self
-                .columns
-                .get(self.col_ix + 1)
+                .column
+                .list
+                .get(self.column.ix + 1)
                 .is_some_and(|c| !c.rows.is_empty())
         {
-            self.col_select(self.col_ix + 1, 0, cx);
+            self.col_select(self.column.ix + 1, 0, cx);
         }
     }
 
     pub(super) fn col_open(&mut self, cx: &mut Context<Self>) {
-        let Some(col) = self.columns.get(self.col_ix) else {
+        let Some(col) = self.column.list.get(self.column.ix) else {
             return;
         };
         let Some(row) = col.selected() else {
@@ -204,7 +218,8 @@ impl FilePane {
         if ci == 0 {
             return self.selection.contains(name);
         }
-        self.columns
+        self.column
+            .list
             .get(ci)
             .is_some_and(|c| c.selection.contains(name))
     }
@@ -216,11 +231,11 @@ impl FilePane {
         modifiers: Modifiers,
         cx: &mut Context<Self>,
     ) {
-        if ci >= self.columns.len() {
+        if ci >= self.column.list.len() {
             return;
         }
-        if ci != self.col_ix {
-            self.col_ix = ci;
+        if ci != self.column.ix {
+            self.column.ix = ci;
             self.reset_anchor();
         }
         let mode = PickMode::from_keys(&ClickKeys::new(modifiers));
@@ -236,12 +251,12 @@ impl FilePane {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let col = &self.columns[ci];
+        let col = &self.column.list[ci];
         let row = &col.rows[ri];
         let selected = col.cursor == Some(ri);
         let marked = self.column_marked(ci, &row.name);
-        let lit = marked || (selected && active && ci == self.col_ix);
-        let strong = lit && (marked || !self.has_marks() || ci != self.col_ix);
+        let lit = marked || (selected && active && ci == self.column.ix);
+        let strong = lit && (marked || !self.has_marks() || ci != self.column.ix);
         let item = div()
             .id(ri)
             .debug_selector(|| format!("col-{ci}-{}", row.name))
@@ -351,7 +366,7 @@ impl FilePane {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let col = &self.columns[ci];
+        let col = &self.column.list[ci];
         let body: AnyElement = if col.rows.is_empty() {
             div()
                 .flex()
@@ -369,7 +384,7 @@ impl FilePane {
                 cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                     let p = palette(cx);
                     let active = this.focus.contains_focused(window, cx);
-                    let len = this.columns.get(ci).map_or(0, |c| c.rows.len());
+                    let len = this.column.list.get(ci).map_or(0, |c| c.rows.len());
                     range
                         .filter(|ri| *ri < len)
                         .map(|ri| this.render_column_row(ci, ri, active, &p, cx))
@@ -396,7 +411,7 @@ impl FilePane {
             .p(px(4.0))
             .border_r_1()
             .border_color(p.divider)
-            .when(active && ci == self.col_ix, |d| d.bg(p.ink(0.015)))
+            .when(active && ci == self.column.ix, |d| d.bg(p.ink(0.015)))
             .child(body);
         Self::column_drop_target(wrap, col.path.clone(), cx).into_any_element()
     }
@@ -407,7 +422,7 @@ impl FilePane {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let inspector = self.columns.last().and_then(|c| {
+        let inspector = self.column.list.last().and_then(|c| {
             c.selected()
                 .filter(|r| !r.is_dir)
                 .map(|r| self.render_inspector(&c.path, r, p))
@@ -420,8 +435,8 @@ impl FilePane {
             .flex_1()
             .min_h_0()
             .overflow_x_scroll()
-            .track_scroll(&self.col_scroll)
-            .children((0..self.columns.len()).map(|ci| self.render_column(ci, active, p, cx)))
+            .track_scroll(&self.column.scroll)
+            .children((0..self.column.list.len()).map(|ci| self.render_column(ci, active, p, cx)))
             .children(inspector)
             .into_any_element()
     }

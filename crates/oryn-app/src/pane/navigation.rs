@@ -21,7 +21,8 @@ impl FilePane {
                 .unwrap_or_default();
             let parent = path.parent();
             let rows = self
-                .columns
+                .column
+                .list
                 .iter()
                 .find(|c| Some(c.path.as_path()) == parent)
                 .map_or(self.rows.as_slice(), |c| c.rows.as_slice());
@@ -71,11 +72,11 @@ impl FilePane {
         let started = Instant::now();
         let focus = focus_name.map(str::to_string);
         self.refresh_task = None;
-        self.column_task = None;
+        self.column.task = None;
         self.stop_restore();
         self.stop_sizing();
         self.stop_media();
-        self.unmeasurable.clear();
+        self.sizes.unmeasurable.clear();
         let read = read_listing(path.clone(), cx);
         let loading_delay = cx.background_executor().timer(LOADING_DELAY);
         self.loading_task = Some(cx.spawn(async move |this, cx| {
@@ -138,7 +139,7 @@ impl FilePane {
                 }
                 self.path = path;
                 if entering {
-                    self.sizes_wanted = false;
+                    self.sizes.wanted = false;
                     cx.emit(PaneEvent::Opened(self.path.clone()));
                     self.apply_folder_view(cx);
                 }
@@ -166,7 +167,7 @@ impl FilePane {
 
     #[cfg(test)]
     pub fn is_loading(&self) -> bool {
-        self.pending.is_some() || self.column_restore.is_some()
+        self.pending.is_some() || self.column.restore.is_some()
     }
 
     fn settled_path(&self) -> Option<PathBuf> {
@@ -212,7 +213,7 @@ impl FilePane {
         if self.pending.is_some() {
             return;
         }
-        if self.flat.is_some() {
+        if self.flat.current.is_some() {
             let keep = focus
                 .map(str::to_string)
                 .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
@@ -248,9 +249,9 @@ impl FilePane {
                 rows.extend(items);
                 self.all_rows = rows;
                 self.error = None;
-                if self.preview.as_ref().is_some_and(|l| l.is_dir) {
-                    self.preview = None;
-                    self.preview_task = None;
+                if self.preview.load.as_ref().is_some_and(|l| l.is_dir) {
+                    self.preview.load = None;
+                    self.preview.task = None;
                 }
                 self.apply_cached_sizes(cx);
                 self.apply_cached_media(cx);
@@ -427,7 +428,7 @@ impl FilePane {
     }
 
     pub(super) fn open_column_in_tab(&self, ci: usize, ri: usize, cx: &mut Context<Self>) {
-        let col = self.columns.get(ci);
+        let col = self.column.list.get(ci);
         if let Some((col, row)) = col.and_then(|col| Some((col, col.rows.get(ri)?))) {
             self.emit_tab(row, &col.path, cx);
         }
@@ -436,7 +437,7 @@ impl FilePane {
     #[cfg(test)]
     pub fn lose_rows_for_test(&mut self) {
         self.rows.clear();
-        self.columns.clear();
+        self.column.list.clear();
     }
 
     fn emit_tab(&self, row: &Row, dir: &Path, cx: &mut Context<Self>) {

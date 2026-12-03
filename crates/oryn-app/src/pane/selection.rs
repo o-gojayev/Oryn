@@ -7,7 +7,7 @@ impl FilePane {
 
     fn op_dir_ref(&self) -> &Path {
         if self.view == ViewMode::Columns
-            && let Some(col) = self.columns.get(self.col_ix)
+            && let Some(col) = self.column.list.get(self.column.ix)
         {
             return &col.path;
         }
@@ -16,7 +16,7 @@ impl FilePane {
 
     pub fn cursor_entry(&self) -> Option<(String, bool)> {
         if self.view == ViewMode::Columns
-            && let Some(col) = self.columns.get(self.col_ix)
+            && let Some(col) = self.column.list.get(self.column.ix)
         {
             return col.selected().map(|r| (r.name.to_string(), r.is_dir));
         }
@@ -28,7 +28,7 @@ impl FilePane {
 
     pub fn cursor_link(&self) -> LinkState {
         if self.view == ViewMode::Columns
-            && let Some(col) = self.columns.get(self.col_ix)
+            && let Some(col) = self.column.list.get(self.column.ix)
         {
             return col.selected().map_or(LinkState::None, |r| r.link);
         }
@@ -40,8 +40,8 @@ impl FilePane {
 
     pub(super) fn marks(&self) -> (&[Row], &Selection) {
         if self.view == ViewMode::Columns
-            && self.col_ix > 0
-            && let Some(col) = self.columns.get(self.col_ix)
+            && self.column.ix > 0
+            && let Some(col) = self.column.list.get(self.column.ix)
         {
             return (&col.rows, &col.selection);
         }
@@ -49,9 +49,9 @@ impl FilePane {
     }
 
     pub(super) fn marks_mut(&mut self) -> (&[Row], &mut Selection) {
-        let ci = self.col_ix;
+        let ci = self.column.ix;
         let in_columns = self.view == ViewMode::Columns && ci > 0;
-        match self.columns.get_mut(ci) {
+        match self.column.list.get_mut(ci) {
             Some(col) if in_columns => (&col.rows, &mut col.selection),
             _ => (&self.rows, &mut self.selection),
         }
@@ -65,8 +65,8 @@ impl FilePane {
                 marker: &mut self.marker,
             });
         }
-        let ci = self.col_ix;
-        let col = self.columns.get_mut(ci)?;
+        let ci = self.column.ix;
+        let col = self.column.list.get_mut(ci)?;
         let (selection, marker) = if ci == 0 {
             (&mut self.selection, &mut self.marker)
         } else {
@@ -164,7 +164,7 @@ impl FilePane {
     pub fn clear_marks(&mut self) {
         self.selection.clear();
         self.marker.reset();
-        for col in &mut self.columns {
+        for col in &mut self.column.list {
             col.selection.clear();
             col.marker.reset();
         }
@@ -215,7 +215,11 @@ impl FilePane {
 
     pub(super) fn cursor_row(&self) -> Option<&Row> {
         if self.view == ViewMode::Columns {
-            return self.columns.get(self.col_ix).and_then(Column::selected);
+            return self
+                .column
+                .list
+                .get(self.column.ix)
+                .and_then(Column::selected);
         }
         self.rows.get(self.cursor)
     }
@@ -314,15 +318,16 @@ impl FilePane {
     }
 
     fn shown_rows(&self) -> &[Row] {
-        match self.columns.get(self.col_ix) {
-            Some(col) if self.view == ViewMode::Columns && self.col_ix > 0 => &col.rows,
+        match self.column.list.get(self.column.ix) {
+            Some(col) if self.view == ViewMode::Columns && self.column.ix > 0 => &col.rows,
             _ => &self.rows,
         }
     }
 
     pub(super) fn cursor_dir(&self) -> &Path {
-        self.columns
-            .get(self.col_ix)
+        self.column
+            .list
+            .get(self.column.ix)
             .filter(|_| self.view == ViewMode::Columns)
             .map_or(&self.path, |c| &c.path)
     }

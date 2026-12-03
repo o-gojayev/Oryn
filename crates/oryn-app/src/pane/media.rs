@@ -2,8 +2,8 @@ use super::*;
 
 impl FilePane {
     pub(super) fn stop_media(&mut self) {
-        self.media_task = None;
-        self.media_pending.clear();
+        self.media.task = None;
+        self.media.pending.clear();
     }
 
     fn wants_media(&self, column: MediaColumn) -> bool {
@@ -54,13 +54,13 @@ impl FilePane {
         if names.is_empty() {
             return self.stop_media();
         }
-        if names == self.media_pending {
+        if names == self.media.pending {
             return;
         }
-        self.media_pending = names;
+        self.media.pending = names;
         let dir = self.path.clone();
         let executor = cx.background_executor().clone();
-        self.media_task = Some(cx.spawn(async move |this, cx| {
+        self.media.task = Some(cx.spawn(async move |this, cx| {
             let finished =
                 futures::stream::iter(todo.into_iter().map(|(name, size, mtime_ms, column)| {
                     let path = dir.join(name.as_ref());
@@ -86,7 +86,7 @@ impl FilePane {
         cx: &mut Context<Self>,
     ) {
         for (name, size, mtime_ms, value) in batch {
-            self.media_pending.remove(&name);
+            self.media.pending.remove(&name);
             for row in self
                 .all_rows
                 .iter_mut()
@@ -123,7 +123,7 @@ impl FilePane {
 
     #[cfg(test)]
     pub fn media_pending(&self) -> usize {
-        self.media_pending.len()
+        self.media.pending.len()
     }
 
     #[cfg(test)]
