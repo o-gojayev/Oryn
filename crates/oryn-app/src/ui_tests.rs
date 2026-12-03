@@ -5442,6 +5442,7 @@ mod plurals;
 mod queue;
 mod quit;
 mod refresh;
+mod rename_case;
 mod rename_stem;
 #[cfg(unix)]
 mod safe_replace;
