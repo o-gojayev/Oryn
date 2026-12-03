@@ -336,3 +336,22 @@ fn hovering_a_row_selects_it_and_a_missing_row_is_not_selected(cx: &mut TestAppC
     }
     assert_eq!(cx.update(|cx| ws.read(cx).menu_selected()), Some(2));
 }
+
+#[gpui_kit::test]
+fn the_context_menu_writes_shift_the_way_the_system_does(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    right_click(cx, window, "row-notes.txt");
+    let keys = cx.update(|cx| ws.read(cx).menu_item_keys());
+    let shift = ["Shift+", "\u{21e7}"][cfg!(target_os = "macos") as usize];
+    for (label, key) in [
+        ("Duplicate", "F5"),
+        ("Delete Permanently", "Del"),
+        ("New File", "F7"),
+    ] {
+        let want = (label.to_string(), format!("{shift}{key}"));
+        assert!(keys.contains(&want), "{want:?} in {keys:?}");
+    }
+}

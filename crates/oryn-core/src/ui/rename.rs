@@ -283,9 +283,10 @@ fn give_back(dir: &std::path::Path, staged: &[Staged], landed: usize) -> Vec<(St
 pub fn apply_plan(
     dir: &std::path::Path,
     planned: &[Planned],
-) -> Result<Vec<(String, String)>, String> {
+) -> (Vec<(String, String)>, Option<String>) {
     if let Some(bad) = planned.iter().find(|p| p.problem.is_some()) {
-        return Err(format!("{}: {}", bad.new, bad.problem.unwrap_or("problem")));
+        let e = format!("{}: {}", bad.new, bad.problem.unwrap_or("problem"));
+        return (Vec::new(), Some(e));
     }
     let moves: Vec<&Planned> = planned.iter().filter(|p| p.old != p.new).collect();
     let stamp = std::process::id();
@@ -294,7 +295,8 @@ pub fn apply_plan(
         let tmp = free_temp(dir, stamp, i);
         if let Err(e) = std::fs::rename(dir.join(&p.old), dir.join(&tmp)) {
             let stranded = give_back(dir, &staged, 0);
-            return Err(stranded_message(format!("{}: {e}.", p.old), &stranded));
+            let message = stranded_message(format!("{}: {e}.", p.old), &stranded);
+            return (stranded, Some(message));
         }
         staged.push(Staged {
             tmp,
@@ -307,18 +309,19 @@ pub fn apply_plan(
         .find(|p| std::fs::symlink_metadata(dir.join(&p.new)).is_ok())
     {
         let stranded = give_back(dir, &staged, 0);
-        return Err(stranded_message(
-            format!("\u{201c}{}\u{201d} already exists.", p.new),
-            &stranded,
-        ));
+        let taken = format!("\u{201c}{}\u{201d} already exists.", p.new);
+        let message = stranded_message(taken, &stranded);
+        return (stranded, Some(message));
     }
     for (landed, s) in staged.iter().enumerate() {
         if let Err(e) = std::fs::rename(dir.join(&s.tmp), dir.join(&s.new)) {
             let stranded = give_back(dir, &staged, landed);
-            return Err(stranded_message(format!("{}: {e}.", s.old), &stranded));
+            let message = stranded_message(format!("{}: {e}.", s.old), &stranded);
+            return (stranded, Some(message));
         }
     }
-    Ok(staged.into_iter().map(|s| (s.old, s.new)).collect())
+    let renamed = staged.into_iter().map(|s| (s.old, s.new)).collect();
+    (renamed, None)
 }
 
 #[cfg(test)]
@@ -463,7 +466,9 @@ mod tests {
         };
         let p = plan(&names, &swap, DAY, &others);
         assert_eq!(p[0].problem, Some("invalid name"));
-        assert!(apply_plan(std::path::Path::new("/nonexistent"), &p).is_err());
+        assert!(apply_plan(std::path::Path::new("/nonexistent"), &p)
+            .1
+            .is_some());
     }
 
     #[test]
@@ -483,8 +488,9 @@ mod tests {
                 problem: None,
             },
         ];
-        let renamed = apply_plan(tmp.path(), &planned).unwrap();
+        let (renamed, error) = apply_plan(tmp.path(), &planned);
         assert_eq!(renamed.len(), 2);
+        assert_eq!(error, None);
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("1.txt")).unwrap(),
             "two"
@@ -494,7 +500,7 @@ mod tests {
             new: "x".into(),
             problem: None,
         }];
-        assert!(apply_plan(tmp.path(), &missing).is_err());
+        assert!(apply_plan(tmp.path(), &missing).1.is_some());
     }
 
     #[test]
