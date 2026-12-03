@@ -5456,6 +5456,7 @@ mod file_clipboard;
 mod flat_view;
 mod folder_sizes;
 mod folder_with_selection;
+mod grid_right_click;
 mod hidden_flag;
 mod history_list;
 mod home;
