@@ -195,3 +195,40 @@ fn batch_rename_applies_names_that_only_windows_refuses(cx: &mut TestAppContext)
     );
     assert_eq!(std::fs::read_to_string(a.join("draft.")).unwrap(), "body");
 }
+
+#[gpui_kit::test]
+fn batch_rename_refuses_a_nul_name_and_keeps_the_files(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::MultiRename);
+    set_batch_rule(cx, window, &ws, "notes", "a\u{0}b");
+    assert_eq!(batch_new_names(cx, &ws), ["a\u{0}b.txt"]);
+    assert_eq!(batch_problems(cx, &ws), vec!["invalid name"]);
+    click(cx, window, "batch-apply");
+    assert!(batch_open(cx, &ws));
+    assert_eq!(listed(&a), ["notes.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "hello"
+    );
+}
+
+#[cfg(windows)]
+#[gpui_kit::test]
+fn batch_rename_refuses_superscript_device_names_and_trailing_spaces(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("plain"), "body").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "plain");
+    send(cx, window, crate::actions::MultiRename);
+    for replace in ["COM\u{b9}", "draft "] {
+        set_batch_rule(cx, window, &ws, "plain", replace);
+        assert_eq!(batch_problems(cx, &ws), vec!["invalid name"]);
+        click(cx, window, "batch-apply");
+        assert!(batch_open(cx, &ws));
+        assert_eq!(listed(&a), ["notes.txt", "plain"]);
+    }
+}

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 use oryn_core::batch::BatchKind;
-use oryn_core::file_clipboard::{self, Effect};
+use oryn_core::file_clipboard;
 use oryn_core::paste_file::{Pasted, write};
 use oryn_core::undo::Change;
 
@@ -63,7 +63,7 @@ pub(super) fn cut_holding(
     sources: &[PathBuf],
 ) -> Option<Vec<PathBuf>> {
     let files = item.and_then(files_of)?;
-    (file_clipboard::effect() == Some(Effect::Move) && sources.iter().all(|s| files.contains(s)))
+    (file_clipboard::cut().as_ref() == Some(&files) && sources.iter().all(|s| files.contains(s)))
         .then_some(files)
 }
 
@@ -95,8 +95,8 @@ impl Workspace {
             self.clipboard = None;
         }
         let item = cx.read_from_clipboard();
-        if file_clipboard::effect() == Some(Effect::Move)
-            && item.as_ref().and_then(files_of).as_deref() == Some(cut)
+        if item.as_ref().and_then(files_of).as_deref() == Some(cut)
+            && file_clipboard::cut().as_deref() == Some(cut)
         {
             file_clipboard::clear();
         }
@@ -120,7 +120,7 @@ impl Workspace {
             return self.paste_present(kind, sources, window, cx);
         }
         if let Some(sources) = item.as_ref().and_then(files_of) {
-            let kind = if file_clipboard::effect() == Some(Effect::Move) {
+            let kind = if file_clipboard::cut().as_ref() == Some(&sources) {
                 BatchKind::Move
             } else {
                 BatchKind::Copy
