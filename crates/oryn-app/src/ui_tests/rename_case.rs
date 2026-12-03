@@ -1,6 +1,6 @@
 use super::*;
 
-fn listed(dir: &Path) -> Vec<String> {
+pub(crate) fn listed(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -9,7 +9,7 @@ fn listed(dir: &Path) -> Vec<String> {
     names
 }
 
-fn rename_to(
+pub(crate) fn rename_to(
     cx: &mut TestAppContext,
     window: AnyWindowHandle,
     ws: &Entity<Workspace>,

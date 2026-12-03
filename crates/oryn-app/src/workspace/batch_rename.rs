@@ -592,3 +592,26 @@ impl Workspace {
         )
     }
 }
+
+#[cfg(test)]
+impl Workspace {
+    pub fn batch_is_open(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    pub fn batch_new_names_for_test(&self, cx: &App) -> Vec<String> {
+        let b = self.batch.as_ref().expect("batch rename is open");
+        plan(&b.names, &b.options(cx), Day::today(), &b.others)
+            .into_iter()
+            .map(|p| p.new)
+            .collect()
+    }
+
+    pub fn batch_problems_for_test(&self, cx: &App) -> Vec<&'static str> {
+        let b = self.batch.as_ref().expect("batch rename is open");
+        plan(&b.names, &b.options(cx), Day::today(), &b.others)
+            .iter()
+            .filter_map(|p| p.problem)
+            .collect()
+    }
+}
