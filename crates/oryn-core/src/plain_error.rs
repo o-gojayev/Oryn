@@ -10,6 +10,9 @@ pub fn plain_error(text: &str) -> String {
         let closed = digits > 0 && after[digits..].starts_with(')');
         if closed && !continues_name(&after[digits + 1..]) {
             rest = &after[digits + 1..];
+            if plain.ends_with('.') {
+                rest = rest.strip_prefix('.').unwrap_or(rest);
+            }
         } else {
             plain.push_str(TAIL);
             rest = after;
@@ -57,6 +60,14 @@ mod tests {
         assert_eq!(
             plain_error("The disk is full (os error 28)."),
             "The disk is full."
+        );
+        assert_eq!(
+            plain_error("old.txt: Access is denied. (os error 5)."),
+            "old.txt: Access is denied."
+        );
+        assert_eq!(
+            plain_error("Access is denied. (os error 5). report.docx is open in Word."),
+            "Access is denied. report.docx is open in Word."
         );
     }
 

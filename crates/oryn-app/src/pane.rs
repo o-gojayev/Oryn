@@ -2774,12 +2774,22 @@ impl FilePane {
     }
 
     fn open_in_tab(&self, ix: usize, cx: &mut Context<Self>) {
-        self.emit_tab(&self.rows[ix], &self.path, cx);
+        if let Some(row) = self.rows.get(ix) {
+            self.emit_tab(row, &self.path, cx);
+        }
     }
 
     fn open_column_in_tab(&self, ci: usize, ri: usize, cx: &mut Context<Self>) {
-        let col = &self.columns[ci];
-        self.emit_tab(&col.rows[ri], &col.path, cx);
+        let col = self.columns.get(ci);
+        if let Some((col, row)) = col.and_then(|col| Some((col, col.rows.get(ri)?))) {
+            self.emit_tab(row, &col.path, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn lose_rows_for_test(&mut self) {
+        self.rows.clear();
+        self.columns.clear();
     }
 
     fn emit_tab(&self, row: &Row, dir: &Path, cx: &mut Context<Self>) {
@@ -3268,11 +3278,6 @@ impl FilePane {
         let marked = self.column_marked(ci, &row.name);
         let lit = marked || (selected && active && ci == self.col_ix);
         let strong = lit && (marked || !self.has_marks() || ci != self.col_ix);
-        let target = if row.is_dir {
-            col.path.join(row.name.as_ref())
-        } else {
-            col.path.clone()
-        };
         let item = div()
             .id(ri)
             .debug_selector(|| format!("col-{ci}-{}", row.name))
@@ -3351,7 +3356,11 @@ impl FilePane {
                         .child("\u{203a}"),
                 )
             });
-        file_drop_target(item, target, cx, |pane, paths, dir, _, cx| {
+        if !row.is_dir {
+            return item;
+        }
+        let into = col.path.join(row.name.as_ref());
+        file_drop_target(item, into, cx, |pane, paths, dir, _, cx| {
             pane.emit_drop(paths, dir, cx)
         })
     }
