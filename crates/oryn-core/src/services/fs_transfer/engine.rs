@@ -1535,17 +1535,28 @@ mod tests {
         assert_eq!(fs::read(src.join("a.txt")).unwrap(), b"alpha");
         assert!(fs::symlink_metadata(src.join("link")).is_ok());
         for name in ["a.txt", "link"] {
-            let failure = failures
-                .iter()
-                .find(|f| f.src == src.join(name))
-                .unwrap_or_else(|| panic!("{name} is not reported"));
-            assert!(
-                failure
-                    .error
-                    .starts_with("Copied, but could not be removed from the source: "),
-                "{}",
-                failure.error
-            );
+            let reported = failures.iter().any(|f| {
+                f.src == src.join(name)
+                    && f.error
+                        .starts_with("Copied, but could not be removed from the source: ")
+            });
+            assert!(reported, "{name}: {failures:?}");
         }
+    }
+
+    #[test]
+    fn a_move_into_its_own_folder_is_refused_and_keeps_every_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("inner")).unwrap();
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        let sink = TestSink::default();
+
+        let (result, failures) = CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src)
+            .run_move(&src, &src.join("inner/src"));
+
+        assert!(result.is_err() && failures.is_empty());
+        assert_eq!(fs::read(src.join("a.txt")).unwrap(), b"alpha");
+        assert_eq!(names_in(&src.join("inner")), Vec::<String>::new());
     }
 }
