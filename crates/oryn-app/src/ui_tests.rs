@@ -3814,6 +3814,7 @@ fn a_move_to_trash_is_undone_and_redone(cx: &mut TestAppContext) {
     );
 }
 
+mod batch_safe;
 mod tags;
 mod tags_follow;
 

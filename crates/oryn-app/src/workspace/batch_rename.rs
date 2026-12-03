@@ -143,6 +143,14 @@ impl Workspace {
         r.update(cx, |s, cx| s.set_value(replace.to_string(), window, cx));
     }
 
+    #[cfg(test)]
+    pub fn batch_error_for_test(&self) -> Option<String> {
+        self.batch
+            .as_ref()
+            .and_then(|b| b.error.as_ref())
+            .map(|e| e.to_string())
+    }
+
     fn close_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.batch = None;
         self.focus_pane(self.active, window, cx);
@@ -378,6 +386,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("batch-dialog")
+                        .debug_selector(|| "batch-dialog".to_string())
                         .role(Role::Dialog)
                         .aria_label("Batch rename")
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -495,21 +504,29 @@ impl Workspace {
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .debug_selector(|| "batch-status".to_string())
                                         .text_size(px(12.0))
                                         .text_color(if problems > 0 || b.error.is_some() {
                                             hex(0xff6961)
                                         } else {
                                             p.text_muted
                                         })
-                                        .debug_selector({
-                                            let status = status.clone();
-                                            move || format!("batch-status-{status}")
-                                        })
-                                        .child(status),
+                                        .child(
+                                            div()
+                                                .debug_selector({
+                                                    let status = status.clone();
+                                                    move || format!("batch-status-{status}")
+                                                })
+                                                .child(status),
+                                        ),
                                 )
                                 .child(
                                     div()
                                         .id("batch-cancel")
+                                        .debug_selector(|| "batch-cancel".to_string())
+                                        .flex_none()
                                         .role(Role::Button)
                                         .aria_label("Cancel")
                                         .px(px(16.0))
@@ -532,7 +549,8 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("batch-apply")
-                                        .debug_selector(|| "batch-apply".into())
+                                        .debug_selector(|| "batch-apply".to_string())
+                                        .flex_none()
                                         .role(Role::Button)
                                         .aria_label("Rename")
                                         .px(px(16.0))
