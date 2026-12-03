@@ -35,10 +35,11 @@ fn grid_tiles_at_150_percent_fit_the_window_and_down_moves_one_row(cx: &mut Test
     send(cx, window, ViewGrid);
 
     send(cx, window, MoveDown);
-    let step = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor);
+    send(cx, window, MoveDown);
+    let step = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor.unwrap_or(0));
     let grid = bounds_of(cx, window, "grid");
     let row = first_row(cx, window, 40);
-    assert_eq!(row.len() + 1, step, "tiles per row vs arrow step");
+    assert_eq!(row.len(), step, "tiles per row vs arrow step");
     for tile in &row {
         assert!(tile.right() <= grid.right(), "tile cut: {tile:?} {grid:?}");
     }

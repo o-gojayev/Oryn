@@ -28,7 +28,7 @@ impl FilePane {
     }
 
     pub fn type_filter_total(&self) -> Option<usize> {
-        (!self.types.is_empty()).then(|| self.all_rows.iter().filter(|r| !r.is_parent).count())
+        (!self.types.is_empty()).then_some(self.all_rows.len())
     }
 
     fn type_chip(
@@ -115,12 +115,11 @@ impl FilePane {
         let columns = self.view == ViewMode::Columns;
         let (list, current) = match self.column.list.get(self.column.ix).filter(|_| columns) {
             Some(col) => (&col.rows, col.cursor),
-            None => (&self.rows, Some(self.cursor)),
+            None => (&self.rows, self.cursor),
         };
-        let rows: Vec<usize> = (0..list.len()).filter(|&ix| !list[ix].is_parent).collect();
-        let names: Vec<&str> = rows.iter().map(|&ix| list[ix].name.as_ref()).collect();
-        let at = rows.iter().position(|&ix| Some(ix) == current).unwrap_or(0);
-        let hit = type_jump::jump(&names, &typed, at).map(|k| rows[k]);
+        let names: Vec<&str> = list.iter().map(|r| r.name.as_ref()).collect();
+        let at = current.unwrap_or(0);
+        let hit = type_jump::jump(&names, &typed, at);
         self.typing.miss = hit.is_none();
         if let Some(ix) = hit {
             if columns {

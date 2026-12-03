@@ -85,7 +85,6 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
                 hidden: oryn_core::hidden::is_hidden(&it.base, None),
                 name: it.base.into(),
                 is_dir: it.is_dir,
-                is_parent: false,
                 size: it.size,
                 mtime_ms: rfc3339_millis(&it.mtime),
                 stamp: 0,
@@ -102,7 +101,6 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
         .map(|it| Row {
             name: it.name.into(),
             is_dir: it.is_dir,
-            is_parent: false,
             size: it.size,
             mtime_ms: rfc3339_millis(&it.mtime),
             stamp: it.stamp,

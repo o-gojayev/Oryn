@@ -154,10 +154,10 @@ fn page_down_moves_further_when_the_rows_are_shorter(cx: &mut TestAppContext) {
     let page = |cx: &mut TestAppContext| {
         cx.update(|cx| {
             let pane = ws.read(cx).pane_at(0);
-            pane.update(cx, |p, _| p.cursor = 0);
+            pane.update(cx, |p, _| p.cursor = Some(0));
         });
         send(cx, window, crate::actions::PageDown);
-        cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor)
+        cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor.unwrap_or(0))
     };
     click(cx, window, "btn-settings-done");
     let normal = page(cx);
@@ -259,7 +259,7 @@ fn the_cursor_row_stays_on_screen_through_every_height_from_any_place(cx: &mut T
         frame(cx, window);
         let name = cx.update(|cx| {
             let pane = ws.read(cx).pane_at(0);
-            pane.read(cx).rows[pane.read(cx).cursor].name.to_string()
+            pane.read(cx).row_at_cursor().unwrap().name.to_string()
         });
         let sel: &'static str = Box::leak(format!("row-{name}").into_boxed_str());
         assert!(on_screen(cx, window, sel), "{count} {down} {scale} start");
@@ -282,7 +282,7 @@ fn the_cursor_row_stays_on_screen_through_every_height_from_any_place(cx: &mut T
 fn cursor_sel(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> &'static str {
     let name = cx.update(|cx| {
         let pane = ws.read(cx).pane_at(side);
-        pane.read(cx).rows[pane.read(cx).cursor].name.to_string()
+        pane.read(cx).row_at_cursor().unwrap().name.to_string()
     });
     Box::leak(format!("row-{name}").into_boxed_str())
 }

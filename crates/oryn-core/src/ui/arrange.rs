@@ -127,7 +127,7 @@ pub fn fuzzy_score(base: &str, query: &str) -> i64 {
 }
 
 pub fn short_extension(base: &str, is_dir: bool) -> String {
-    if base == ".." || is_dir {
+    if is_dir {
         return "\u{2014}".into();
     }
     match base.rfind('.') {
@@ -183,18 +183,14 @@ pub fn arrange<E: ArrangeEntry>(
     types: &[FileType],
 ) -> Vec<usize> {
     let filter = filter.trim();
-    let allowed = |it: &E| it.base() == ".." || file_types::matches(types, it.base(), it.is_dir());
+    let allowed = |it: &E| file_types::matches(types, it.base(), it.is_dir());
     if !filter.is_empty() {
         let mut scored: Vec<(usize, i64)> = items
             .iter()
             .enumerate()
             .filter(|(_, it)| allowed(it))
             .filter_map(|(i, it)| {
-                let score = if it.base() == ".." {
-                    9999
-                } else {
-                    fuzzy_score(it.base(), filter)
-                };
+                let score = fuzzy_score(it.base(), filter);
                 (score > 0).then_some((i, score))
             })
             .collect();
@@ -203,10 +199,7 @@ pub fn arrange<E: ArrangeEntry>(
     }
 
     let folders_first = folders.applies(order.field);
-    let parent = items.iter().position(|it| it.base() == "..");
-    let mut rest: Vec<usize> = (0..items.len())
-        .filter(|&i| Some(i) != parent && allowed(&items[i]))
-        .collect();
+    let mut rest: Vec<usize> = (0..items.len()).filter(|&i| allowed(&items[i])).collect();
     rest.sort_by(|&ia, &ib| {
         let (a, b) = (&items[ia], &items[ib]);
         if folders_first && a.is_dir() != b.is_dir() {
@@ -244,7 +237,7 @@ pub fn arrange<E: ArrangeEntry>(
             ord.reverse()
         }
     });
-    parent.into_iter().chain(rest).collect()
+    rest
 }
 
 #[cfg(test)]
@@ -297,9 +290,8 @@ mod tests {
     }
 
     #[test]
-    fn filter_keeps_parent_first_and_ranks_by_score() {
+    fn filter_ranks_by_score() {
         let items = [
-            It("..", true, 0, 0),
             It("app.ts", false, 0, 0),
             It("apple.png", false, 0, 0),
             It("zebra.txt", false, 0, 0),
@@ -310,7 +302,7 @@ mod tests {
                 &items,
                 arrange(&items, "app", order, FoldersOnTop::Always, &[])
             ),
-            ["..", "app.ts", "apple.png"]
+            ["app.ts", "apple.png"]
         );
     }
 
@@ -322,7 +314,6 @@ mod tests {
             It("file_b.png", false, 300, 1_767_225_600_000),
             It("file_a.txt", false, 100, 1_769_904_000_000),
             It("file_c.doc", false, 200, 0),
-            It("..", true, 0, 0),
         ];
         let sort = |field, ascending| {
             names(
@@ -339,7 +330,6 @@ mod tests {
         assert_eq!(
             sort(SortField::Name, true),
             [
-                "..",
                 "a_folder",
                 "z_folder",
                 "file_a.txt",
@@ -350,7 +340,6 @@ mod tests {
         assert_eq!(
             sort(SortField::Name, false),
             [
-                "..",
                 "z_folder",
                 "a_folder",
                 "file_c.doc",
@@ -359,15 +348,15 @@ mod tests {
             ]
         );
         assert_eq!(
-            sort(SortField::Ext, true)[3..],
+            sort(SortField::Ext, true)[2..],
             ["file_c.doc", "file_b.png", "file_a.txt"]
         );
         assert_eq!(
-            sort(SortField::Size, true)[3..],
+            sort(SortField::Size, true)[2..],
             ["file_a.txt", "file_c.doc", "file_b.png"]
         );
         assert_eq!(
-            sort(SortField::Date, true)[3..],
+            sort(SortField::Date, true)[2..],
             ["file_c.doc", "file_b.png", "file_a.txt"]
         );
     }
@@ -494,7 +483,6 @@ mod tests {
     #[test]
     fn folders_mix_with_files_when_not_kept_on_top() {
         let items = [
-            It("..", true, 0, 0),
             It("old_folder", true, 0, 1000),
             It("new_file.txt", false, 400, 9000),
             It("new_folder", true, 0, 8000),
@@ -508,56 +496,26 @@ mod tests {
         };
         assert_eq!(
             sort(SortField::Date, false, FoldersOnTop::Always),
-            [
-                "..",
-                "new_folder",
-                "old_folder",
-                "new_file.txt",
-                "old_file.txt"
-            ]
+            ["new_folder", "old_folder", "new_file.txt", "old_file.txt"]
         );
         assert_eq!(
             sort(SortField::Date, false, FoldersOnTop::Never),
-            [
-                "..",
-                "new_file.txt",
-                "new_folder",
-                "old_file.txt",
-                "old_folder"
-            ]
+            ["new_file.txt", "new_folder", "old_file.txt", "old_folder"]
         );
         assert_eq!(
             sort(SortField::Date, false, FoldersOnTop::ExceptDate),
-            [
-                "..",
-                "new_file.txt",
-                "new_folder",
-                "old_file.txt",
-                "old_folder"
-            ]
+            ["new_file.txt", "new_folder", "old_file.txt", "old_folder"]
         );
         assert_eq!(
             sort(SortField::Name, true, FoldersOnTop::ExceptDate),
-            [
-                "..",
-                "new_folder",
-                "old_folder",
-                "new_file.txt",
-                "old_file.txt"
-            ]
+            ["new_folder", "old_folder", "new_file.txt", "old_file.txt"]
         );
         assert_eq!(
             sort(SortField::Name, true, FoldersOnTop::Never),
-            [
-                "..",
-                "new_file.txt",
-                "new_folder",
-                "old_file.txt",
-                "old_folder"
-            ]
+            ["new_file.txt", "new_folder", "old_file.txt", "old_folder"]
         );
         assert_eq!(
-            sort(SortField::Size, true, FoldersOnTop::Never)[1..3],
+            sort(SortField::Size, true, FoldersOnTop::Never)[0..2],
             ["new_folder", "old_folder"]
         );
     }
@@ -580,7 +538,6 @@ mod tests {
     #[test]
     fn types_narrow_the_list_before_the_text_filter_and_keep_the_parent() {
         let items = [
-            It("..", true, 0, 0),
             It("pics", true, 0, 0),
             It("big.png", false, 900, 0),
             It("small.png", false, 10, 0),
@@ -598,14 +555,14 @@ mod tests {
                 arrange(&items, filter, size, FoldersOnTop::Always, types),
             )
         };
-        assert_eq!(go("", &[FileType::Images]), ["..", "big.png", "small.png"]);
+        assert_eq!(go("", &[FileType::Images]), ["big.png", "small.png"]);
         assert_eq!(
             go("", &[FileType::Images, FileType::Videos]),
-            ["..", "big.png", "clip.mp4", "small.png"]
+            ["big.png", "clip.mp4", "small.png"]
         );
-        assert_eq!(go("", &[FileType::Folders]), ["..", "pics"]);
-        assert_eq!(go("small", &[FileType::Images]), ["..", "small.png"]);
-        assert_eq!(go("song", &[FileType::Images]), [".."]);
+        assert_eq!(go("", &[FileType::Folders]), ["pics"]);
+        assert_eq!(go("small", &[FileType::Images]), ["small.png"]);
+        assert_eq!(go("song", &[FileType::Images]), Vec::<&str>::new());
         assert_eq!(go("", &[]).len(), items.len());
     }
 }

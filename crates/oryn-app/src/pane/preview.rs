@@ -3,7 +3,7 @@ use super::*;
 impl FilePane {
     pub(super) fn preview_target(&self) -> Target {
         let (rows, selection) = self.marks();
-        let cursor = self.cursor_row().filter(|r| !r.is_parent);
+        let cursor = self.cursor_row();
         let row = match selection.len() {
             0 => cursor,
             1 => cursor

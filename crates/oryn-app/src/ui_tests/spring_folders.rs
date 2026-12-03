@@ -132,7 +132,7 @@ fn holding_a_drag_over_folders_opens_them_one_inside_the_other_and_the_drop_land
     open_after(cx, &ws);
     assert_eq!(pane_path(cx, &ws, 1), b.join("x/y"));
 
-    let empty = below(cx, window, "row-..");
+    let empty = below(cx, window, "pane-message");
     move_to(cx, window, empty);
     release(cx, window, empty);
     finish(cx, &ws);
@@ -328,7 +328,7 @@ fn letting_go_in_another_place_forgets_the_pending_hover_and_the_start_folder(
     grab(cx, window, "row-notes.txt");
     hover(cx, window, "row-x");
     open_after(cx, &ws);
-    let empty = below(cx, window, "row-..");
+    let empty = below(cx, window, "row-y");
     release(cx, window, empty);
     finish(cx, &ws);
     assert_eq!(pane_path(cx, &ws, 1), b.join("x"));

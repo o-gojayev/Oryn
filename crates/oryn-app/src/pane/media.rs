@@ -20,11 +20,7 @@ impl FilePane {
             return;
         }
         let store = MediaStore::shared(cx);
-        for row in self
-            .all_rows
-            .iter_mut()
-            .filter(|r| !r.is_dir && !r.is_parent)
-        {
+        for row in self.all_rows.iter_mut().filter(|r| !r.is_dir) {
             row.media = row
                 .size
                 .and_then(|size| store.get(&self.path.join(row.name.as_ref()), size, row.mtime_ms))
@@ -40,7 +36,7 @@ impl FilePane {
         let todo: Vec<(SharedString, u64, i64, MediaColumn)> = self
             .all_rows
             .iter()
-            .filter(|r| !r.is_dir && !r.is_parent && r.cloud != CloudState::Placeholder)
+            .filter(|r| !r.is_dir && r.cloud != CloudState::Placeholder)
             .filter_map(|r| {
                 let column = MediaColumn::of(&r.name).filter(|c| self.wants_media(*c))?;
                 let size = r.size?;
@@ -97,7 +93,7 @@ impl FilePane {
             }
         }
         if matches!(self.order.field, SortField::Dimensions | SortField::Length) {
-            let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+            let current = self.row_at_cursor().map(|r| r.name.to_string());
             self.arrange_in_place(current.as_deref());
             self.reset_columns(cx);
         }

@@ -332,7 +332,7 @@ impl FilePane {
             Some(col) if self.view == ViewMode::Columns && self.column.ix > 0 => &col.rows,
             _ => &self.rows,
         };
-        rows.iter().filter(|r| !r.is_parent).count()
+        rows.len()
     }
 
     pub(crate) fn set_selection_bar(&mut self, bar: bool, cx: &mut Context<Self>) {

@@ -7,7 +7,7 @@ impl FilePane {
         dir: &Path,
         edge: u32,
     ) -> Option<oryn_core::thumbs::Key> {
-        (!row.is_dir && !row.is_parent && row.cloud != CloudState::Placeholder)
+        (!row.is_dir && row.cloud != CloudState::Placeholder)
             .then(|| {
                 crate::thumbs::key_for(&dir.join(row.name.as_ref()), row.size, row.mtime_ms, edge)
             })

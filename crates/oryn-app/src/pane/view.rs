@@ -32,9 +32,8 @@ impl FilePane {
             .into_iter()
             .map(|i| self.all_rows[i].clone())
             .collect();
-        self.cursor = focus_name
-            .and_then(|n| self.rows.iter().position(|r| r.name.as_ref() == n))
-            .unwrap_or(0);
+        let found = focus_name.and_then(|n| self.rows.iter().position(|r| r.name.as_ref() == n));
+        self.cursor = found.or_else(|| self.cursor.filter(|_| !self.rows.is_empty()).map(|_| 0));
     }
 
     pub fn set_row_height(&mut self, height: RowHeight, cx: &mut Context<Self>) {
@@ -99,7 +98,7 @@ impl FilePane {
     pub fn reset_folder_view(&mut self, cx: &mut Context<Self>) {
         ViewStore::forget(cx, &self.path);
         self.apply_folder_view(cx);
-        let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+        let current = self.row_at_cursor().map(|r| r.name.to_string());
         self.apply_filter(current.as_deref(), cx);
         cx.notify();
     }
@@ -115,7 +114,7 @@ impl FilePane {
             return;
         }
         self.folders_on_top = folders;
-        let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+        let current = self.row_at_cursor().map(|r| r.name.to_string());
         self.apply_filter(current.as_deref(), cx);
         cx.notify();
     }
@@ -124,7 +123,7 @@ impl FilePane {
         self.order = self.order.toggled(field);
         self.remember_folder_view(cx);
         self.apply_cached_media(cx);
-        let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+        let current = self.row_at_cursor().map(|r| r.name.to_string());
         self.apply_filter(current.as_deref(), cx);
         self.read_media_missing(cx);
         cx.notify();

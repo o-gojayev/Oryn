@@ -1,7 +1,6 @@
 use super::*;
 use crate::actions::{
-    AddBookmark, AddFavorite, NewTab, OpenInNewTab, PinTab, ToggleMark, TogglePanes, ViewColumns,
-    ViewGrid,
+    AddBookmark, AddFavorite, NewTab, OpenInNewTab, PinTab, ToggleMark, ViewColumns, ViewGrid,
 };
 use oryn_core::bookmarks::{Bookmark, Bookmarks};
 
@@ -105,20 +104,6 @@ fn middle_click_on_a_row_that_is_gone_does_nothing(cx: &mut TestAppContext) {
         v.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
         assert_eq!(tab_paths(cx, &ws), std::slice::from_ref(&root));
     }
-}
-
-#[gpui_kit::test]
-pub(crate) fn middle_click_on_the_parent_row_opens_the_parent(cx: &mut TestAppContext) {
-    let _serial = serial();
-    let (_tmp, root) = tree();
-    let other = tempfile::tempdir().unwrap();
-    std::fs::write(root.join("x").join("inner.txt"), "hi").unwrap();
-    let (window, ws) = open(cx, &root, other.path());
-    send(cx, window, TogglePanes);
-    navigate_pane(cx, &ws, 0, root.join("x"));
-    middle_click(cx, window, "row-..");
-    assert_eq!(tab_paths(cx, &ws), [root.join("x"), root.clone()]);
-    assert_eq!(tab_at(cx, &ws), 0);
 }
 
 #[gpui_kit::test]

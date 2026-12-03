@@ -27,7 +27,7 @@ fn folders(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
             .read(cx)
             .rows
             .iter()
-            .filter(|r| r.is_dir && !r.is_parent)
+            .filter(|r| r.is_dir)
             .map(|r| r.name.to_string())
             .collect()
     })

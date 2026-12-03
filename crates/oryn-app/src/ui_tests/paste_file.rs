@@ -196,7 +196,7 @@ fn ready_to_rename_in(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usi
     assert_eq!(dialog_kind_of(cx, ws), Some("rename"));
     let current = cx.update(|cx| {
         let pane = ws.read(cx).pane_at(side).read(cx);
-        pane.rows[pane.cursor].name.to_string()
+        pane.row_at_cursor().unwrap().name.to_string()
     });
     assert_eq!(current, name);
 }

@@ -98,7 +98,7 @@ fn every_file_below_the_folder_is_listed_with_the_folder_it_lives_in(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn the_flat_list_has_no_parent_row_and_no_folder_rows(cx: &mut TestAppContext) {
+fn the_flat_list_has_no_folder_rows(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = tree();
     let (window, ws) = open(cx, &a, &b);
@@ -109,7 +109,7 @@ fn the_flat_list_has_no_parent_row_and_no_folder_rows(cx: &mut TestAppContext) {
             .read(cx)
             .rows
             .iter()
-            .all(|r| !r.is_dir && !r.is_parent)
+            .all(|r| !r.is_dir)
     });
     assert!(all_files);
 }
@@ -237,6 +237,7 @@ fn deleting_the_last_file_leaves_an_empty_flat_list(cx: &mut TestAppContext) {
     let (window, ws) = open(cx, &a, &b);
     flat(cx, window);
     assert_eq!(names(cx, &ws), ["notes.txt"]);
+    cursor_to(cx, &ws, "notes.txt");
     send(cx, window, crate::actions::DeletePermanently);
     send(cx, window, crate::actions::ConfirmPrompt);
     cx.run_until_parked();

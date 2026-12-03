@@ -25,7 +25,6 @@ fn items(cx: &mut TestAppContext, ws: &Entity<Workspace>, dir: &Path) -> Vec<(St
         let pane = ws.read(cx).pane_at(0).read(cx);
         pane.rows
             .iter()
-            .filter(|r| !r.is_parent)
             .map(|r| (r.name.to_string(), pane.drag_item(dir.to_path_buf(), r)))
             .collect()
     })
