@@ -347,7 +347,7 @@ fn the_setting_turns_it_off_and_the_delay_can_be_short_or_long(cx: &mut TestAppC
     let _serial = serial();
     let (_tmp, a, b) = nested();
     let (window, ws) = open(cx, &a, &b);
-    visual(cx, window).simulate_resize(size(px(1440.0), px(1500.0)));
+    visual(cx, window).simulate_resize(size(px(1440.0), px(1800.0)));
     assert!(saved_settings().spring_loading);
 
     set_spring_in_settings(cx, window, &["settings-spring"]);

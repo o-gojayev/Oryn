@@ -40,7 +40,7 @@ pub(crate) mod palette;
 mod paste_file;
 mod pinned;
 mod quick;
-mod settings_view;
+pub(crate) mod settings_view;
 mod shelf;
 mod spring;
 mod sync;
@@ -79,6 +79,8 @@ pub struct Workspace {
     clipboard: Option<(oryn_core::batch::BatchKind, Vec<PathBuf>)>,
     journal: oryn_core::undo::Journal,
     info_task: Option<Task<()>>,
+    save_timer: Option<Task<()>>,
+    unsaved_window_place: bool,
     tabs: [Vec<Entity<FilePane>>; 2],
     tab_ix: [usize; 2],
     view: ViewMode,
@@ -126,6 +128,9 @@ pub struct Workspace {
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
     drag_armed: bool,
     hold: Option<Task<()>>,
+    quitting: bool,
+    #[cfg(test)]
+    quit_asked: bool,
 }
 
 struct Place {
@@ -173,6 +178,23 @@ fn system_drive() -> Place {
         icon: "hard-drive",
         path: PathBuf::from(if cfg!(windows) { "C:\\" } else { "/" }),
     }
+}
+
+fn folder_title(title: SharedString) -> Stateful<Div> {
+    div()
+        .id("folder-title")
+        .debug_selector(|| "folder-title".into())
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .child(title)
+}
+
+fn crumb_link(i: usize, label: &str) -> Stateful<Div> {
+    div()
+        .id(("crumb", i))
+        .debug_selector(move || format!("crumb-{i}"))
+        .role(Role::Link)
+        .aria_label(label.to_string())
 }
 
 fn crumbs(path: &Path, home: &Path, root_label: &str) -> Vec<(String, PathBuf)> {
@@ -291,6 +313,24 @@ impl Workspace {
         let focus = l.read(cx).focus.clone();
         window.focus(&focus, cx);
         let check = settings.check_updates;
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let last = this.settings.window.clone();
+            this.settings.window = crate::window_place::place_of(window, cx).or(last);
+            this.unsaved_window_place = true;
+            this.save_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                this.update(cx, |this, _| this.flush_window_place()).ok();
+            }));
+        })
+        .detach();
+        cx.on_app_quit(|this, _| {
+            this.flush_window_place();
+            async {}
+        })
+        .detach();
+        cx.on_release(|this, _| this.flush_window_place()).detach();
         let mut this = Self {
             favorites: oryn_core::favorites::Favorites::load(&home_dir()),
             bookmarks: oryn_core::bookmarks::Bookmarks::load(),
@@ -300,6 +340,8 @@ impl Workspace {
             clipboard: None,
             journal: Default::default(),
             info_task: None,
+            save_timer: None,
+            unsaved_window_place: false,
             tabs: [vec![l], vec![r]],
             tab_ix: [0, 0],
             view,
@@ -347,11 +389,20 @@ impl Workspace {
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
             drag_armed: false,
             hold: None,
+            quitting: false,
+            #[cfg(test)]
+            quit_asked: false,
         };
         if std::env::var_os("ORYN_NO_WATCH").is_none() {
             this.watch = Some(Self::start_watch(cx));
             this._volumes_task = Some(Self::start_volumes(cx));
         }
+        let closing = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            closing
+                .update(cx, |ws, cx| ws.close_requested(window, cx))
+                .unwrap_or(true)
+        });
         this.restore_pinned(window, cx);
         if this.settings.start_on_home {
             this.open_tool(ToolKind::Home, window, cx);
@@ -420,6 +471,11 @@ impl Workspace {
 
     fn pane(&self, side: usize) -> &Entity<FilePane> {
         &self.tabs[side][self.tab_ix[side]]
+    }
+
+    #[cfg(test)]
+    pub fn active_for_test(&self) -> usize {
+        self.active
     }
 
     fn active_pane(&self) -> &Entity<FilePane> {
@@ -846,6 +902,12 @@ impl Workspace {
                 ]
             })
             .collect()
+    }
+
+    fn flush_window_place(&mut self) {
+        if std::mem::take(&mut self.unsaved_window_place) {
+            self.settings.save();
+        }
     }
 
     fn start_volumes(cx: &mut Context<Self>) -> Task<()> {
@@ -1380,17 +1442,13 @@ impl Workspace {
                 )
             })
             .child(
-                div()
-                    .id("folder-title")
-                    .debug_selector(|| "folder-title".into())
-                    .role(Role::Heading)
+                folder_title(title.clone())
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(18.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(p.text_strong)
-                    .child(title.clone()),
+                    .text_color(p.text_strong),
             )
             .child(self.render_tabs(p, cx))
             .when_some(self.update.clone(), |d, rel| {
@@ -1801,10 +1859,7 @@ impl Workspace {
                 let armed = armed_target.as_deref() == Some(target.as_path());
                 let watch = target.clone();
                 out.push(
-                    div()
-                        .id(("crumb", i))
-                        .debug_selector(move || format!("crumb-{i}"))
-                        .role(Role::Link)
+                    crumb_link(i, &label)
                         .relative()
                         .px(px(6.0))
                         .py(px(2.0))
@@ -2158,7 +2213,7 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &ShowSftp, w, cx| this.open_tool(ToolKind::Sftp, w, cx)),
             )
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &Quit, w, cx| this.request_quit(w, cx)))
             .on_action(cx.listener(Self::add_favorite))
             .on_action(cx.listener(Self::add_bookmark))
             .on_action(cx.listener(Self::rename_saved_search))
@@ -2246,6 +2301,30 @@ impl Workspace {
             .children(self.render_quick(cx))
             .children(self.render_menu(&p, cx))
             .children(self.render_dialog(&p, cx))
+    }
+}
+
+#[cfg(test)]
+mod spoken_name_tests {
+    use super::{crumb_link, folder_title};
+    use gpui_kit::{Div, Element, Role, Stateful};
+
+    fn spoken(element: Stateful<Div>) -> Option<String> {
+        let mut node = accesskit::Node::new(element.a11y_role().unwrap_or(Role::Unknown));
+        element.write_a11y_info(&mut node);
+        node.label().map(str::to_string)
+    }
+
+    #[test]
+    fn a_path_part_is_read_by_its_text() {
+        let name = spoken(crumb_link(2, "Documents"));
+        assert_eq!(name.as_deref(), Some("Documents"));
+    }
+
+    #[test]
+    fn the_folder_title_is_read_by_the_folder_name() {
+        let name = spoken(folder_title("Projects".into()));
+        assert_eq!(name.as_deref(), Some("Projects"));
     }
 }
 
