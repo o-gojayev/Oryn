@@ -5440,6 +5440,7 @@ mod links;
 mod media_columns;
 mod mouse_nav;
 mod network_drives;
+mod open_new_tab;
 mod paste_file;
 mod pinned_tabs;
 mod plurals;

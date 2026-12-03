@@ -134,6 +134,9 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
     let mut v = Vec::new();
     if m.on_item {
         v.push(item("folder-open", "Open", "Enter", OpenEntry));
+        if m.on_dir {
+            v.push(item("external-link", "Open in New Tab", "", OpenInNewTab));
+        }
         if !m.on_dir && !m.inside_archive {
             v.push(item("app-window", "Open With\u{2026}", "", OpenWith));
             v.push(item("file-pen", "Open in Editor", "F4", OpenInEditor));
@@ -420,6 +423,7 @@ impl Workspace {
             PaneEvent::OpenedFile(path) => {
                 self.remember_path(path, RecentKind::File, Reason::Opened)
             }
+            PaneEvent::OpenTab(path) => self.open_background_tab(path.clone(), window, cx),
             PaneEvent::Back => self.navigate_history(false, window, cx),
             PaneEvent::Forward => self.navigate_history(true, window, cx),
             PaneEvent::ContextMenu(position, on_item) => {
