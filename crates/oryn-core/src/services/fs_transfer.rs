@@ -123,7 +123,7 @@ pub fn move_path_then(
     before_copy: &dyn Fn(),
 ) -> TransferOut {
     let dst_exists = fs::symlink_metadata(dst).is_ok();
-    if policy.keeps_path(src, dst) {
+    if dst_exists && policy.keeps_path(src, dst) {
         let mut out = TransferOut::success(CopyStats {
             skipped_existing: 1,
             ..CopyStats::default()
