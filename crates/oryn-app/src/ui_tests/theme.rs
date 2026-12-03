@@ -24,8 +24,10 @@ fn focused_theme(
     window: AnyWindowHandle,
     ws: &Entity<Workspace>,
 ) -> Option<usize> {
-    cx.update_window(window, |_, w, cx| ws.read(cx).focused_theme_button(w))
-        .unwrap()
+    cx.update_window(window, |_, w, cx| {
+        ws.read(cx).theme_focus.iter().position(|f| f.is_focused(w))
+    })
+    .unwrap()
 }
 
 fn open_settings_tall(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {

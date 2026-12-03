@@ -108,7 +108,7 @@ pub struct Workspace {
     palette: Option<palette::CommandPalette>,
     settings: Settings,
     settings_open: Option<FocusHandle>,
-    theme_focus: [FocusHandle; 3],
+    pub(crate) theme_focus: [FocusHandle; 3],
     settings_scroll: crate::scrollbar::Scroll,
     tool: Option<tool_sheet::ToolHost>,
     quick: Option<(Entity<crate::quick_view::QuickView>, Subscription)>,

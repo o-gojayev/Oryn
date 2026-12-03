@@ -254,11 +254,6 @@ impl Workspace {
         self.persist(cx);
     }
 
-    #[cfg(test)]
-    pub(crate) fn focused_theme_button(&self, window: &Window) -> Option<usize> {
-        self.theme_focus.iter().position(|f| f.is_focused(window))
-    }
-
     fn step_theme(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         const ORDER: [ThemeChoice; 3] =
             [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System];
