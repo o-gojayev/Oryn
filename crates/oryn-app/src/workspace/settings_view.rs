@@ -11,6 +11,7 @@ use oryn_core::ui::arrange::FoldersOnTop;
 use super::Workspace;
 use crate::actions::*;
 use crate::pane::ViewMode;
+use crate::scrollbar::{Scroll, Scrollbar, Step};
 use crate::theme::{OrynTheme, Palette, TRAYS, black_alpha, hex, white_alpha, with_alpha};
 
 #[derive(Clone, Copy)]
@@ -129,6 +130,12 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.settings_open = Some(focus);
+        self.settings_scroll = Default::default();
+        cx.notify();
+    }
+
+    fn scroll_settings(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.settings_scroll.step(step);
         cx.notify();
     }
 
@@ -276,6 +283,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let focus = self.settings_open.as_ref()?;
+        let scroll: Scroll = self.settings_scroll.clone();
         let current = cx.try_global::<OrynTheme>().map(|t| t.tray).unwrap_or(0) % TRAYS.len();
         let section = |label: &'static str| {
             div()
@@ -285,6 +293,13 @@ impl Workspace {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_muted)
                 .child(label.to_uppercase())
+        };
+        let rule = |sel: &'static str| {
+            div()
+                .debug_selector(move || sel.into())
+                .flex_none()
+                .h(px(1.0))
+                .bg(white_alpha(0.1))
         };
         let swatches = TRAYS.iter().enumerate().map(|(ix, tray)| {
             let on = ix == current;
@@ -552,9 +567,15 @@ impl Workspace {
         Some(
             div()
                 .id("settings-overlay")
-                .key_context("Dialog")
+                .key_context("Dialog SettingsDialog")
                 .track_focus(focus)
                 .on_action(cx.listener(|this, _: &CancelPrompt, w, cx| this.close_settings(w, cx)))
+                .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.scroll_settings(Step::Line(-1.0), cx)))
+                .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.scroll_settings(Step::Line(1.0), cx)))
+                .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_settings(Step::Page(-1.0), cx)))
+                .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_settings(Step::Page(1.0), cx)))
+                .on_action(cx.listener(|this, _: &MoveHome, _, cx| this.scroll_settings(Step::Start, cx)))
+                .on_action(cx.listener(|this, _: &MoveEnd, _, cx| this.scroll_settings(Step::End, cx)))
                 .occlude()
                 .absolute()
                 .inset_0()
@@ -588,22 +609,41 @@ impl Workspace {
                         }])
                         .child(
                             div()
+                                .debug_selector(|| "settings-title".into())
+                                .pb(px(12.0))
                                 .text_size(px(15.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_strong)
                                 .child("Settings"),
                         )
+                        .child(rule("settings-rule-top"))
                         .child(
                             div()
-                                .id("settings-body")
-                                .debug_selector(|| "settings-body".into())
+                                .relative()
                                 .flex()
                                 .flex_col()
                                 .flex_1()
                                 .min_h_0()
+                                .child(
+                            div()
+                                .id("settings-body")
+                                .debug_selector(|| "settings-body".into())
+                                .track_scroll(scroll.handle())
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .pt(px(4.0))
+                                .pb(px(4.0))
                                 .overflow_y_scroll()
-                        .child(section("Accent"))
-                        .child(div().flex().justify_between().children(swatches))
+                        .child(section("Accent").mt(px(0.0)))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-accent".into())
+                                .flex()
+                                .justify_between()
+                                .children(swatches),
+                        )
                         .child(section("View"))
                         .child(
                             div()
@@ -646,7 +686,10 @@ impl Workspace {
                         .child(section("Behaviour"))
                         .children(toggles)
                         .child(editor_row),
+                                )
+                                .child(Scrollbar::new("settings-scrollbar", &scroll)),
                         )
+                        .child(rule("settings-rule-bottom"))
                         .child(
                             div()
                                 .mt(px(16.0))
