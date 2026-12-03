@@ -27,4 +27,4 @@ The script uses its own data folder and two test folders under `-Out`. `-Out` mu
 
 ## Result
 
-Each press prints one line: what changed, `nothing changed`, `ENDED` when the program ended, or `MISSING` when the element was not found. The exit code is 1 after `ENDED` or `MISSING`. Pictures before (`-a`) and after (`-b`) each press are in a folder per setup under `-Out`. The Home, Desktop, Documents, Downloads and Trash entries get no pictures, because they show private folders.
+Each press prints one line: what changed, `nothing changed`, `ENDED` when the program ended, or `MISSING` when the element was not found. `NOT READY` means that the window showed no buttons after the start, and `NO PICTURE` that a picture failed or did not come, for example in a build without the `pictures` feature. The exit code is 1 after any of these four. Pictures before (`-a`) and after (`-b`) each press are in a folder per setup under `-Out`. The Home, Desktop, Documents, Downloads and Trash entries get no pictures, because they show private folders.

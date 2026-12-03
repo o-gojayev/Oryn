@@ -60,6 +60,7 @@ $script:h = [IntPtr]::Zero
 $script:cfg = $null
 $script:pics = $null
 $script:bad = $false
+$script:ready = $false
 
 function Stop-App {
     if ($script:p) {
@@ -117,8 +118,17 @@ function Into-View($key) {
 }
 function Shot($name) {
     $f = Join-Path $script:pics "$name.png"
+    $err = Join-Path $script:pics "$name.err"
     New-Item -ItemType File -Force (Join-Path $script:pics "$name.want") | Out-Null
-    for ($i = 0; $i -lt 100 -and -not (Test-Path $f); $i++) { Start-Sleep -Milliseconds 40 }
+    for ($i = 0; $i -lt 100; $i++) {
+        if (Test-Path $f) { return }
+        if (Test-Path $err) { break }
+        Start-Sleep -Milliseconds 40
+    }
+    $why = "none after 4 seconds"
+    if (Test-Path $err) { $why = [IO.File]::ReadAllText($err) }
+    Write-Output "$name|NO PICTURE|$why"
+    $script:bad = $true
 }
 function Make-Files {
     Remove-Item -Recurse -Force $files -ErrorAction SilentlyContinue
@@ -136,7 +146,8 @@ function Start-App {
     for ($i = 0; $i -lt 400; $i++) { $script:p.Refresh(); if ($script:p.MainWindowHandle -ne 0) { break }; Start-Sleep -Milliseconds 40 }
     $script:h = $script:p.MainWindowHandle
     [P]::MoveWindow($script:h, 0, 0, 1300, 820, $true) | Out-Null
-    Wait-Nodes 60 | Out-Null
+    $script:ready = @(Wait-Nodes 60 | Where-Object { $_.Key -eq "Button|Settings|1" }).Count -eq 1
+    if (-not $script:ready) { Write-Output "NOT READY|the window shows no buttons"; $script:bad = $true; return }
     Start-Sleep -Milliseconds 500
     foreach ($s in $script:cfg.prepare) {
         if ($s.key) { Send-Key $s.key $s.mods }
@@ -162,6 +173,7 @@ try {
         $env:ORYN_PICTURE_DIR = $script:pics
         Write-Output "start|$name"
         Start-App
+        if (-not $script:ready) { continue }
         $list = @(Nodes | Where-Object { $script:cfg.kinds -contains $_.Kind -and $_.W -gt 0 -and $_.H -gt 0 -and $_.Name -ne "" })
         $list = @($list | Where-Object { $t = $_.Name; @($never | Where-Object { $t -like $_ }).Count -eq 0 })
         if ($script:cfg.names) { $list = @($list | Where-Object { Wanted $_.Name $script:cfg.names }) }
@@ -172,6 +184,7 @@ try {
         foreach ($t in $list) {
             $n++
             Start-App
+            if (-not $script:ready) { continue }
             $e = @(Nodes | Where-Object { $_.Key -eq $t.Key })[0]
             if ($script:cfg.scroll -and $e) { $e = Into-View $t.Key }
             $id = "{0:d3}" -f $n
