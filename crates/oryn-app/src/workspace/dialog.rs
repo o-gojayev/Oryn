@@ -770,7 +770,20 @@ impl Workspace {
                         &src.to_string_lossy(),
                         &dst.to_string_lossy(),
                     )
-                    .map_err(|e| e.to_string());
+                    .map_err(|e| {
+                        if e.root_cause().downcast_ref::<std::io::Error>().is_some() {
+                            oryn_core::open_in::explain(
+                                &[
+                                    (src.as_path(), oryn_core::open_in::Need::Change),
+                                    (dst.as_path(), oryn_core::open_in::Need::Change),
+                                ],
+                                &e.to_string(),
+                                &oryn_core::open_in::Budget::start(),
+                            )
+                        } else {
+                            e.to_string()
+                        }
+                    });
                     match result {
                         Ok(()) => {
                             self.record(format!("Rename \"{old}\""), Change::moved(&src, &dst));

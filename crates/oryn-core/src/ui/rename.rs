@@ -1,5 +1,7 @@
 use regex::Regex;
 
+use crate::open_in::{explain, Budget, Need};
+
 use crate::tools::launch::Os;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -328,7 +330,13 @@ pub fn apply_plan(
         let tmp = free_temp(dir, stamp, i);
         if let Err(e) = std::fs::rename(dir.join(&p.old), dir.join(&tmp)) {
             let stranded = give_back(dir, &staged, 0);
-            let message = stranded_message(format!("{}: {e}.", p.old), &stranded);
+            let text = format!("{}: {e}.", p.old);
+            let text = explain(
+                &[(dir.join(&p.old).as_path(), Need::Change)],
+                &text,
+                &Budget::start(),
+            );
+            let message = stranded_message(text, &stranded);
             return (stranded, Some(message));
         }
         staged.push(Staged {
@@ -349,7 +357,16 @@ pub fn apply_plan(
     for (landed, s) in staged.iter().enumerate() {
         if let Err(e) = std::fs::rename(dir.join(&s.tmp), dir.join(&s.new)) {
             let stranded = give_back(dir, &staged, landed);
-            let message = stranded_message(format!("{}: {e}.", s.old), &stranded);
+            let text = format!("{}: {e}.", s.old);
+            let text = explain(
+                &[
+                    (dir.join(&s.new).as_path(), Need::Change),
+                    (dir.join(&s.old).as_path(), Need::Change),
+                ],
+                &text,
+                &Budget::start(),
+            );
+            let message = stranded_message(text, &stranded);
             return (stranded, Some(message));
         }
     }
