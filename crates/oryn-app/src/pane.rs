@@ -244,6 +244,7 @@ struct Spring {
 
 pub enum PaneEvent {
     ContextMenu(Point<Pixels>, bool),
+    SelectionMenu(Point<Pixels>),
     HeaderMenu(Point<Pixels>),
     Drop { paths: Vec<PathBuf>, dir: PathBuf },
     Opened(PathBuf),
@@ -2019,6 +2020,18 @@ impl FilePane {
         }
     }
 
+    pub fn marked_mix(&self) -> (bool, bool) {
+        let (rows, selection) = self.marks();
+        let mut marked = rows
+            .iter()
+            .filter(|r| !r.is_parent && selection.contains(r.name.as_ref()))
+            .peekable();
+        let all_dirs = marked.peek().is_some();
+        marked.fold((all_dirs, false), |(dirs, links), r| {
+            (dirs && r.is_dir, links || r.link != LinkState::None)
+        })
+    }
+
     pub fn has_marks(&self) -> bool {
         !self.marks().1.is_empty()
     }
@@ -2136,6 +2149,14 @@ impl FilePane {
                 rows.extend(items);
                 self.all_rows = rows;
                 self.error = None;
+                if self
+                    .preview
+                    .as_ref()
+                    .is_some_and(|l| l.size.is_none() && l.mtime_ms == 0)
+                {
+                    self.preview = None;
+                    self.preview_task = None;
+                }
                 self.apply_cached_sizes(cx);
                 self.apply_cached_media(cx);
                 self.selection.retain(&self.all_rows);
@@ -2486,9 +2507,13 @@ impl FilePane {
     }
 
     fn page_rows(&self, window: &Window) -> usize {
-        ((crate::scale::logical(window.viewport_size().height.as_f32()) - 260.0)
-            / self.row_height.pixels())
-        .max(5.0) as usize
+        let row = if self.view == ViewMode::List {
+            self.row_height.pixels()
+        } else {
+            RowHeight::Normal.pixels()
+        };
+        ((crate::scale::logical(window.viewport_size().height.as_f32()) - 260.0) / row).max(5.0)
+            as usize
     }
 
     fn grid_cols(&self) -> usize {
@@ -3072,12 +3097,29 @@ impl FilePane {
         cols: usize,
         cx: &mut Context<Self>,
     ) {
-        let keys: Vec<_> = lines
+        let mut keys: Vec<_> = lines
             .flat_map(|line| line * cols..((line + 1) * cols).min(self.rows.len()))
             .filter_map(|ix| self.thumb_key(&self.rows[ix], &self.path, self.grid_edge()))
             .collect();
+        keys.extend(self.panel_thumb_key());
         self.thumbs.want(keys);
         self.start_thumbs(cx);
+    }
+
+    fn panel_thumb_key(&self) -> Option<oryn_core::thumbs::Key> {
+        let Target::File(row) = self.preview_target() else {
+            return None;
+        };
+        let dir = self.cursor_dir();
+        (self.preview_shown && listing_is_local(dir))
+            .then(|| self.thumb_key(&row, dir, crate::thumbs::INSPECTOR_EDGE))
+            .flatten()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panel_thumb_ready(&self) -> bool {
+        self.panel_thumb_key()
+            .is_some_and(|k| self.thumbs.ready(&k).is_some())
     }
 
     fn want_inspector_thumb(&mut self, cx: &mut Context<Self>) {
@@ -3089,6 +3131,7 @@ impl FilePane {
                     .and_then(|r| self.thumb_key(r, &c.path, crate::thumbs::INSPECTOR_EDGE))
             })
             .into_iter()
+            .chain(self.panel_thumb_key())
             .collect();
         self.thumbs.want(keys);
         self.start_thumbs(cx);
@@ -3828,7 +3871,7 @@ impl FilePane {
                                 cx,
                                 |this, ev, w, cx| {
                                     w.focus(&this.focus, cx);
-                                    cx.emit(PaneEvent::ContextMenu(ev.position(), true));
+                                    cx.emit(PaneEvent::SelectionMenu(ev.position()));
                                 },
                             )),
                     ),
@@ -3901,12 +3944,9 @@ impl FilePane {
             mtime_ms,
             media: cached.flatten(),
             created: None,
-            tags: if row.is_some() && dir != self.path {
-                oryn_core::tools::tags::Tags::load().of(&path).to_vec()
-            } else {
-                Vec::new()
-            },
+            tags: Vec::new(),
         });
+        let with_tags = row.is_some() && dir != self.path;
         self.preview_task = None;
         if let Some(row) = row.as_ref().filter(|_| plain) {
             let keys = self
@@ -3926,7 +3966,7 @@ impl FilePane {
             let read = cx
                 .background_spawn({
                     let path = path.clone();
-                    async move { read_preview(&path, dims_key, &store) }
+                    async move { read_preview(&path, dims_key, with_tags, &store) }
                 })
                 .await;
             let _ = this.update(cx, |p, cx| p.finish_preview(&path, read, cx));
@@ -3942,6 +3982,7 @@ impl FilePane {
         if let Some(load) = self.preview.as_mut().filter(|p| p.path == path) {
             load.media = read.media.or(load.media);
             load.created = read.created;
+            load.tags = read.tags;
             cx.notify();
         }
     }
@@ -4324,7 +4365,7 @@ impl Render for FilePane {
         let active = self.focus.contains_focused(window, cx);
         let highlight = active && self.dual;
         let count = self.rows.len();
-        let bar = self.selection_bar && self.marked_summary().0 > 0;
+        let bar = self.selection_bar && self.has_marks();
         if bar && !self.bar_was_shown {
             self.scroll
                 .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);

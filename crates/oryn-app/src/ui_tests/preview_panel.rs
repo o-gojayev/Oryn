@@ -247,6 +247,7 @@ fn a_late_answer_for_an_old_file_is_dropped(cx: &mut TestAppContext) {
     let late = PreviewRead {
         media: Some(MediaValue::Dimensions(1, 1)),
         created: Some("2020-01-01T00:00:00+00:00".into()),
+        tags: Vec::new(),
     };
     let old = a.join("tiny.png");
     pane_do(cx, &ws, 0, |p, cx| p.finish_preview(&old, late, cx));
@@ -254,6 +255,7 @@ fn a_late_answer_for_an_old_file_is_dropped(cx: &mut TestAppContext) {
     let current = PreviewRead {
         media: Some(MediaValue::Dimensions(1, 1)),
         created: None,
+        tags: Vec::new(),
     };
     let now = a.join("mid.png");
     pane_do(cx, &ws, 0, |p, cx| p.finish_preview(&now, current, cx));
@@ -566,4 +568,71 @@ fn hiding_the_panel_while_another_tab_is_current_clears_every_tab(cx: &mut TestA
     assert!(idle(cx, &first));
     let second = tab_pane(cx, &ws, 1);
     assert!(idle(cx, &second));
+}
+
+#[gpui_kit::test]
+fn a_nested_file_gets_its_tags_from_the_background_read_not_from_the_frame(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("album")).unwrap();
+    write_png(&a.join("album/same.png"), 30, 20);
+    let mut tags = oryn_core::tools::tags::Tags::load();
+    tags.toggle(&[a.join("album").join("same.png")], "Blue");
+    tags.save();
+    let (window, ws) = open(cx, &a, &b);
+    open_columns_in_album(cx, window, "col-1-same.png");
+    pane_do(cx, &ws, 0, |p, cx| {
+        p.set_preview_shown(false, cx);
+        p.set_preview_shown(true, cx);
+    });
+    assert!(matches!(facts(cx, &ws), Preview::File { tags, .. } if tags.is_empty()));
+    cx.run_until_parked();
+    assert!(matches!(facts(cx, &ws), Preview::File { tags, .. } if tags == ["Blue"]));
+}
+
+#[gpui_kit::test]
+fn a_refresh_reads_the_folder_dates_again_and_a_plain_frame_does_not(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "..");
+    cx.run_until_parked();
+    let before = reads();
+    frame(cx, window);
+    frame(cx, window);
+    assert_eq!(reads(), before);
+    send(cx, window, crate::actions::RefreshPanes);
+    cx.run_until_parked();
+    frame(cx, window);
+    assert_eq!(reads(), before + 1);
+}
+
+#[gpui_kit::test]
+fn the_panel_picture_loads_in_grid_and_columns_even_with_a_crowd_of_tiles(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    for n in 0..30 {
+        write_png(&a.join(format!("extra{n:02}.png")), 12, 12);
+    }
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    for (view, name) in [
+        (crate::actions::ViewGrid.boxed_clone(), "mid.png"),
+        (crate::actions::ViewColumns.boxed_clone(), "tiny.png"),
+    ] {
+        cx.update_window(window, |_, w, cx| w.dispatch_action(view, cx))
+            .unwrap();
+        let render = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, w, cx| w.render_frame(cx))
+                .unwrap()
+        };
+        render(cx);
+        move_cursor(cx, &ws, name);
+        render(cx);
+        cx.run_until_parked();
+        assert!(pane_do(cx, &ws, 0, |p, _| p.panel_thumb_ready()));
+    }
 }

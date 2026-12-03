@@ -221,3 +221,60 @@ fn clearing_the_marks_after_scrolling_does_not_move_the_list(cx: &mut TestAppCon
     assert!(!bar_on(cx, window));
     assert_eq!(bounds_of(cx, window, "row-file-35.txt"), before);
 }
+
+fn link_in(a: &Path) -> bool {
+    let target = a.join("notes.txt");
+    oryn_core::links::make_link(&target, &a.join("zz-link.txt")).is_ok()
+}
+
+#[gpui_kit::test]
+fn the_more_menu_follows_the_marked_items_and_the_row_menu_follows_the_cursor(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    if !link_in(&a) {
+        return;
+    }
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "zz-link.txt");
+    send(cx, window, crate::actions::ToggleMark);
+    cursor_to(cx, &ws, "notes.txt");
+    click(cx, window, "selection-more");
+    assert!(cx.update(|cx| ws.read(cx).menu_has("Show Link Target")));
+    send(cx, window, crate::actions::CancelPrompt);
+    send(cx, window, crate::actions::OpenContextMenu);
+    assert!(!cx.update(|cx| ws.read(cx).menu_has("Show Link Target")));
+}
+
+#[gpui_kit::test]
+fn show_link_target_from_the_bar_finds_the_marked_link_among_other_items(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    if !link_in(&a) {
+        return;
+    }
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, MarkAll);
+    click(cx, window, "selection-more");
+    click(cx, window, "menu-Show Link Target");
+    assert_eq!(cursor_name(cx, &ws), "notes.txt");
+}
+
+#[gpui_kit::test]
+fn the_more_menu_of_a_marked_folder_is_the_folder_menu_whatever_the_cursor_is_on(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("zz-dir")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "zz-dir");
+    send(cx, window, crate::actions::ToggleMark);
+    cursor_to(cx, &ws, "notes.txt");
+    click(cx, window, "selection-more");
+    assert!(!cx.update(|cx| ws.read(cx).menu_has("Copy Contents")));
+    send(cx, window, crate::actions::CancelPrompt);
+    send(cx, window, crate::actions::OpenContextMenu);
+    assert!(cx.update(|cx| ws.read(cx).menu_has("Copy Contents")));
+}
