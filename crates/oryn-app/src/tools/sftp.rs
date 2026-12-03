@@ -370,7 +370,7 @@ impl SftpTool {
                 .cursor_pointer()
                 .hover(|s| s.bg(p.ink(0.04)))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(pr.clone(), cx)))
-                .child(icon("server", 16.0, p.accent))
+                .child(icon("server", 16.0, p.accent_text))
                 .child(
                     div()
                         .flex_1()

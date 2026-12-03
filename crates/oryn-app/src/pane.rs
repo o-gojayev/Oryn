@@ -1129,7 +1129,7 @@ impl Render for FilePane {
                 d.child(
                     div()
                         .absolute()
-                        .top(px(5.0))
+                        .bottom(px(8.0))
                         .right(px(12.0))
                         .debug_selector(move || format!("sync-badge-{side}"))
                         .px(px(7.0))

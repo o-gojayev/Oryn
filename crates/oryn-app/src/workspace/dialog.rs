@@ -25,7 +25,7 @@ use oryn_core::undo::Change;
 
 use super::Workspace;
 use crate::actions::*;
-use crate::theme::{Palette, black_alpha, hex, with_alpha};
+use crate::theme::{DANGER, DANGER_HOVER, Palette, black_alpha, hex, with_alpha};
 
 pub enum Dialog {
     Mask {
@@ -1135,18 +1135,13 @@ impl Workspace {
                 .text_size(px(13.0))
                 .cursor_pointer()
                 .when(tone != Tone::Plain, |d| {
-                    let c = if tone == Tone::Danger {
-                        hex(0xff453a)
+                    let (c, text, hover, hover_text) = if tone == Tone::Danger {
+                        (hex(DANGER), hex(0xffffff), hex(DANGER_HOVER), hex(0xffffff))
                     } else {
-                        p.accent
-                    };
-                    let hover = if tone == Tone::Danger {
-                        hex(0xe0382e)
-                    } else {
-                        p.accent_hover
+                        (p.accent, p.on_accent, p.accent_hover, p.on_accent_hover)
                     };
                     d.bg(c)
-                        .text_color(hex(0xffffff))
+                        .text_color(text)
                         .font_weight(FontWeight::SEMIBOLD)
                         .shadow(vec![BoxShadow {
                             color: with_alpha(c, 0.35),
@@ -1155,7 +1150,7 @@ impl Workspace {
                             spread_radius: px(0.0),
                             inset: false,
                         }])
-                        .hover(move |s| s.bg(hover))
+                        .hover(move |s| s.bg(hover).text_color(hover_text))
                 })
                 .when(tone == Tone::Plain, |d| {
                     d.bg(p.ink(0.08))
@@ -1215,6 +1210,8 @@ impl Workspace {
                         .aria_label(SharedString::from(title.clone()))
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .w(px(if found.is_some() { 720.0 } else { 440.0 }))
+                        .max_w(relative(0.95))
+                        .max_h(relative(0.9))
                         .flex()
                         .flex_col()
                         .py(px(20.0))
@@ -1238,144 +1235,158 @@ impl Workspace {
                                 .text_color(p.text_strong)
                                 .child(title),
                         )
-                        .when(subtitle.is_empty(), |d| d.child(div().h(px(10.0))))
-                        .when(!subtitle.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .mb(px(14.0))
-                                    .text_size(px(12.5))
-                                    .line_height(px(17.5))
-                                    .text_color(p.text_muted)
-                                    .child(subtitle),
-                            )
-                        })
-                        .when_some(
-                            match dialog {
-                                Dialog::Info { rows, .. } => Some(rows.clone()),
-                                _ => None,
-                            },
-                            |d, rows| {
-                                d.child(
-                                    div()
-                                        .id("info-rows")
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(6.0))
-                                        .p(px(12.0))
-                                        .rounded(px(8.0))
-                                        .bg(p.ink(0.04))
-                                        .border_1()
-                                        .border_color(p.ink(0.08))
-                                        .text_size(px(12.5))
-                                        .children(rows.into_iter().map(|(k, v)| {
-                                            div()
-                                                .flex()
-                                                .gap(px(12.0))
-                                                .child(
-                                                    div()
-                                                        .w(px(90.0))
-                                                        .flex_none()
-                                                        .text_color(p.text_muted)
-                                                        .child(k),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_color(p.text_strong)
-                                                        .child(v),
-                                                )
-                                        })),
-                                )
-                            },
-                        )
-                        .when_some(found, |d, found| d.child(clash_body(found, p)))
-                        .when(dialog.has_input(), |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .h(px(34.0))
-                                    .px(px(12.0))
-                                    .rounded(px(8.0))
-                                    .bg(p.ink(0.1))
-                                    .border_1()
-                                    .border_color(p.accent)
-                                    .shadow(vec![BoxShadow {
-                                        color: with_alpha(p.accent, 0.28),
-                                        offset: point(px(0.0), px(0.0)),
-                                        blur_radius: px(0.0),
-                                        spread_radius: px(3.0),
-                                        inset: false,
-                                    }])
-                                    .child(
-                                        Input::new(&self.dialog_input)
-                                            .appearance(false)
-                                            .text_size(px(13.0))
-                                            .text_color(p.text_strong),
-                                    ),
-                            )
-                        })
-                        .children(self.goto.iter().enumerate().map(|(i, path)| {
-                            let on = self.goto_sel == Some(i);
-                            let name = path
-                                .file_name()
-                                .unwrap_or(path.as_os_str())
-                                .to_string_lossy()
-                                .into_owned();
-                            let parent = path.parent().map(|d| d.display().to_string());
-                            let selector = format!("goto-suggestion-{i}");
+                        .child(
                             div()
-                                .id(("goto-suggestion", i))
-                                .debug_selector(move || selector.clone())
-                                .role(Role::ListBoxOption)
-                                .aria_label(name.clone())
-                                .aria_selected(on)
+                                .id("dialog-body")
                                 .flex()
-                                .items_center()
-                                .gap(px(8.0))
-                                .mt(px(2.0))
-                                .px(px(10.0))
-                                .h(px(28.0))
-                                .rounded(px(6.0))
-                                .text_size(px(13.0))
-                                .cursor_pointer()
-                                .text_color(if on { p.on_accent } else { p.text })
-                                .when(on, |d| d.bg(p.accent))
-                                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.06))))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.goto_sel = Some(i);
-                                    this.choose(Choice::Confirm, w, cx);
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .when(subtitle.is_empty(), |d| d.child(div().h(px(10.0))))
+                                .when(!subtitle.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .mb(px(14.0))
+                                            .text_size(px(12.5))
+                                            .line_height(px(17.5))
+                                            .text_color(p.text_muted)
+                                            .child(subtitle),
+                                    )
+                                })
+                                .when_some(
+                                    match dialog {
+                                        Dialog::Info { rows, .. } => Some(rows.clone()),
+                                        _ => None,
+                                    },
+                                    |d, rows| {
+                                        d.child(
+                                            div()
+                                                .id("info-rows")
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(6.0))
+                                                .p(px(12.0))
+                                                .rounded(px(8.0))
+                                                .bg(p.ink(0.04))
+                                                .border_1()
+                                                .border_color(p.ink(0.08))
+                                                .text_size(px(12.5))
+                                                .children(rows.into_iter().map(|(k, v)| {
+                                                    div()
+                                                        .flex()
+                                                        .gap(px(12.0))
+                                                        .child(
+                                                            div()
+                                                                .w(px(90.0))
+                                                                .flex_none()
+                                                                .text_color(p.text_muted)
+                                                                .child(k),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_color(p.text_strong)
+                                                                .child(v),
+                                                        )
+                                                })),
+                                        )
+                                    },
+                                )
+                                .when_some(found, |d, found| d.child(clash_body(found, p)))
+                                .when(dialog.has_input(), |d| {
+                                    d.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .h(px(34.0))
+                                            .px(px(12.0))
+                                            .rounded(px(8.0))
+                                            .bg(p.ink(0.1))
+                                            .border_1()
+                                            .border_color(p.accent)
+                                            .shadow(vec![BoxShadow {
+                                                color: with_alpha(p.accent, 0.28),
+                                                offset: point(px(0.0), px(0.0)),
+                                                blur_radius: px(0.0),
+                                                spread_radius: px(3.0),
+                                                inset: false,
+                                            }])
+                                            .child(
+                                                Input::new(&self.dialog_input)
+                                                    .appearance(false)
+                                                    .text_size(px(13.0))
+                                                    .text_color(p.text_strong),
+                                            ),
+                                    )
+                                })
+                                .children(self.goto.iter().enumerate().map(|(i, path)| {
+                                    let on = self.goto_sel == Some(i);
+                                    let name = path
+                                        .file_name()
+                                        .unwrap_or(path.as_os_str())
+                                        .to_string_lossy()
+                                        .into_owned();
+                                    let parent = path.parent().map(|d| d.display().to_string());
+                                    let selector = format!("goto-suggestion-{i}");
+                                    div()
+                                        .id(("goto-suggestion", i))
+                                        .debug_selector(move || selector.clone())
+                                        .role(Role::ListBoxOption)
+                                        .aria_label(name.clone())
+                                        .aria_selected(on)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .mt(px(2.0))
+                                        .px(px(10.0))
+                                        .h(px(28.0))
+                                        .rounded(px(6.0))
+                                        .text_size(px(13.0))
+                                        .cursor_pointer()
+                                        .text_color(if on { p.on_accent } else { p.text })
+                                        .when(on, |d| d.bg(p.accent))
+                                        .when(!on, |d| d.hover(|s| s.bg(p.ink(0.06))))
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            this.goto_sel = Some(i);
+                                            this.choose(Choice::Confirm, w, cx);
+                                        }))
+                                        .child(div().flex_none().child(name))
+                                        .child(
+                                            div()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_size(px(11.0))
+                                                .text_color(if on {
+                                                    p.on_accent
+                                                } else {
+                                                    p.text_muted
+                                                })
+                                                .children(parent),
+                                        )
                                 }))
-                                .child(div().flex_none().child(name))
                                 .child(
                                     div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(11.0))
-                                        .text_color(if on { p.on_accent } else { p.text_muted })
-                                        .children(parent),
-                                )
-                        }))
-                        .child(
-                            div()
-                                .id("dialog-error")
-                                .debug_selector(|| "dialog-error".to_string())
-                                .min_h(px(18.0))
-                                .max_h(px(108.0))
-                                .overflow_y_scroll()
-                                .mt(px(4.0))
-                                .text_size(px(12.0))
-                                .line_height(px(18.0))
-                                .text_color(p.tone(0xff6961))
-                                .children(self.dialog_error.clone().map(|error| {
-                                    div()
-                                        .debug_selector(|| "dialog-error-text".to_string())
-                                        .child(error)
-                                })),
+                                        .id("dialog-error")
+                                        .debug_selector(|| "dialog-error".to_string())
+                                        .min_h(px(18.0))
+                                        .max_h(px(108.0))
+                                        .overflow_y_scroll()
+                                        .mt(px(4.0))
+                                        .text_size(px(12.0))
+                                        .line_height(px(18.0))
+                                        .text_color(p.tone(0xff6961))
+                                        .children(self.dialog_error.clone().map(|error| {
+                                            div()
+                                                .debug_selector(|| "dialog-error-text".to_string())
+                                                .child(error)
+                                        })),
+                                ),
                         )
                         .child(
                             div()
+                                .flex_none()
                                 .flex()
                                 .flex_wrap()
                                 .justify_end()

@@ -427,6 +427,8 @@ impl Workspace {
                         .aria_label("Batch rename")
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .w(px(640.0))
+                        .max_w(relative(0.95))
+                        .max_h(relative(0.9))
                         .flex()
                         .flex_col()
                         .gap(px(10.0))
@@ -454,10 +456,19 @@ impl Workspace {
                                 })
                                 .child(title),
                         )
-                        .child(div().text_size(px(12.0)).text_color(p.text_muted).child(
-                            "Tokens: [N] name, [E] extension, [C] counter, [YMD], [Y], [M], [D]",
-                        ))
-                        .child(row("Find").child(field(&b.find)).child(group().child(
+                        .child(
+                            div()
+                                .id("batch-body")
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .child(div().text_size(px(12.0)).text_color(p.text_muted).child(
+                                    "Tokens: [N] name, [E] extension, [C] counter, [YMD], [Y], [M], [D]",
+                                ))
+                                .child(row("Find").child(field(&b.find)).child(group().child(
                             seg("regex", "Regex", b.regex).on_click(cx.listener(
                                 |this, _, _, cx| {
                                     if let Some(b) = &mut this.batch {
@@ -524,6 +535,7 @@ impl Workspace {
                             div()
                                 .id("batch-preview")
                                 .h(px(220.0))
+                                .min_h_0()
                                 .overflow_y_scroll()
                                 .rounded(px(8.0))
                                 .border_1()
@@ -531,6 +543,7 @@ impl Workspace {
                                 .bg(black_alpha(0.15))
                                 .py(px(4.0))
                                 .children(preview),
+                        )
                         )
                         .child(
                             div()
@@ -608,7 +621,7 @@ impl Workspace {
                                         .when(!can_apply, |d| d.opacity(0.45))
                                         .when(can_apply, |d| {
                                             d.cursor_pointer()
-                                                .hover(|s| s.bg(p.accent_hover))
+                                                .hover(|s| s.bg(p.accent_hover).text_color(p.on_accent_hover))
                                                 .on_click(cx.listener(|this, _, w, cx| {
                                                     this.apply_batch(w, cx)
                                                 }))

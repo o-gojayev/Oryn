@@ -170,11 +170,14 @@ pub fn readable(v: u32, on: &[u32], min: f64) -> u32 {
         .unwrap_or(0x000000)
 }
 
-pub fn on_accent_of(accent: Hsla) -> Hsla {
-    if accent.l > 0.75 {
-        hex(0x1c1c1e)
+pub const DANGER: u32 = 0xd70015;
+pub const DANGER_HOVER: u32 = 0xb8000f;
+
+fn on_accent_for(fill: u32) -> u32 {
+    if contrast(0xffffff, fill) >= contrast(0x1c1c1e, fill) {
+        0xffffff
     } else {
-        hex(0xffffff)
+        0x1c1c1e
     }
 }
 
@@ -269,6 +272,7 @@ pub struct Palette {
     pub accent_hover: Hsla,
     pub accent_text: Hsla,
     pub on_accent: Hsla,
+    pub on_accent_hover: Hsla,
     pub accent_soft: Hsla,
     pub terminal_bg: Hsla,
     pub icon_dim: Hsla,
@@ -288,6 +292,30 @@ pub fn ink(dark: bool, a: f32) -> Hsla {
 impl Palette {
     pub fn ink(&self, a: f32) -> Hsla {
         ink(self.dark, a)
+    }
+
+    pub fn icon(&self, v: u32) -> Hsla {
+        if self.dark {
+            hex(v)
+        } else {
+            hex(readable(v, &self.surfaces, 3.0))
+        }
+    }
+
+    pub fn ring(&self) -> Hsla {
+        if self.dark {
+            hex(0xffffff)
+        } else {
+            self.text_strong
+        }
+    }
+
+    pub fn off_track(&self) -> Hsla {
+        if self.dark {
+            ink(true, 0.16)
+        } else {
+            hex(0x8e8e93)
+        }
     }
 
     pub fn tone(&self, v: u32) -> Hsla {
@@ -330,7 +358,6 @@ pub fn palette(cx: &App) -> Palette {
 
 fn palette_of(s: &Scheme, tray: Tray) -> Palette {
     let accent = hex(tray.accent);
-    let on_accent = on_accent_of(accent);
     Palette {
         dark: s.dark,
         surfaces: surfaces_of(s),
@@ -351,7 +378,8 @@ fn palette_of(s: &Scheme, tray: Tray) -> Palette {
         accent,
         accent_hover: hex(tray.accent_hover),
         accent_text: hex(accent_text_for(tray.accent, s)),
-        on_accent,
+        on_accent: hex(on_accent_for(tray.accent)),
+        on_accent_hover: hex(on_accent_for(tray.accent_hover)),
         accent_soft: with_alpha(accent, 0.22),
         terminal_bg: hex(s.terminal_bg),
         icon_dim: hex(s.icon_dim),
@@ -497,10 +525,10 @@ mod tests {
     }
 
     #[test]
-    fn the_text_on_each_accent_keeps_the_old_choice_for_all_six_accents() {
-        let expected = [0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff, 0x1c1c1e];
+    fn the_text_on_each_accent_is_the_higher_contrast_of_white_and_near_black() {
+        let expected = [0x1c1c1e; 6];
         for (tray, want) in TRAYS.iter().zip(expected) {
-            assert_eq!(on_accent_of(hex(tray.accent)), hex(want), "{}", tray.name);
+            assert_eq!(on_accent_for(tray.accent), want, "{}", tray.name);
         }
     }
 

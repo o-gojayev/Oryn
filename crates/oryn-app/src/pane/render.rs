@@ -161,6 +161,7 @@ impl FilePane {
         let this = cx.entity().downgrade();
         let zoom = this.clone();
         div()
+            .debug_selector(|| "grid".into())
             .relative()
             .flex_1()
             .min_h_0()

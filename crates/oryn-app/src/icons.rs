@@ -142,9 +142,16 @@ fn type_sheet(name: &str, letters: String, size: f32) -> AnyElement {
 fn two_tone_folder(name: &str, size: f32, p: &Palette) -> AnyElement {
     let selector = format!("grid-folder-{name}");
     let height = size * 20.0 / 24.0;
-    let front = Hsla {
-        l: (p.accent.l + 0.12).min(1.0),
-        ..p.accent
+    let (front, back) = if p.dark {
+        (
+            Hsla {
+                l: (p.accent.l + 0.12).min(1.0),
+                ..p.accent
+            },
+            p.accent,
+        )
+    } else {
+        (p.accent_text, p.accent_text)
     };
     div()
         .debug_selector(move || selector)
@@ -152,7 +159,7 @@ fn two_tone_folder(name: &str, size: f32, p: &Palette) -> AnyElement {
         .flex_none()
         .size(px(size))
         .child(
-            oryn_icon("folder-back", size, p.accent)
+            oryn_icon("folder-back", size, back)
                 .w(px(size))
                 .h(px(height))
                 .absolute()
@@ -190,9 +197,9 @@ pub fn file_icon(name: &str, is_dir: bool, on_accent: bool, p: &Palette) -> Svg 
     let color = if on_accent {
         p.on_accent
     } else if key == "folder" {
-        p.accent
+        p.accent_text
     } else {
-        icon_color(key).map(hex).unwrap_or(p.text_muted)
+        icon_color(key).map(|c| p.icon(c)).unwrap_or(p.text_muted)
     };
     oryn_icon(&format!("file-{key}"), 16.0, color)
 }

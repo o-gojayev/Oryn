@@ -18,6 +18,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A damaged tags or favorites file is kept with a `.bad` ending. Before, the next save replaced it and everything in it was lost.
 
+### Fixed
+- The grid shows the right number of columns at every interface scale, and the arrow keys move by that same count.
+- Text on accent buttons is white or near black, whichever reads better, in normal and hover state for every accent.
+- Danger buttons in dialogs and tools use one darker red with white text that reads clearly, in normal and hover state.
+- The settings dialog keeps the same height in every section at 150% in a 900 by 560 window, and its section list scrolls when needed.
+- Confirm, batch rename and other dialogs fit a 900 by 560 window at 150%, and their buttons stay visible with the body scrolling.
+- The Synced badge no longer covers the Size column header.
+- Folder, drive and file type icons, and the off switch, read clearly on the card in the light theme.
+- The selected accent swatch and the selected tag filter have a visible ring in the light theme.
+- A running job panel and a failure panel no longer overlap.
+- The current folder crumb and the Settings button stay visible in a 900 by 560 window, with the sidebar open and many tabs.
+
 ## [0.0.15] - 2026-12-03
 
 ### Added
