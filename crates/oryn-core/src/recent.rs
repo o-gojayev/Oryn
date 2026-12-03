@@ -359,16 +359,21 @@ mod tests {
                 dst: copied,
                 src_stamp: 0,
                 dst_stamp: 0,
+                parked: None,
             },
             Change::Created {
                 path: made,
                 folder: false,
                 stamp: 0,
+                content: None,
+                parked: None,
             },
             Change::Created {
                 path: folder.clone(),
                 folder: true,
                 stamp: 0,
+                content: None,
+                parked: None,
             },
             Change::Moved {
                 from: dir.path().join("older"),
@@ -381,6 +386,7 @@ mod tests {
                 dst: folder,
                 src_stamp: 0,
                 dst_stamp: 0,
+                parked: None,
             },
         ];
         let mut recent = Recent::default();

@@ -1,10 +1,12 @@
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::services::fs_rename::same_entry;
 use crate::services::fs_transfer::sink::ProgressSink;
 use crate::vfs::{VfsRouter, VirtualFileSystem};
 
@@ -36,14 +38,6 @@ impl OverwritePolicy {
             return false;
         }
         !is_newer(src_meta.modified().ok(), dst_meta.modified().ok())
-    }
-
-    pub fn parse(raw: Option<&str>) -> Self {
-        match raw {
-            Some("skip") => OverwritePolicy::Skip,
-            Some("replace_if_newer") => OverwritePolicy::ReplaceIfNewer,
-            _ => OverwritePolicy::Overwrite,
-        }
     }
 }
 
@@ -94,6 +88,29 @@ pub struct FileFailure {
 }
 
 pub const MISMATCH: &str = "the copy does not match the original";
+const STAYED: &str =
+    "Stayed in the source: it was not copied in this move, or it changed after its copy started.";
+const SPECIAL: &str = "Cannot copy a special file such as a pipe or a socket.";
+const TAKEN: &str =
+    "Another item in this move already went to this name, so this one stays in the source.";
+
+struct Copied {
+    path: PathBuf,
+    dst: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Copied {
+    fn new(path: &Path, dst: &Path, meta: &fs::Metadata) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            dst: dst.to_path_buf(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
+}
 
 pub struct CopyEngine<'a> {
     sink: &'a dyn ProgressSink,
@@ -101,6 +118,10 @@ pub struct CopyEngine<'a> {
     rel_base: PathBuf,
     stats: CopyStats,
     failures: Vec<FileFailure>,
+    claimed: HashMap<String, Vec<PathBuf>>,
+    dirs: Vec<PathBuf>,
+    copied: Vec<Copied>,
+    kept: Vec<PathBuf>,
 }
 
 impl<'a> CopyEngine<'a> {
@@ -111,6 +132,10 @@ impl<'a> CopyEngine<'a> {
             rel_base: rel_base.to_path_buf(),
             stats: CopyStats::default(),
             failures: Vec::new(),
+            claimed: HashMap::new(),
+            dirs: Vec::new(),
+            copied: Vec::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -123,6 +148,73 @@ impl<'a> CopyEngine<'a> {
             .and_then(|_| self.copy_tree(src, dst))
             .map(|_| self.stats);
         (result, self.failures)
+    }
+
+    pub fn run_move(
+        mut self,
+        src: &Path,
+        dst: &Path,
+    ) -> (Result<CopyStats, CopyError>, Vec<FileFailure>) {
+        let copied =
+            Self::guard_dst_not_inside_src(src, dst).and_then(|_| self.copy_tree(src, dst));
+        if copied.is_ok() {
+            self.release_source(src, dst);
+        }
+        let stats = self.stats;
+        (copied.map(|_| stats), self.failures)
+    }
+
+    fn release_source(&mut self, src: &Path, dst: &Path) {
+        for copied in std::mem::take(&mut self.copied) {
+            let unchanged = fs::symlink_metadata(&copied.path)
+                .is_ok_and(|now| now.len() == copied.len && now.modified().ok() == copied.modified);
+            if unchanged {
+                if let Err(error) = fs::remove_file(&copied.path) {
+                    self.failures.push(FileFailure {
+                        src: copied.path,
+                        dst: copied.dst,
+                        error: format!("Copied, but could not be removed from the source: {error}"),
+                    });
+                }
+            }
+        }
+        for dir in self.dirs.iter().rev() {
+            let _ = fs::remove_dir(dir);
+        }
+        self.report_stayed(src, dst);
+    }
+
+    fn report_stayed(&mut self, from: &Path, to: &Path) {
+        let Ok(meta) = fs::symlink_metadata(from) else {
+            return;
+        };
+        if meta.is_dir() {
+            for name in child_names(from).unwrap_or_default() {
+                self.report_stayed(&from.join(&name), &to.join(&name));
+            }
+            return;
+        }
+        let reported =
+            self.failures.iter().any(|f| f.src == from) || self.kept.iter().any(|k| k == from);
+        if !reported {
+            self.failures.push(FileFailure {
+                src: from.to_path_buf(),
+                dst: to.to_path_buf(),
+                error: STAYED.into(),
+            });
+        }
+    }
+
+    fn claim(&mut self, dst: &Path) -> Result<(), CopyError> {
+        let written = self
+            .claimed
+            .entry(dst.to_string_lossy().to_lowercase())
+            .or_default();
+        if written.iter().any(|earlier| same_entry(earlier, dst)) {
+            return Err(CopyError::Failed(TAKEN.into()));
+        }
+        written.push(dst.to_path_buf());
+        Ok(())
     }
 
     fn guard_dst_not_inside_src(src: &Path, dst: &Path) -> Result<(), CopyError> {
@@ -188,16 +280,17 @@ impl<'a> CopyEngine<'a> {
         let ft = meta.file_type();
 
         if ft.is_symlink() {
-            return self.copy_symlink(src, dst);
+            return self.copy_symlink(src, dst, &meta);
         }
         if ft.is_file() {
             return self.copy_file_checked(src, dst, &meta);
         }
         if !ft.is_dir() {
-            return Ok(());
+            return Err(CopyError::Failed(SPECIAL.into()));
         }
 
         fs::create_dir_all(dst)?;
+        self.dirs.push(src.to_path_buf());
         for name in child_names(src)? {
             let (from, to) = (src.join(&name), dst.join(&name));
             match self.copy_tree(&from, &to) {
@@ -223,14 +316,21 @@ impl<'a> CopyEngine<'a> {
         Ok(())
     }
 
-    fn copy_symlink(&mut self, src: &Path, dst: &Path) -> Result<(), CopyError> {
+    fn copy_symlink(
+        &mut self,
+        src: &Path,
+        dst: &Path,
+        meta: &fs::Metadata,
+    ) -> Result<(), CopyError> {
         let target = fs::read_link(src)?;
         if self.policy.keeps_path(src, dst) {
             self.stats.skipped_existing += 1;
+            self.kept.push(src.to_path_buf());
             self.sink
                 .emit(json!({"type": "skip", "path": self.rel_of(src)}));
             return Ok(());
         }
+        self.claim(dst)?;
         if fs::symlink_metadata(dst).is_ok() {
             remove_existing(dst)?;
         }
@@ -239,12 +339,13 @@ impl<'a> CopyEngine<'a> {
         {
             std::os::unix::fs::symlink(&target, dst)?;
             self.stats.symlinks += 1;
+            self.copied.push(Copied::new(src, dst, meta));
             self.sink
                 .emit(json!({"type": "done", "path": Self::name_of(src)}));
         }
         #[cfg(not(unix))]
         {
-            let _ = target;
+            let _ = (target, meta);
             self.stats.symlinks_skipped += 1;
             self.sink
                 .emit(json!({"type": "skip", "path": self.rel_of(src), "reason": "symlink"}));
@@ -260,10 +361,12 @@ impl<'a> CopyEngine<'a> {
     ) -> Result<(), CopyError> {
         if self.policy.keeps_path(src, dst) {
             self.stats.skipped_existing += 1;
+            self.kept.push(src.to_path_buf());
             self.sink
                 .emit(json!({"type": "skip", "path": self.rel_of(src)}));
             return Ok(());
         }
+        self.claim(dst)?;
 
         let staged = staged_path(dst);
         let swapped = self
@@ -279,6 +382,7 @@ impl<'a> CopyEngine<'a> {
             return Err(error);
         }
         self.stats.copied += 1;
+        self.copied.push(Copied::new(src, dst, meta));
         self.sink
             .emit(json!({"type": "done", "path": Self::name_of(src)}));
         Ok(())
@@ -800,16 +904,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_knows_the_policy_names() {
-        assert_eq!(OverwritePolicy::parse(Some("skip")), OverwritePolicy::Skip);
-        assert_eq!(
-            OverwritePolicy::parse(Some("replace_if_newer")),
-            OverwritePolicy::ReplaceIfNewer
-        );
-        assert_eq!(OverwritePolicy::parse(None), OverwritePolicy::Overwrite);
-    }
-
-    #[test]
     fn overwrite_policy_replaces_destination() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
@@ -1324,5 +1418,127 @@ mod tests {
             .permissions()
             .readonly());
         assert_eq!(names_in(&dst), ["f.txt"]);
+    }
+
+    #[test]
+    fn a_second_source_for_a_taken_name_stays_in_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, dst) = (
+            tmp.path().join("a"),
+            tmp.path().join("b"),
+            tmp.path().join("dst"),
+        );
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("x.txt"), b"from a").unwrap();
+        fs::write(b.join("x.txt"), b"from b").unwrap();
+        let sink = TestSink::default();
+        let mut engine = CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path());
+
+        engine
+            .copy_tree(&a.join("x.txt"), &dst.join("x.txt"))
+            .unwrap();
+        let second = engine.copy_tree(&b.join("x.txt"), &dst.join("x.txt"));
+
+        assert!(matches!(second, Err(CopyError::Failed(_))));
+        assert_eq!(fs::read(dst.join("x.txt")).unwrap(), b"from a");
+        assert_eq!(fs::read(b.join("x.txt")).unwrap(), b"from b");
+    }
+
+    #[test]
+    fn case_twins_are_refused_only_where_the_disk_ignores_case() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, dst) = (
+            tmp.path().join("a"),
+            tmp.path().join("b"),
+            tmp.path().join("dst"),
+        );
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("Makefile"), b"upper").unwrap();
+        fs::write(b.join("makefile"), b"lower").unwrap();
+        fs::write(tmp.path().join("probe"), b"").unwrap();
+        let ignores_case = tmp.path().join("PROBE").exists();
+        let sink = TestSink::default();
+        let mut engine = CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path());
+
+        engine
+            .copy_tree(&a.join("Makefile"), &dst.join("Makefile"))
+            .unwrap();
+        let second = engine.copy_tree(&b.join("makefile"), &dst.join("makefile"));
+
+        assert_eq!(fs::read(dst.join("Makefile")).unwrap(), b"upper");
+        assert_eq!(second.is_err(), ignores_case);
+        let expected = ["lower", "upper"][usize::from(ignores_case)];
+        assert_eq!(fs::read_to_string(dst.join("makefile")).unwrap(), expected);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_linked_target_under_another_name_is_replaced_for_each_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(dst.join("a.txt"), b"old").unwrap();
+        fs::hard_link(dst.join("a.txt"), dst.join("b.txt")).unwrap();
+        fs::write(src.join("a.txt"), b"new a").unwrap();
+        fs::write(src.join("b.txt"), b"new b").unwrap();
+        let sink = TestSink::default();
+
+        let (result, failures) =
+            CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src).run_detailed(&src, &dst);
+
+        assert!(result.is_ok() && failures.is_empty(), "{failures:?}");
+        assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"new a");
+        assert_eq!(fs::read(dst.join("b.txt")).unwrap(), b"new b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copied_item_that_cannot_be_removed_stays_and_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(dst.join("old.txt"), b"old").unwrap();
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        std::os::unix::fs::symlink("a.txt", src.join("link")).unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o555)).unwrap();
+        let sink = TestSink::default();
+
+        let (result, failures) =
+            CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src).run_move(&src, &dst);
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(result.is_ok());
+        assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
+        assert_eq!(fs::read(src.join("a.txt")).unwrap(), b"alpha");
+        assert!(fs::symlink_metadata(src.join("link")).is_ok());
+        for name in ["a.txt", "link"] {
+            let reported = failures.iter().any(|f| {
+                f.src == src.join(name)
+                    && f.error
+                        .starts_with("Copied, but could not be removed from the source: ")
+            });
+            assert!(reported, "{name}: {failures:?}");
+        }
+    }
+
+    #[test]
+    fn a_move_into_its_own_folder_is_refused_and_keeps_every_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("inner")).unwrap();
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        let sink = TestSink::default();
+
+        let (result, failures) = CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src)
+            .run_move(&src, &src.join("inner/src"));
+
+        assert!(result.is_err() && failures.is_empty());
+        assert_eq!(fs::read(src.join("a.txt")).unwrap(), b"alpha");
+        assert_eq!(names_in(&src.join("inner")), Vec::<String>::new());
     }
 }
