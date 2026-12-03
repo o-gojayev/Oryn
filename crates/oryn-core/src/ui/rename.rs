@@ -1,5 +1,9 @@
 use regex::Regex;
 
+use crate::open_in::{explain, Budget, Need};
+
+use crate::tools::launch::Os;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CaseTransform {
     #[default]
@@ -182,7 +186,18 @@ pub fn numbered_name(base: &str, is_dir: bool, exists: impl Fn(&str) -> bool) ->
     candidate
 }
 
+const WINDOWS_FORBIDDEN: [char; 9] = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+
+const WINDOWS_RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 pub fn validate_name(name: &str) -> Result<&str, String> {
+    validate_name_for(name, Os::current())
+}
+
+pub fn validate_name_for(name: &str, os: Os) -> Result<&str, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Enter a name.".into());
@@ -190,10 +205,30 @@ pub fn validate_name(name: &str) -> Result<&str, String> {
     if name == "." || name == ".." {
         return Err(format!("\u{201c}{name}\u{201d} can't be used as a name."));
     }
-    if name.contains('/')
-        || (cfg!(windows) && name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']))
+    if os != Os::Windows {
+        if name.contains('/') {
+            return Err("Names can't contain a slash.".into());
+        }
+        return Ok(name);
+    }
+    if let Some(c) = name.chars().find(|c| WINDOWS_FORBIDDEN.contains(c)) {
+        return Err(format!("Names can't contain \u{201c}{c}\u{201d}."));
+    }
+    if let Some(c) = name.chars().find(|c| c.is_control()) {
+        return Err(format!(
+            "Names can't contain a control character (U+{:04X}).",
+            c as u32
+        ));
+    }
+    let stem = name.split('.').next().unwrap_or(name);
+    if WINDOWS_RESERVED
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(stem))
     {
-        return Err("Names can't contain a slash.".into());
+        return Err(format!("Windows reserves the name \u{201c}{stem}\u{201d}."));
+    }
+    if name.ends_with('.') {
+        return Err("Names can't end with a dot on Windows.".into());
     }
     Ok(name)
 }
@@ -242,38 +277,101 @@ pub fn plan(names: &[String], opts: &MultiRename, day: Day, others: &[String]) -
         .collect()
 }
 
-pub fn apply_plan(dir: &std::path::Path, planned: &[Planned]) -> Result<usize, String> {
+struct Staged {
+    tmp: String,
+    old: String,
+    new: String,
+}
+
+fn free_temp(dir: &std::path::Path, stamp: u32, i: usize) -> String {
+    (0..)
+        .map(|n| format!(".oryn-rename-{stamp}-{i}-{n}"))
+        .find(|name| std::fs::symlink_metadata(dir.join(name)).is_err())
+        .expect("an unused temporary name")
+}
+
+fn stranded_message(message: String, stranded: &[(String, String)]) -> String {
+    stranded.iter().fold(message, |m, (old, now)| {
+        format!("{m} \"{old}\" is now \"{now}\".")
+    })
+}
+
+fn give_back(dir: &std::path::Path, staged: &[Staged], landed: usize) -> Vec<(String, String)> {
+    let mut stranded = Vec::new();
+    let mut back = Vec::new();
+    for (i, s) in staged.iter().enumerate() {
+        if i >= landed || std::fs::rename(dir.join(&s.new), dir.join(&s.tmp)).is_ok() {
+            back.push(s);
+        } else {
+            stranded.push((s.old.clone(), s.new.clone()));
+        }
+    }
+    for s in back {
+        let taken = std::fs::symlink_metadata(dir.join(&s.old)).is_ok();
+        if taken || std::fs::rename(dir.join(&s.tmp), dir.join(&s.old)).is_err() {
+            stranded.push((s.old.clone(), s.tmp.clone()));
+        }
+    }
+    stranded
+}
+
+pub fn apply_plan(
+    dir: &std::path::Path,
+    planned: &[Planned],
+) -> (Vec<(String, String)>, Option<String>) {
     if let Some(bad) = planned.iter().find(|p| p.problem.is_some()) {
-        return Err(format!("{}: {}", bad.new, bad.problem.unwrap_or("problem")));
+        let e = format!("{}: {}", bad.new, bad.problem.unwrap_or("problem"));
+        return (Vec::new(), Some(e));
     }
     let moves: Vec<&Planned> = planned.iter().filter(|p| p.old != p.new).collect();
     let stamp = std::process::id();
-    let mut staged = Vec::new();
+    let mut staged: Vec<Staged> = Vec::new();
     for (i, p) in moves.iter().enumerate() {
-        let tmp = format!(".oryn-rename-{stamp}-{i}");
+        let tmp = free_temp(dir, stamp, i);
         if let Err(e) = std::fs::rename(dir.join(&p.old), dir.join(&tmp)) {
-            for (tmp, old) in staged.iter().rev() {
-                let _ = std::fs::rename(dir.join(tmp), dir.join(old));
-            }
-            return Err(format!("{}: {e}", p.old));
+            let stranded = give_back(dir, &staged, 0);
+            let text = format!("{}: {e}.", p.old);
+            let text = explain(
+                &[(dir.join(&p.old).as_path(), Need::Change)],
+                &text,
+                &Budget::start(),
+            );
+            let message = stranded_message(text, &stranded);
+            return (stranded, Some(message));
         }
-        staged.push((tmp, p.old.clone()));
+        staged.push(Staged {
+            tmp,
+            old: p.old.clone(),
+            new: p.new.clone(),
+        });
     }
-    let mut done = 0;
-    let mut first_error = None;
-    for ((tmp, old), p) in staged.iter().zip(&moves) {
-        match std::fs::rename(dir.join(tmp), dir.join(&p.new)) {
-            Ok(()) => done += 1,
-            Err(e) => {
-                let _ = std::fs::rename(dir.join(tmp), dir.join(old));
-                first_error.get_or_insert(format!("{}: {e}", p.old));
-            }
+    if let Some(p) = moves
+        .iter()
+        .find(|p| std::fs::symlink_metadata(dir.join(&p.new)).is_ok())
+    {
+        let stranded = give_back(dir, &staged, 0);
+        let taken = format!("\u{201c}{}\u{201d} already exists.", p.new);
+        let message = stranded_message(taken, &stranded);
+        return (stranded, Some(message));
+    }
+    for (landed, s) in staged.iter().enumerate() {
+        if let Err(e) = std::fs::rename(dir.join(&s.tmp), dir.join(&s.new)) {
+            let stranded = give_back(dir, &staged, landed);
+            let text = format!("{}: {e}.", s.old);
+            let text = explain(
+                &[
+                    (dir.join(&s.new).as_path(), Need::Change),
+                    (dir.join(&s.old).as_path(), Need::Change),
+                ],
+                &text,
+                &Budget::start(),
+            );
+            let message = stranded_message(text, &stranded);
+            return (stranded, Some(message));
         }
     }
-    match first_error {
-        Some(e) => Err(e),
-        None => Ok(done),
-    }
+    let renamed = staged.into_iter().map(|s| (s.old, s.new)).collect();
+    (renamed, None)
 }
 
 #[cfg(test)]
@@ -418,7 +516,9 @@ mod tests {
         };
         let p = plan(&names, &swap, DAY, &others);
         assert_eq!(p[0].problem, Some("invalid name"));
-        assert!(apply_plan(std::path::Path::new("/nonexistent"), &p).is_err());
+        assert!(apply_plan(std::path::Path::new("/nonexistent"), &p)
+            .1
+            .is_some());
     }
 
     #[test]
@@ -438,7 +538,9 @@ mod tests {
                 problem: None,
             },
         ];
-        assert_eq!(apply_plan(tmp.path(), &planned), Ok(2));
+        let (renamed, error) = apply_plan(tmp.path(), &planned);
+        assert_eq!(renamed.len(), 2);
+        assert_eq!(error, None);
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("1.txt")).unwrap(),
             "two"
@@ -448,7 +550,7 @@ mod tests {
             new: "x".into(),
             problem: None,
         }];
-        assert!(apply_plan(tmp.path(), &missing).is_err());
+        assert!(apply_plan(tmp.path(), &missing).1.is_some());
     }
 
     #[test]
@@ -473,5 +575,185 @@ mod tests {
         assert!(validate_name("").is_err());
         assert!(validate_name("..").is_err());
         assert!(validate_name("a/b").is_err());
+    }
+
+    #[test]
+    fn stranded_files_are_named_in_the_message() {
+        assert_eq!(
+            stranded_message(
+                "notes.txt: boom.".into(),
+                &[("a.txt".into(), ".oryn-rename-1-0-0".into())]
+            ),
+            "notes.txt: boom. \"a.txt\" is now \".oryn-rename-1-0-0\"."
+        );
+        assert_eq!(stranded_message("x.".into(), &[]), "x.");
+    }
+
+    #[test]
+    fn give_back_restores_a_landed_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "one").unwrap();
+        let staged = vec![Staged {
+            tmp: "t0".into(),
+            old: "a.txt".into(),
+            new: "b.txt".into(),
+        }];
+        assert!(give_back(tmp.path(), &staged, 1).is_empty());
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
+            "one"
+        );
+        assert!(!tmp.path().join("b.txt").exists());
+    }
+
+    #[test]
+    fn give_back_keeps_a_file_whose_old_name_was_taken() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("t0"), "one").unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "taken").unwrap();
+        let staged = vec![Staged {
+            tmp: "t0".into(),
+            old: "a.txt".into(),
+            new: "b.txt".into(),
+        }];
+        assert_eq!(
+            give_back(tmp.path(), &staged, 0),
+            [("a.txt".to_string(), "t0".to_string())]
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("t0")).unwrap(),
+            "one"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("a.txt")).unwrap(),
+            "taken"
+        );
+    }
+
+    #[test]
+    fn give_back_names_the_new_name_when_a_landed_file_cannot_leave_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let staged = vec![Staged {
+            tmp: "t0".into(),
+            old: "a.txt".into(),
+            new: "b.txt".into(),
+        }];
+        assert_eq!(
+            give_back(tmp.path(), &staged, 1),
+            [("a.txt".to_string(), "b.txt".to_string())]
+        );
+    }
+
+    #[test]
+    fn give_back_names_the_temporary_name_when_the_old_name_cannot_be_used() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("t0"), "one").unwrap();
+        let long = "x".repeat(300);
+        let staged = vec![Staged {
+            tmp: "t0".into(),
+            old: long.clone(),
+            new: "b.txt".into(),
+        }];
+        assert_eq!(
+            give_back(tmp.path(), &staged, 0),
+            [(long, "t0".to_string())]
+        );
+    }
+
+    #[test]
+    fn windows_refuses_forbidden_characters_and_shows_the_one_it_found() {
+        for c in ['\\', '/', ':', '*', '?', '"', '<', '>', '|'] {
+            let name = format!("what{c}.txt");
+            assert_eq!(
+                validate_name_for(&name, Os::Windows),
+                Err(format!("Names can't contain \u{201c}{c}\u{201d}."))
+            );
+        }
+        assert_eq!(
+            validate_name_for("bad/name.txt", Os::Windows),
+            Err("Names can't contain \u{201c}/\u{201d}.".into())
+        );
+    }
+
+    #[test]
+    fn windows_refuses_control_characters_and_names_them_by_code() {
+        assert_eq!(
+            validate_name_for("a\u{7}b.txt", Os::Windows),
+            Err("Names can't contain a control character (U+0007).".into())
+        );
+    }
+
+    #[test]
+    fn windows_refuses_reserved_device_names_in_any_case_and_with_extensions() {
+        for name in [
+            "CON",
+            "prn.txt",
+            "Aux",
+            "NUL.tar.gz",
+            "com1",
+            "COM9.log",
+            "lpt1",
+            "LPT9.txt",
+        ] {
+            let stem = name.split('.').next().unwrap();
+            assert_eq!(
+                validate_name_for(name, Os::Windows),
+                Err(format!("Windows reserves the name \u{201c}{stem}\u{201d}."))
+            );
+        }
+    }
+
+    #[test]
+    fn windows_allows_names_that_only_start_with_a_reserved_word() {
+        for name in [
+            "CONTRACT.txt",
+            "console.txt",
+            "COM10",
+            "LPT0.txt",
+            "my CON.txt",
+        ] {
+            assert_eq!(validate_name_for(name, Os::Windows), Ok(name));
+        }
+    }
+
+    #[test]
+    fn windows_refuses_a_name_that_ends_with_a_dot() {
+        let msg = Err("Names can't end with a dot on Windows.".into());
+        assert_eq!(validate_name_for("draft.", Os::Windows), msg);
+        assert_eq!(validate_name_for("a.b.", Os::Windows), msg);
+        assert_eq!(validate_name_for(".hidden", Os::Windows), Ok(".hidden"));
+    }
+
+    #[test]
+    fn windows_keeps_the_empty_dot_and_dot_dot_refusals() {
+        assert!(validate_name_for("", Os::Windows).is_err());
+        assert!(validate_name_for(".", Os::Windows).is_err());
+        assert!(validate_name_for("..", Os::Windows).is_err());
+    }
+
+    #[test]
+    fn macos_and_linux_allow_every_name_except_empty_dot_dot_and_slash() {
+        for os in [Os::Mac, Os::Linux] {
+            for name in [
+                "what?.txt",
+                "a: b.txt",
+                "CON",
+                "draft.",
+                "NUL.tar.gz",
+                "a\\b",
+                "a*b\"<>|",
+                "tab\there",
+                "a\u{7}b",
+            ] {
+                assert_eq!(validate_name_for(name, os), Ok(name));
+            }
+            assert!(validate_name_for("", os).is_err());
+            assert!(validate_name_for(".", os).is_err());
+            assert!(validate_name_for("..", os).is_err());
+            assert_eq!(
+                validate_name_for("bad/name.txt", os),
+                Err("Names can't contain a slash.".into())
+            );
+        }
     }
 }
