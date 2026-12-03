@@ -132,6 +132,34 @@ pub fn icon_color(key: &str) -> Option<u32> {
     })
 }
 
+pub fn type_letters(name: &str) -> Option<String> {
+    let dot = name.rfind('.')?;
+    let ext = &name[dot + 1..];
+    if dot == 0 || ext.is_empty() || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some(ext.chars().take(4).collect::<String>().to_ascii_uppercase())
+}
+
+pub const BAND_FALLBACK: u32 = 0x6b7280;
+
+pub fn band_color(name: &str) -> u32 {
+    let lower = name.to_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    match ext {
+        "xls" | "xlsx" | "xlsm" | "ods" | "csv" | "tsv" | "numbers" => 0x16a34a,
+        "doc" | "docx" | "odt" | "rtf" | "pages" => 0x2563eb,
+        "ppt" | "pptx" | "odp" | "key" => 0xea580c,
+        "txt" | "text" | "log" => 0x6b7280,
+        "epub" | "mobi" | "azw3" => 0x0d9488,
+        _ => match icon_key(name, false) {
+            "media" => 0x8b5cf6,
+            "doc" => BAND_FALLBACK,
+            key => icon_color(key).unwrap_or(BAND_FALLBACK),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -158,5 +186,50 @@ mod tests {
             assert!(icon_color(key).is_some(), "{key}");
         }
         assert_eq!(icon_color("folder"), None);
+    }
+
+    #[test]
+    fn letters_are_the_extension_in_capitals_at_most_four() {
+        assert_eq!(type_letters("budget.xlsx").as_deref(), Some("XLSX"));
+        assert_eq!(type_letters("plan.pdf").as_deref(), Some("PDF"));
+        assert_eq!(type_letters("a.tar.gz").as_deref(), Some("GZ"));
+        assert_eq!(type_letters("song.flac").as_deref(), Some("FLAC"));
+        assert_eq!(type_letters("page.markdown").as_deref(), Some("MARK"));
+    }
+
+    #[test]
+    fn names_without_a_usable_extension_get_no_letters() {
+        for name in [
+            "notes",
+            ".gitignore",
+            ".env",
+            "end.",
+            "caf\u{e9}.d\u{e9}j",
+            "a.b c",
+            "",
+        ] {
+            assert_eq!(type_letters(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn office_files_text_and_media_get_their_own_band_colours() {
+        assert_eq!(band_color("a.xlsx"), 0x16a34a);
+        assert_eq!(band_color("a.CSV"), 0x16a34a);
+        assert_eq!(band_color("a.docx"), 0x2563eb);
+        assert_eq!(band_color("a.pptx"), 0xea580c);
+        assert_eq!(band_color("a.txt"), 0x6b7280);
+        assert_eq!(band_color("a.epub"), 0x0d9488);
+        assert_eq!(band_color("a.mp4"), 0x8b5cf6);
+        assert_eq!(band_color("a.mp3"), 0x8b5cf6);
+        assert_eq!(band_color("a.zip"), 0xffd60a);
+        assert_eq!(band_color("a.pdf"), 0xff453a);
+        assert_eq!(band_color("a.md"), 0x38bdf8);
+    }
+
+    #[test]
+    fn an_unknown_extension_gets_the_fallback_band_colour() {
+        assert_eq!(band_color("a.zzz"), BAND_FALLBACK);
+        assert_eq!(band_color("plain"), BAND_FALLBACK);
     }
 }
