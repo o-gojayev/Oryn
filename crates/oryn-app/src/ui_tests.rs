@@ -5442,6 +5442,7 @@ mod home;
 mod icons;
 mod inspector_fit;
 mod jump;
+mod layout_keys;
 mod links;
 mod media_columns;
 mod mouse_nav;
