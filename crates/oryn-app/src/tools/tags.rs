@@ -58,6 +58,7 @@ impl TagsTool {
         if self.targets.is_empty() {
             return;
         }
+        self.tags = Tags::load();
         self.tags.toggle(&self.targets, name);
         self.tags.save();
         cx.emit(ToolEvent::Changed);

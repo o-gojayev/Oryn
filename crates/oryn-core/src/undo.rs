@@ -249,6 +249,13 @@ impl Change {
         })
     }
 
+    pub fn moved_pair(&self) -> Option<(PathBuf, PathBuf)> {
+        match self {
+            Change::Moved { from, to, .. } => Some((from.clone(), to.clone())),
+            _ => None,
+        }
+    }
+
     pub fn copied(src: &Path, dst: &Path) -> Option<Change> {
         let src_stamp = stamp(src)?;
         let dst_stamp = stamp(dst)?;
@@ -489,6 +496,23 @@ impl Journal {
 
     pub fn redo_label(&self) -> Option<&str> {
         self.undone.last().map(|e| e.label.as_str())
+    }
+
+    pub fn undo_moves(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.done.last().map_or_else(Vec::new, |e| {
+            e.changes
+                .iter()
+                .rev()
+                .filter_map(Change::moved_pair)
+                .map(|(from, to)| (to, from))
+                .collect()
+        })
+    }
+
+    pub fn redo_moves(&self) -> Vec<(PathBuf, PathBuf)> {
+        self.undone.last().map_or_else(Vec::new, |e| {
+            e.changes.iter().filter_map(Change::moved_pair).collect()
+        })
     }
 
     pub fn undo(&mut self) -> Result<String, String> {

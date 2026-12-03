@@ -118,6 +118,12 @@ impl Selection {
         format!("Selected all: {}.", self.bases.len())
     }
 
+    pub fn deselect_all<E: Entry>(&mut self, items: &[E]) {
+        for item in items.iter().filter(|e| selectable(*e)) {
+            self.bases.remove(item.base());
+        }
+    }
+
     pub fn insert_range<E: Entry>(&mut self, items: &[E], from: usize, to: usize) {
         let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
         for item in items

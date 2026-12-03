@@ -120,23 +120,29 @@ pub fn find(
     }
     let limit = if q.limit == 0 { 5000 } else { q.limit };
     let mut found = 0;
-    let walker = walkdir::WalkDir::new(&q.root)
+    let mut walker = walkdir::WalkDir::new(&q.root)
         .min_depth(1)
         .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| q.hidden || !e.file_name().to_string_lossy().starts_with('.'));
-    for entry in walker.filter_map(Result::ok) {
+        .into_iter();
+    while let Some(entry) = walker.next() {
+        let Ok(entry) = entry else { continue };
         if cancel.load(Ordering::Relaxed) || found >= limit {
             break;
         }
         let name = entry.file_name().to_string_lossy();
         let is_dir = entry.file_type().is_dir();
+        let meta = entry.metadata().ok();
+        if !q.hidden && crate::hidden::is_hidden(&name, meta.as_ref()) {
+            if is_dir {
+                walker.skip_current_dir();
+            }
+            continue;
+        }
         if let Some(m) = &name_match {
             if !m(&name, is_dir) {
                 continue;
             }
         }
-        let meta = entry.metadata().ok();
         if !passes_filters(q, &entry, meta.as_ref()) {
             continue;
         }
