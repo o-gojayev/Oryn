@@ -35,7 +35,7 @@ fn a_failed_move_lists_its_reason_without_the_system_number(cx: &mut TestAppCont
     assert_eq!(lines.len(), 1, "{lines:?}");
     let reason = lines[0]
         .strip_prefix("notes.txt: ")
-        .unwrap_or_else(|| panic!("{lines:?}"));
+        .expect("the line names the file");
     assert!(!reason.is_empty(), "{lines:?}");
     assert!(!reason.contains("os error"), "{lines:?}");
 }
@@ -97,7 +97,7 @@ fn a_folder_that_cannot_be_opened_gives_its_reason_without_the_system_number(
     let error = error_of_pane(cx, &ws, 0).expect("the folder error is shown");
     let reason = error
         .strip_prefix("Can't open this folder: ")
-        .unwrap_or_else(|| panic!("{error}"));
+        .expect("the error says what failed");
     assert!(!reason.is_empty(), "{error}");
     assert!(!error.contains("os error"), "{error}");
 }
