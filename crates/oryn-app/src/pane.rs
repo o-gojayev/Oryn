@@ -36,7 +36,7 @@ use oryn_core::ui::selection::{Entry, Selection};
 
 use crate::actions::*;
 use crate::click_keys::ClickKeys;
-use crate::icons::{file_icon, icon, thumbnail};
+use crate::icons::{file_icon, grid_thumbnail, icon, thumbnail};
 use crate::media_store::{MediaStore, PreviewRead, read_media, read_preview};
 use crate::size_store::SizeStore;
 use crate::theme::{Palette, black_alpha, hex, palette, tag_color, with_alpha};
@@ -3210,7 +3210,7 @@ impl FilePane {
                     .child(badge)
                     .into_any_element()
             }))
-            .child(thumbnail(
+            .child(grid_thumbnail(
                 &row.name,
                 row.is_dir || row.is_parent,
                 f32::from(self.icon) * 0.8,

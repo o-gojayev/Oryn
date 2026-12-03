@@ -17,7 +17,7 @@ use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label, volume_l
 use oryn_core::tools::launch::Os;
 
 use crate::actions::*;
-use crate::icons::{file_icon, icon, oryn_icon};
+use crate::icons::{file_icon, icon, oryn_icon, place_tile};
 use crate::pane::{DragItem, FilePane, ViewMode, file_drop_target, spring_pulse};
 use crate::terminal::TerminalView;
 use crate::theme::{
@@ -164,6 +164,9 @@ fn fav_look(path: &Path, home: &Path) -> (String, &'static str) {
             "Desktop" => "monitor",
             "Documents" => "file-text",
             "Downloads" => "download",
+            "Pictures" => "image",
+            "Music" => "music",
+            "Movies" | "Videos" => "play",
             _ => "folder",
         }
     } else {
@@ -1079,6 +1082,7 @@ impl Workspace {
             .enumerate()
             .map(|(i, path)| {
                 let (label, icon_name) = fav_look(path, &home);
+                let tile = place_tile(icon_name, &label).into_any_element();
                 let target = path.clone();
                 let gone = path.clone();
                 let middle = path.clone();
@@ -1086,7 +1090,7 @@ impl Workspace {
                 let item = Self::sidebar_item(
                     ("fav", i),
                     label.into(),
-                    icon(icon_name, 16.0, p.text_sidebar).into_any_element(),
+                    tile,
                     current == path.as_path(),
                     p,
                 )
@@ -1333,7 +1337,7 @@ impl Workspace {
                         Self::sidebar_item(
                             "sidebar-home",
                             "Home".into(),
-                            icon("house", 16.0, p.accent).into_any_element(),
+                            place_tile("house", "Home").into_any_element(),
                             false,
                             p,
                         )
@@ -1346,7 +1350,7 @@ impl Workspace {
                         Self::sidebar_item(
                             "sidebar-trash",
                             "Trash".into(),
-                            icon("trash", 16.0, p.accent).into_any_element(),
+                            place_tile("trash", "Trash").into_any_element(),
                             false,
                             p,
                         )

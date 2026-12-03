@@ -4,9 +4,9 @@ use std::sync::Arc;
 use gpui_kit::*;
 
 use crate::scale::px;
-use oryn_core::icons::{icon_color, icon_key};
+use oryn_core::icons::{band_color, icon_color, icon_key, type_letters};
 
-use crate::theme::{Palette, hex};
+use crate::theme::{Palette, contrast, hex};
 
 #[cfg(test)]
 pub(crate) static DRAWN: std::sync::Mutex<std::collections::BTreeSet<String>> =
@@ -50,6 +50,94 @@ pub fn thumbnail(
         _ => file_icon(name, is_dir, false, p)
             .size(px(size))
             .into_any_element(),
+    }
+}
+
+pub fn place_color(icon: &str) -> u32 {
+    match icon {
+        "house" => 0x2563eb,
+        "trash" => 0x6b7280,
+        "monitor" => 0x8b5cf6,
+        "file-text" => 0xd97706,
+        "download" => 0x16a34a,
+        "image" => 0xdb2777,
+        "music" => 0xe11d48,
+        "play" => 0x0891b2,
+        _ => 0x64748b,
+    }
+}
+
+pub fn place_tile(icon_name: &str, label: &str) -> Div {
+    div()
+        .debug_selector({
+            let selector = format!("place-icon-{}", label.to_lowercase());
+            move || selector
+        })
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(px(22.0))
+        .mx(px(-3.0))
+        .rounded(px(6.0))
+        .bg(hex(place_color(icon_name)))
+        .child(icon(icon_name, 14.0, hex(0xffffff)))
+}
+
+pub fn band_text(band: u32) -> u32 {
+    if contrast(0xffffff, band) >= contrast(0x000000, band) {
+        0xffffff
+    } else {
+        0x000000
+    }
+}
+
+fn type_sheet(name: &str, letters: String, size: f32, p: &Palette) -> AnyElement {
+    let band = band_color(name);
+    let selector = format!("type-letters-{name}");
+    div()
+        .relative()
+        .flex_none()
+        .w(px(size * 0.8))
+        .h(px(size))
+        .rounded(px(size * 0.1))
+        .bg(p.ink(0.1))
+        .border_1()
+        .border_color(p.ink(0.3))
+        .overflow_hidden()
+        .child(
+            div()
+                .debug_selector(move || selector)
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(px(size * 0.42))
+                .h(px(size * 0.3))
+                .flex()
+                .items_center()
+                .justify_center()
+                .overflow_hidden()
+                .bg(hex(band))
+                .text_color(hex(band_text(band)))
+                .text_size(px(size * 0.2))
+                .line_height(px(size * 0.3))
+                .font_weight(FontWeight::BOLD)
+                .child(letters),
+        )
+        .into_any_element()
+}
+
+pub fn grid_thumbnail(
+    name: &str,
+    is_dir: bool,
+    size: f32,
+    image: f32,
+    ready: Option<Arc<RenderImage>>,
+    p: &Palette,
+) -> AnyElement {
+    match type_letters(name) {
+        Some(letters) if !is_dir && ready.is_none() => type_sheet(name, letters, size, p),
+        _ => thumbnail(name, is_dir, size, image, ready, p),
     }
 }
 
