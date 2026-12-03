@@ -386,7 +386,7 @@ impl<'a> CopyEngine<'a> {
                 put_in_place(&staged, dst).map_err(CopyError::from)
             });
         if let Err(error) = swapped {
-            let _ = fs::remove_file(&staged);
+            remove_staged(&staged);
             return Err(error);
         }
         self.stats.copied += 1;
@@ -448,7 +448,40 @@ impl<'a> CopyEngine<'a> {
             return Ok(());
         }
 
+        #[cfg(windows)]
+        {
+            let mut last_emit = std::time::Instant::now();
+            let mut on_bytes = |done: u64| {
+                let done = done.min(total);
+                if self.check_abort().is_err() {
+                    return false;
+                }
+                if done == total || last_emit.elapsed() >= PROGRESS_INTERVAL {
+                    last_emit = std::time::Instant::now();
+                    self.emit_progress(src, &name, &rel, done, total);
+                }
+                true
+            };
+            match next_after_system_copy(try_system_copy(src, dst, &mut on_bytes)) {
+                Next::Done => return Ok(()),
+                Next::Cancel => return Err(CopyError::Aborted),
+                Next::Fail(error) => return Err(error.into()),
+                Next::Stream => remove_staged(dst),
+            }
+        }
+
         self.copy_file_buffered(src, dst, parent, &name, &rel, total)
+    }
+
+    fn emit_progress(&self, src: &Path, name: &str, rel: &str, done: u64, total: u64) {
+        self.sink.emit(json!({
+            "type": "file",
+            "path": name,
+            "bytes": done,
+            "total": total,
+            "file": src.to_string_lossy().to_string(),
+            "rel": rel,
+        }));
     }
 
     pub(crate) fn copy_file_buffered(
@@ -491,7 +524,6 @@ impl<'a> CopyEngine<'a> {
         let mut done = 0u64;
 
         let mut last_emit = std::time::Instant::now();
-        const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(60);
 
         loop {
             self.check_abort()?;
@@ -505,14 +537,7 @@ impl<'a> CopyEngine<'a> {
             let should_emit = done == total || last_emit.elapsed() >= PROGRESS_INTERVAL;
             if should_emit {
                 last_emit = std::time::Instant::now();
-                self.sink.emit(json!({
-                    "type": "file",
-                    "path": name,
-                    "bytes": done,
-                    "total": total,
-                    "file": src.to_string_lossy().to_string(),
-                    "rel": rel,
-                }));
+                self.emit_progress(src, name, rel, done, total);
             }
         }
 
@@ -543,6 +568,133 @@ fn try_clone_file(src: &Path, dst: &Path) -> bool {
 fn try_clone_file(_src: &Path, _dst: &Path) -> bool {
     false
 }
+
+const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(60);
+
+#[cfg(any(windows, test))]
+enum SystemCopy {
+    Copied,
+    Cancelled,
+    Failed { wrote: bool, error: std::io::Error },
+}
+
+#[cfg(any(windows, test))]
+enum Next {
+    Done,
+    Cancel,
+    Stream,
+    Fail(std::io::Error),
+}
+
+#[cfg(any(windows, test))]
+fn next_after_system_copy(outcome: SystemCopy) -> Next {
+    match outcome {
+        SystemCopy::Copied => Next::Done,
+        SystemCopy::Cancelled => Next::Cancel,
+        SystemCopy::Failed { wrote: false, .. } => Next::Stream,
+        SystemCopy::Failed { wrote: true, error } => Next::Fail(error),
+    }
+}
+
+#[cfg(windows)]
+struct Relay<'a> {
+    on_bytes: &'a mut dyn FnMut(u64) -> bool,
+    wrote: bool,
+    cancelled: bool,
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn relay_progress(
+    _total: i64,
+    transferred: i64,
+    _stream_size: i64,
+    _stream_done: i64,
+    _stream: u32,
+    _reason: windows::Win32::Storage::FileSystem::LPPROGRESS_ROUTINE_CALLBACK_REASON,
+    _source: windows::Win32::Foundation::HANDLE,
+    _target: windows::Win32::Foundation::HANDLE,
+    data: *const std::ffi::c_void,
+) -> windows::Win32::Storage::FileSystem::COPYPROGRESSROUTINE_PROGRESS {
+    use windows::Win32::Storage::FileSystem::{PROGRESS_CANCEL, PROGRESS_CONTINUE};
+    let relay = unsafe { &mut *(data as *mut Relay) };
+    relay.wrote |= transferred > 0;
+    if (relay.on_bytes)(transferred as u64) {
+        PROGRESS_CONTINUE
+    } else {
+        relay.cancelled = true;
+        PROGRESS_CANCEL
+    }
+}
+
+#[cfg(windows)]
+fn try_system_copy(src: &Path, dst: &Path, on_bytes: &mut dyn FnMut(u64) -> bool) -> SystemCopy {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{CopyFileExW, COPYFILE_FLAGS};
+
+    fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
+        let full = std::path::absolute(path)?;
+        let units: Vec<u16> = full.as_os_str().encode_wide().collect();
+        Ok(crate::no_replace::long_form(&units)
+            .into_iter()
+            .chain([0])
+            .collect())
+    }
+
+    let (from, to) = match (wide(src), wide(dst)) {
+        (Ok(from), Ok(to)) => (from, to),
+        (Err(error), _) | (_, Err(error)) => {
+            return SystemCopy::Failed {
+                wrote: false,
+                error,
+            };
+        }
+    };
+    remove_staged(dst);
+
+    let mut relay = Relay {
+        on_bytes,
+        wrote: false,
+        cancelled: false,
+    };
+    let result = unsafe {
+        CopyFileExW(
+            PCWSTR(from.as_ptr()),
+            PCWSTR(to.as_ptr()),
+            Some(relay_progress),
+            Some(&mut relay as *mut Relay as *const std::ffi::c_void),
+            None,
+            COPYFILE_FLAGS(0),
+        )
+    };
+    if relay.cancelled {
+        return SystemCopy::Cancelled;
+    }
+    match result {
+        Ok(()) => SystemCopy::Copied,
+        Err(error) => SystemCopy::Failed {
+            wrote: relay.wrote,
+            error: std::io::Error::from_raw_os_error((error.code().0 as u32 & 0xFFFF) as i32),
+        },
+    }
+}
+
+fn remove_staged(path: &Path) {
+    clear_read_only(path);
+    let _ = fs::remove_file(path);
+}
+
+#[cfg(windows)]
+fn clear_read_only(path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        let mut open = meta.permissions();
+        open.set_readonly(false);
+        let _ = fs::set_permissions(path, open);
+    }
+}
+
+#[cfg(not(windows))]
+fn clear_read_only(_path: &Path) {}
 
 fn preserve_metadata(src_meta: &fs::Metadata, dst: &Path) {
     let _ = fs::set_permissions(dst, src_meta.permissions());
@@ -952,6 +1104,113 @@ mod tests {
         assert_eq!(stats.symlinks, 1);
         let target = fs::read_link(dst.join("link.txt")).expect("must be a symlink");
         assert_eq!(target.to_str(), Some("real.txt"));
+    }
+
+    #[test]
+    fn a_finished_system_copy_is_done() {
+        assert!(matches!(
+            next_after_system_copy(SystemCopy::Copied),
+            Next::Done
+        ));
+    }
+
+    #[test]
+    fn a_cancelled_system_copy_is_cancelled() {
+        assert!(matches!(
+            next_after_system_copy(SystemCopy::Cancelled),
+            Next::Cancel
+        ));
+    }
+
+    #[test]
+    fn a_system_copy_that_fails_before_any_byte_streams_instead() {
+        let failed = SystemCopy::Failed {
+            wrote: false,
+            error: std::io::Error::other("denied"),
+        };
+        assert!(matches!(next_after_system_copy(failed), Next::Stream));
+    }
+
+    #[test]
+    fn a_system_copy_that_fails_after_bytes_is_an_error() {
+        let failed = SystemCopy::Failed {
+            wrote: true,
+            error: std::io::Error::other("disk full"),
+        };
+        match next_after_system_copy(failed) {
+            Next::Fail(error) => assert_eq!(error.to_string(), "disk full"),
+            _ => panic!("a failure after bytes must be an error"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_copy_keeps_the_read_only_state_and_the_modified_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        let f = src.join("locked.txt");
+        fs::write(&f, b"data").unwrap();
+        filetime::set_file_mtime(&f, filetime::FileTime::from_unix_time(1_600_000_000, 0)).unwrap();
+        let mut locked = fs::metadata(&f).unwrap().permissions();
+        locked.set_readonly(true);
+        fs::set_permissions(&f, locked).unwrap();
+
+        run_copy(&src, &dst, OverwritePolicy::Overwrite);
+
+        let copy = dst.join("locked.txt");
+        let out = fs::metadata(&copy).unwrap();
+        assert!(out.permissions().readonly());
+        let mtime = filetime::FileTime::from_last_modification_time(&out);
+        assert_eq!(mtime.unix_seconds(), 1_600_000_000);
+
+        for path in [&copy, &f] {
+            let mut open = fs::metadata(path).unwrap().permissions();
+            open.set_readonly(false);
+            fs::set_permissions(path, open).unwrap();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_copy_keeps_the_alternate_streams_and_the_creation_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        let f = src.join("download.exe");
+        fs::write(&f, b"MZ").unwrap();
+        let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        fs::write(format!("{}:Zone.Identifier", f.display()), mark).unwrap();
+        let created = fs::metadata(&f).unwrap().created().unwrap();
+
+        run_copy(&src, &dst, OverwritePolicy::Overwrite);
+
+        let copy = dst.join("download.exe");
+        assert_eq!(
+            fs::read(format!("{}:Zone.Identifier", copy.display())).unwrap(),
+            mark
+        );
+        assert_eq!(fs::metadata(&copy).unwrap().created().unwrap(), created);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_copy_from_a_path_over_260_characters_works() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        let folder = "a".repeat(200);
+        let name = format!("{}.txt", "b".repeat(40));
+        fs::create_dir_all(src.join(&folder)).unwrap();
+        let f = src.join(&folder).join(&name);
+        fs::write(&f, b"long").unwrap();
+        assert!(f.as_os_str().len() > 260);
+
+        run_copy(&src, &dst, OverwritePolicy::Overwrite);
+
+        assert_eq!(fs::read(dst.join(&folder).join(&name)).unwrap(), b"long");
     }
 
     #[cfg(unix)]

@@ -100,7 +100,7 @@ fn atomic(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 #[cfg(any(windows, test))]
-fn long_form(units: &[u16]) -> Vec<u16> {
+pub(crate) fn long_form(units: &[u16]) -> Vec<u16> {
     fn units_of(text: &str) -> Vec<u16> {
         text.encode_utf16().collect()
     }
