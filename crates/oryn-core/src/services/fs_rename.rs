@@ -64,6 +64,10 @@ pub fn rename(src: &str, dst: &str) -> ServiceResult<()> {
         bail!("{msg}");
     }
 
+    if src_path == dst_path {
+        return Ok(());
+    }
+
     if name_taken(src_path, dst_path) {
         bail!("\u{201c}{dst_name}\u{201d} already exists.");
     }
@@ -80,6 +84,9 @@ pub fn rename(src: &str, dst: &str) -> ServiceResult<()> {
 fn rename_error(e: io::Error, src: &str, dst: &str, name: &str) -> anyhow::Error {
     if e.kind() == io::ErrorKind::AlreadyExists {
         return anyhow::anyhow!("\u{201c}{name}\u{201d} already exists.");
+    }
+    if e.get_ref().is_some() {
+        return anyhow::anyhow!("Failed to rename {src} to {dst}: {e}");
     }
     anyhow::Error::new(e).context(format!("Failed to rename {src} to {dst}"))
 }
@@ -330,6 +337,29 @@ mod tests {
         rename(file.to_str().unwrap(), file.to_str().unwrap()).unwrap();
         assert_eq!(listed(dir.path()), ["notes.txt"]);
         assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn renaming_to_the_same_name_does_not_touch_the_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "hello").unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let result = rename(file.to_str().unwrap(), file.to_str().unwrap());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
+        assert_eq!(listed(dir.path()), ["notes.txt"]);
+    }
+
+    #[test]
+    fn a_rename_error_with_its_own_text_shows_that_text() {
+        let left = io::Error::other("Access denied. The file is now \u{201c}x\u{201d}.");
+        assert_eq!(
+            rename_error(left, "/a", "/A", "A").to_string(),
+            "Failed to rename /a to /A: Access denied. The file is now \u{201c}x\u{201d}."
+        );
     }
 
     #[cfg(any(target_os = "macos", windows))]

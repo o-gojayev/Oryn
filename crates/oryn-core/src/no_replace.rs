@@ -49,9 +49,15 @@ fn via_temp(from: &Path, to: &Path, mv: impl Fn(&Path, &Path) -> io::Result<()>)
             Ok(()) => break tmp,
         }
     };
-    mv(&tmp, to).inspect_err(|_| {
-        let _ = mv(&tmp, from);
+    mv(&tmp, to).map_err(|e| match mv(&tmp, from) {
+        Ok(()) => e,
+        Err(_) => left_as(&tmp, &e),
     })
+}
+
+fn left_as(tmp: &Path, e: &io::Error) -> io::Error {
+    let name = tmp.file_name().unwrap_or_default().to_string_lossy();
+    io::Error::other(format!("{e}. The file is now \u{201c}{name}\u{201d}."))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -318,6 +324,37 @@ mod tests {
         assert_eq!(calls.get(), 3);
         assert_eq!(listed(dir.path()), ["a.txt"]);
         assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "one");
+    }
+
+    #[test]
+    fn a_file_that_cannot_go_back_is_named_in_the_error() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("a.txt"), "one").unwrap();
+        let calls = Cell::new(0);
+        let err = via_temp(
+            &dir.path().join("a.txt"),
+            &dir.path().join("A.TXT"),
+            |from, to| {
+                calls.set(calls.get() + 1);
+                if calls.get() == 1 {
+                    return rename_to_free_name(from, to);
+                }
+                Err(io::ErrorKind::AlreadyExists.into())
+            },
+        )
+        .unwrap_err();
+        let left = listed(dir.path());
+        assert_eq!(left.len(), 1);
+        assert!(left[0].starts_with(".oryn-case-"), "{left:?}");
+        assert_eq!(
+            err.to_string(),
+            format!(
+                "{}. The file is now \u{201c}{}\u{201d}.",
+                io::Error::from(io::ErrorKind::AlreadyExists),
+                left[0]
+            )
+        );
+        assert_eq!(err.kind(), io::ErrorKind::Other);
     }
 
     fn units(text: &str) -> Vec<u16> {
