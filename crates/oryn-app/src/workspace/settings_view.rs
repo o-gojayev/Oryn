@@ -408,7 +408,6 @@ impl Workspace {
         let current = cx.try_global::<OrynTheme>().map(|t| t.tray).unwrap_or(0) % TRAYS.len();
         let section = |label: &'static str| {
             div()
-                .mt(px(10.0))
                 .mb(px(8.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -879,7 +878,12 @@ impl Workspace {
                         .into_any_element(),
                 );
             }
-            body.push(control.el);
+            let gap = if control.section == Section::Look && !body.is_empty() {
+                10.0
+            } else {
+                0.0
+            };
+            body.push(div().pt(px(gap)).child(control.el).into_any_element());
         }
         if searching && body.is_empty() {
             body.push(
