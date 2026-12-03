@@ -36,8 +36,9 @@ fn grid(cx: &mut TestAppContext) -> (tempfile::TempDir, AnyWindowHandle, Entity<
 #[gpui_kit::test]
 fn home_trash_and_the_user_folders_in_the_sidebar_get_a_coloured_tile(cx: &mut TestAppContext) {
     let _serial = serial();
-    let (tmp, a, b) = dirs();
-    let home = tmp.path().join("home");
+    let (_tmp, a, b) = dirs();
+    let _home = HomeGuard::new();
+    let home = crate::workspace::home_dir();
     let names = [
         "Desktop",
         "Documents",
@@ -53,8 +54,6 @@ fn home_trash_and_the_user_folders_in_the_sidebar_get_a_coloured_tile(cx: &mut T
     }
     .save_to(&data_dir().join("favorites.json"))
     .unwrap();
-    let before = std::env::var_os("HOME");
-    unsafe { std::env::set_var("HOME", &home) };
     let (window, _ws) = open(cx, &a, &b);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1000.0), px(1400.0)));
     let found = [
@@ -69,10 +68,6 @@ fn home_trash_and_the_user_folders_in_the_sidebar_get_a_coloured_tile(cx: &mut T
         shown(cx, window, "place-icon-videos"),
         shown(cx, window, "place-icon-projects"),
     ];
-    match before {
-        Some(v) => unsafe { std::env::set_var("HOME", v) },
-        None => unsafe { std::env::remove_var("HOME") },
-    }
     assert_eq!(found, [true; 10]);
     let tile = bounds_of(cx, window, "place-icon-documents");
     assert_eq!(tile.size.width, px(22.0));
@@ -216,25 +211,16 @@ fn the_letter_band_stays_inside_its_tile_at_every_zoom_and_interface_scale(
     std::fs::write(solo.join("one.pdf"), "x").unwrap();
     let (window, _ws) = open(cx, &solo, &b);
     send(cx, window, crate::actions::ViewGrid);
-    let zoom = format!(
-        "{}-{}",
-        if cfg!(target_os = "macos") {
-            "cmd"
-        } else {
-            "ctrl"
-        },
-        "="
-    );
     let mut widths = vec![];
-    keys(cx, window, &zoom.replace('=', "-"));
-    keys(cx, window, &zoom.replace('=', "-"));
+    send(cx, window, crate::actions::ZoomOut);
+    send(cx, window, crate::actions::ZoomOut);
     for _ in 0..7 {
         let band = bounds_of(cx, window, "type-letters-one.pdf");
         let tile = bounds_of(cx, window, "row-one.pdf");
         assert!(band.left() >= tile.left() && band.right() <= tile.right());
         assert!(band.top() >= tile.top() && band.bottom() <= tile.bottom());
         widths.push(band.size.width);
-        keys(cx, window, &zoom);
+        send(cx, window, crate::actions::ZoomIn);
     }
     assert!(widths.last() > widths.first());
 
