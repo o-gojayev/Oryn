@@ -21,7 +21,7 @@ pub enum Effect {
 #[derive(Clone, Copy)]
 pub struct Backend {
     pub publish: fn(&[PathBuf], Effect, &str) -> Result<(), String>,
-    pub effect: fn() -> Option<Effect>,
+    pub cut: fn() -> Option<Vec<PathBuf>>,
     pub clear: fn(),
 }
 
@@ -82,7 +82,17 @@ fn name_from(units: &[u16]) -> PathBuf {
     PathBuf::from(String::from_utf16_lossy(units))
 }
 
+fn wide(bytes: &[u8]) -> bool {
+    bytes
+        .get(16..20)
+        .and_then(|flag| <[u8; 4]>::try_from(flag).ok())
+        .is_some_and(|flag| u32::from_le_bytes(flag) != 0)
+}
+
 pub fn files_in(bytes: &[u8]) -> Vec<PathBuf> {
+    if !wide(bytes) {
+        return Vec::new();
+    }
     let Some(start) = bytes.first_chunk::<4>().map(|b| u32::from_le_bytes(*b)) else {
         return Vec::new();
     };
@@ -137,10 +147,10 @@ pub fn publish(paths: &[PathBuf], effect: Effect, text: &str) -> Result<(), Stri
     }
 }
 
-pub fn effect() -> Option<Effect> {
+pub fn cut() -> Option<Vec<PathBuf>> {
     match *BACKEND.lock() {
-        Some(backend) => (backend.effect)(),
-        None => system::effect(),
+        Some(backend) => (backend.cut)(),
+        None => system::cut(),
     }
 }
 
@@ -159,7 +169,7 @@ mod system {
         Ok(())
     }
 
-    pub fn effect() -> Option<Effect> {
+    pub fn cut() -> Option<Vec<PathBuf>> {
         None
     }
 
@@ -253,9 +263,12 @@ mod system {
         put(drop_effect_format(), &effect_bytes(effect))
     }
 
-    pub fn effect() -> Option<Effect> {
+    pub fn cut() -> Option<Vec<PathBuf>> {
         let _open = Open::new().ok()?;
-        effect_from(&read(drop_effect_format())?)
+        if effect_from(&read(drop_effect_format())?) != Some(Effect::Move) {
+            return None;
+        }
+        Some(files_in(&read(CF_HDROP.0 as u32)?)).filter(|files| !files.is_empty())
     }
 
     pub fn clear() {
@@ -298,8 +311,8 @@ mod tests {
         Err(BUSY.into())
     }
 
-    fn moving() -> Option<Effect> {
-        Some(Effect::Move)
+    fn moving() -> Option<Vec<PathBuf>> {
+        Some(paths(&["moved.txt"]))
     }
 
     fn spent() {
@@ -311,7 +324,7 @@ mod tests {
         CLEARS.store(0, Ordering::SeqCst);
         set_backend(Some(Backend {
             publish,
-            effect: moving,
+            cut: moving,
             clear: spent,
         }));
     }
@@ -344,6 +357,14 @@ mod tests {
         assert!(files_in(&[]).is_empty());
         assert!(files_in(&drop_files(&[])).is_empty());
         assert!(files_in(&[0xff, 0, 0, 0]).is_empty());
+    }
+
+    #[test]
+    fn a_file_list_in_the_8_bit_form_counts_as_no_files() {
+        let mut bytes = drop_files(&paths(&["C:\\a.txt"]));
+        bytes[16..20].copy_from_slice(&0u32.to_le_bytes());
+        assert!(files_in(&bytes).is_empty());
+        assert!(files_in(&bytes[..19]).is_empty());
     }
 
     #[test]
@@ -435,7 +456,7 @@ mod tests {
         let file = tmp.path().join("a.txt");
         std::fs::write(&file, "x").unwrap();
         publish(std::slice::from_ref(&file), Effect::Move, "text").unwrap();
-        assert_eq!(effect(), Some(Effect::Move));
+        assert_eq!(cut(), Some(paths(&["moved.txt"])));
         clear();
         set_backend(None);
         assert_eq!(
@@ -481,7 +502,7 @@ mod tests {
         let file = tmp.path().join("a.txt");
         std::fs::write(&file, "x").unwrap();
         assert_eq!(publish(&[file], Effect::Move, "t"), Ok(()));
-        assert_eq!(effect(), None);
+        assert_eq!(cut(), None);
         clear();
     }
 
@@ -537,7 +558,7 @@ mod tests {
                 utf16(&system::raw(CF_UNICODETEXT.0 as u32).unwrap()),
                 "one\r\ntwo"
             );
-            assert_eq!(effect(), Some(Effect::Copy));
+            assert_eq!(cut(), None);
             clear();
         }
 
@@ -546,12 +567,13 @@ mod tests {
             let _lock = LOCK.lock();
             set_backend(None);
             let tmp = tempfile::tempdir().unwrap();
-            publish(&sample(&tmp), Effect::Move, "t").unwrap();
+            let list = sample(&tmp);
+            publish(&list, Effect::Move, "t").unwrap();
             assert_eq!(
                 system::raw(system::drop_effect_id()).unwrap(),
                 effect_bytes(Effect::Move)
             );
-            assert_eq!(effect(), Some(Effect::Move));
+            assert_eq!(cut(), Some(list));
             clear();
         }
 
@@ -562,7 +584,7 @@ mod tests {
             let tmp = tempfile::tempdir().unwrap();
             publish(&sample(&tmp), Effect::Move, "t").unwrap();
             clear();
-            assert_eq!(effect(), None);
+            assert_eq!(cut(), None);
             assert!(system::raw(CF_HDROP.0 as u32).is_none());
         }
 
