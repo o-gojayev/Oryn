@@ -5842,6 +5842,7 @@ dependencies = [
 name = "oryn-app"
 version = "0.0.14"
 dependencies = [
+ "accesskit",
  "alacritty_terminal",
  "anyhow",
  "futures",
