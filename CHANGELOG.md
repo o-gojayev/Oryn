@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compress keeps the permissions of your files, so a text file can no longer be run after Extract. When a file or folder cannot be read or has gone, Compress stops, names it and leaves no zip behind, instead of leaving it out. A backslash in a file name on macOS and Linux stays in the name.
 - Tags now follow a file when you rename or move it, and when you rename or move a folder the tags of everything inside follow it. Batch Rename keeps each file's tags, also when two names swap, Undo and Redo bring them back with the file, a move that replaces a file or merges into a folder gives the tags to the files that landed, and an open Tags panel no longer brings back the old name.
 - Oryn forgot the window size and position and always opened at 1440 x 900 in the middle of the screen. The window now reopens with the size and place it had when you closed it, and a maximized window opens maximized. When the saved place is on no connected display, the window opens in the middle of the main screen with its saved size, and it is never smaller than 900 x 560.
+- Extract gives a TAR entry the exact date its extended header holds, with its fraction of a second, instead of the whole-second date of the old header. An entry without a date, such as a second copy of a file, leaves the time of extraction, and no longer takes the date of an earlier entry with the same path.
 
 ## [0.0.14] - 2026-12-02
 

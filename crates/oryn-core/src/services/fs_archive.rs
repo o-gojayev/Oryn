@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -163,7 +164,7 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
         }
 
         let mut total: u64 = 0;
-        let mut dates = Vec::new();
+        let mut dates = HashMap::new();
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
             let rel = match file.enclosed_name() {
@@ -173,7 +174,7 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
             if is_finder_folder(&rel, file.is_dir()) {
                 continue;
             }
-            dates.extend(zip_modified(&file).map(|time| (rel.clone(), time)));
+            dates.insert(plain(&rel), zip_modified(&file));
 
             if file.is_dir() || file.name().is_ok_and(|n| n.ends_with('/')) {
                 root.create_dir_all(&rel)?;
@@ -210,7 +211,7 @@ fn extract_tar_entries<R: Read>(
 ) -> Result<()> {
     let mut entry_count = 0usize;
     let mut total: u64 = 0;
-    let mut dates = Vec::new();
+    let mut dates = HashMap::new();
 
     for entry_res in archive.entries()? {
         let mut entry = entry_res?;
@@ -230,7 +231,7 @@ fn extract_tar_entries<R: Read>(
 
         if entry_type.is_dir() {
             root.create_dir_all(&rel)?;
-            dates.extend(tar_modified(entry.header()).map(|time| (rel.clone(), time)));
+            dates.insert(plain(&rel), tar_modified(&mut entry));
         } else if entry_type.is_file() {
             #[cfg(unix)]
             let mode = entry.header().mode().ok().map(|m| m & 0o7777);
@@ -238,7 +239,7 @@ fn extract_tar_entries<R: Read>(
             let mode: Option<u32> = None;
 
             total += root.write_file(&rel, &mut entry, MAX_SINGLE_ENTRY_BYTES, mode)?;
-            dates.extend(tar_modified(entry.header()).map(|time| (rel.clone(), time)));
+            dates.insert(plain(&rel), tar_modified(&mut entry));
             if total > MAX_TOTAL_EXTRACT_BYTES {
                 return Err(anyhow!(
                     "Tar archive total extracted size exceeds safety limit"
@@ -258,9 +259,17 @@ fn is_finder_folder(rel: &Path, is_dir: bool) -> bool {
     names.next().is_some_and(|top| top == "__MACOSX") && (is_dir || names.next().is_some())
 }
 
-fn apply_dates(root: &crate::fs_safe::SafeRoot, dates: &[(PathBuf, SystemTime)]) {
+fn plain(rel: &Path) -> PathBuf {
+    rel.components()
+        .filter(|part| *part != Component::CurDir)
+        .collect()
+}
+
+fn apply_dates(root: &crate::fs_safe::SafeRoot, dates: &HashMap<PathBuf, Option<SystemTime>>) {
     for (rel, time) in dates {
-        let _ = root.set_modified(rel, *time);
+        if let Some(time) = time {
+            let _ = root.set_modified(rel, *time);
+        }
     }
 }
 
@@ -339,7 +348,34 @@ fn dos_modified<Tz: TimeZone>(date: ZipDate, zone: &Tz) -> Option<SystemTime> {
     Some(local.with_timezone(&Utc).into())
 }
 
-fn tar_modified(header: &tar::Header) -> Option<SystemTime> {
+fn tar_modified<R: Read>(entry: &mut tar::Entry<'_, R>) -> Option<SystemTime> {
+    let pax = pax_modified(entry);
+    pax.or_else(|| header_modified(entry.header()))
+}
+
+fn pax_modified<R: Read>(entry: &mut tar::Entry<'_, R>) -> Option<SystemTime> {
+    let extensions = entry.pax_extensions().ok()??;
+    extensions
+        .filter_map(Result::ok)
+        .filter(|ext| ext.key() == Ok("mtime"))
+        .last()
+        .and_then(|ext| parse_pax_time(ext.value().ok()?))
+}
+
+fn parse_pax_time(text: &str) -> Option<SystemTime> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    let is_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if !is_digits(whole) || !is_digits(fraction) {
+        return None;
+    }
+    let secs = whole.parse::<u64>().ok()?;
+    let nanos = format!("{:0<9}", &fraction[..fraction.len().min(9)])
+        .parse::<u32>()
+        .ok()?;
+    UNIX_EPOCH.checked_add(Duration::new(secs, nanos))
+}
+
+fn header_modified(header: &tar::Header) -> Option<SystemTime> {
     let secs = header.mtime().ok().filter(|secs| *secs != 0)?;
     UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
@@ -601,6 +637,206 @@ mod tests {
         extract_archive(&tgz_path, &out_tgz).unwrap();
         assert_eq!(mtime(&out_tgz.join("photos/a.txt")), at(NOON_2021));
         assert_eq!(mtime(&out_tgz.join("photos")), at(NOON_2021 - 3600));
+    }
+
+    fn pax_record(key: &str, value: &str) -> Vec<u8> {
+        let body = format!(" {key}={value}\n");
+        let mut len = body.len();
+        loop {
+            let next = len.to_string().len() + body.len();
+            if next == len {
+                break;
+            }
+            len = next;
+        }
+        format!("{len}{body}").into_bytes()
+    }
+
+    fn tar_pax_header<W: Write>(builder: &mut tar::Builder<W>, records: &[(&str, &str)]) {
+        let body: Vec<u8> = records
+            .iter()
+            .flat_map(|(key, value)| pax_record(key, value))
+            .collect();
+        let mut header = tar::Header::new_ustar();
+        header.set_entry_type(tar::EntryType::XHeader);
+        header.set_mode(0o644);
+        header.set_size(body.len() as u64);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "PaxHeader/entry", body.as_slice())
+            .unwrap();
+    }
+
+    #[test]
+    fn extract_gives_tar_entries_the_exact_time_of_their_pax_mtime() {
+        let tmp = tempdir().unwrap();
+        let tar_path = tmp.path().join("exact.tar");
+        let mut builder = tar::Builder::new(Vec::new());
+        tar_pax_header(&mut builder, &[("mtime", "1625130000.5")]);
+        tar_entry(
+            &mut builder,
+            "photos/",
+            tar::EntryType::Directory,
+            NOON_2021 - 3600,
+            b"",
+        );
+        tar_pax_header(&mut builder, &[("mtime", "1625134200.25")]);
+        tar_entry(
+            &mut builder,
+            "photos/a.txt",
+            tar::EntryType::Regular,
+            NOON_2021 - 600,
+            b"a",
+        );
+        fs::write(&tar_path, builder.into_inner().unwrap()).unwrap();
+
+        let out = tmp.path().join("out");
+        extract_archive(&tar_path, &out).unwrap();
+        assert_eq!(
+            mtime(&out.join("photos/a.txt")),
+            UNIX_EPOCH + Duration::new(NOON_2021, 250_000_000)
+        );
+        assert_eq!(
+            mtime(&out.join("photos")),
+            UNIX_EPOCH + Duration::new(1_625_130_000, 500_000_000)
+        );
+    }
+
+    #[test]
+    fn a_broken_pax_mtime_falls_back_to_the_header_date() {
+        let tmp = tempdir().unwrap();
+        let tar_path = tmp.path().join("broken.tar");
+        let values = [
+            "-1625134200",
+            "1625134200.",
+            ".5",
+            "abc",
+            "1625134200.x",
+            "99999999999999999999999",
+            "18446744073709551615",
+        ];
+        let mut builder = tar::Builder::new(Vec::new());
+        for (i, value) in values.iter().enumerate() {
+            tar_pax_header(&mut builder, &[("mtime", value)]);
+            tar_entry(
+                &mut builder,
+                &format!("f{i}.txt"),
+                tar::EntryType::Regular,
+                NOON_2021,
+                b"x",
+            );
+        }
+        fs::write(&tar_path, builder.into_inner().unwrap()).unwrap();
+
+        let out = tmp.path().join("out");
+        extract_archive(&tar_path, &out).unwrap();
+        for i in 0..values.len() {
+            assert_eq!(mtime(&out.join(format!("f{i}.txt"))), at(NOON_2021));
+        }
+    }
+
+    #[test]
+    fn a_later_tar_entry_without_a_date_leaves_the_extraction_time() {
+        let tmp = tempdir().unwrap();
+        let tar_path = tmp.path().join("twice.tar");
+        let mut builder = tar::Builder::new(Vec::new());
+        tar_entry(
+            &mut builder,
+            "a.txt",
+            tar::EntryType::Regular,
+            NOON_2021,
+            b"first",
+        );
+        tar_entry(
+            &mut builder,
+            "./a.txt",
+            tar::EntryType::Regular,
+            0,
+            b"second",
+        );
+        fs::write(&tar_path, builder.into_inner().unwrap()).unwrap();
+
+        let before = SystemTime::now() - Duration::from_secs(2);
+        let out = tmp.path().join("out");
+        extract_archive(&tar_path, &out).unwrap();
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"second");
+        assert!(mtime(&out.join("a.txt")) >= before);
+    }
+
+    #[test]
+    fn a_later_tar_entry_with_a_date_replaces_the_date_of_an_earlier_one() {
+        let tmp = tempdir().unwrap();
+        let tar_path = tmp.path().join("redated.tar");
+        let mut builder = tar::Builder::new(Vec::new());
+        tar_entry(
+            &mut builder,
+            "a.txt",
+            tar::EntryType::Regular,
+            NOON_2021 - 600,
+            b"first",
+        );
+        tar_entry(
+            &mut builder,
+            "a.txt",
+            tar::EntryType::Regular,
+            NOON_2021,
+            b"second",
+        );
+        fs::write(&tar_path, builder.into_inner().unwrap()).unwrap();
+
+        let out = tmp.path().join("out");
+        extract_archive(&tar_path, &out).unwrap();
+        assert_eq!(mtime(&out.join("a.txt")), at(NOON_2021));
+    }
+
+    #[test]
+    fn a_later_zip_entry_without_a_date_leaves_the_extraction_time() {
+        let tmp = tempdir().unwrap();
+        let zip_path = tmp.path().join("twice.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        let dated = SimpleFileOptions::default()
+            .last_modified_time(ZipDate::from_date_and_time(2021, 7, 1, 12, 0, 0).unwrap());
+        writer.start_file("a.txt", dated).unwrap();
+        writer.write_all(b"first").unwrap();
+        writer
+            .start_file("b.txt", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"second").unwrap();
+        writer.finish().unwrap();
+        let mut bytes = fs::read(&zip_path).unwrap();
+        let names: Vec<usize> = bytes
+            .windows(5)
+            .enumerate()
+            .filter(|(_, name)| *name == b"b.txt")
+            .map(|(i, _)| i)
+            .collect();
+        for i in names {
+            bytes[i] = b'a';
+        }
+        fs::write(&zip_path, bytes).unwrap();
+
+        let before = SystemTime::now() - Duration::from_secs(2);
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"second");
+        assert!(mtime(&out.join("a.txt")) >= before);
+    }
+
+    #[test]
+    fn a_pax_mtime_keeps_its_fraction_to_the_nanosecond() {
+        assert_eq!(
+            parse_pax_time("1625134200"),
+            Some(UNIX_EPOCH + Duration::from_secs(1_625_134_200))
+        );
+        assert_eq!(
+            parse_pax_time("1625134200.5"),
+            Some(UNIX_EPOCH + Duration::new(1_625_134_200, 500_000_000))
+        );
+        assert_eq!(
+            parse_pax_time("1625134200.1234567899"),
+            Some(UNIX_EPOCH + Duration::new(1_625_134_200, 123_456_789))
+        );
+        assert_eq!(parse_pax_time("1625134200.1.2"), None);
     }
 
     #[test]
