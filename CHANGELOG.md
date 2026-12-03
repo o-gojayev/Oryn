@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Quitting no longer stops a running copy or move without a word. Quit (Cmd+Q, Ctrl+Q), the window's close button and the system close button ask first how many jobs are not finished: Keep working (Enter or Escape) lets them finish, and Quit anyway cancels the running jobs, drops the waiting ones and quits once the running ones have stopped.
+- Compress leaves out the system files that Mac and Windows add to folders (`.DS_Store`, `Thumbs.db` and the `._` files of Finder), and Extract skips the `__MACOSX` folder that a Mac zip carries, so Windows and Linux users no longer see them.
 - One value in settings.json that Oryn cannot read reset every setting to its default, and the next change wrote the defaults over the file. Now only that setting falls back to its default and the others keep their values. A file that is not valid JSON opens with the defaults and is kept as settings.json.bad next to it, so the next save does not destroy it.
 - Tab could leave Batch Rename, a tool, the palette or a dialog and move the focus to the file list behind it, so the next keys went to the wrong place. The focus now stays inside: after the last field Tab goes back to the first, Shift+Tab goes the other way, and a dialog with one field keeps the focus.
 - Batch Rename can no longer overwrite a file. When one rename fails, every file gets its old name back, and when a new name was taken after the dialog opened, nothing is renamed and the dialog names the file in the way.
