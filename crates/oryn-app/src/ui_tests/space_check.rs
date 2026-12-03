@@ -11,15 +11,17 @@ const GIB: u64 = 1024 * 1024 * 1024;
 fn ends_well(command: &mut Command, limit: Duration) -> bool {
     let mut child = command.spawn().unwrap();
     let start = std::time::Instant::now();
-    while start.elapsed() < limit {
-        if let Some(status) = child.try_wait().unwrap() {
-            return status.success();
+    let ended = loop {
+        let late = start.elapsed() >= limit;
+        let ended = child.try_wait().unwrap();
+        if ended.is_some() || late {
+            break ended;
         }
         std::thread::sleep(Duration::from_millis(50));
-    }
+    };
     let _ = child.kill();
     let _ = child.wait();
-    false
+    ended.is_some_and(|status| status.success())
 }
 
 #[cfg(target_os = "macos")]

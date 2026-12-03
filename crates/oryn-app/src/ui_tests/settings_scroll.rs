@@ -59,11 +59,18 @@ fn keys(cx: &mut TestAppContext, window: AnyWindowHandle, keystrokes: &str) {
     v.run_until_parked();
 }
 
+fn is_below(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) -> bool {
+    bounds_of(cx, window, sel).bottom() > bounds_of(cx, window, "settings-body").bottom()
+}
+
 fn scroll_to(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
     keys(cx, window, "home");
-    while bounds_of(cx, window, sel).bottom() > bounds_of(cx, window, "settings-body").bottom() {
+    let mut left = 200;
+    while is_below(cx, window, sel) && left > 0 {
         keys(cx, window, "down");
+        left -= 1;
     }
+    assert!(!is_below(cx, window, sel), "{sel} stays below the body");
 }
 
 #[gpui_kit::test]

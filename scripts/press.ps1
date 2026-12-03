@@ -114,7 +114,12 @@ function Into-View($key) {
         if ($mid -gt $s.top -and $mid -lt $s.bottom) { return $e }
         if ($mid -ge $s.bottom) { Wheel $s.x $s.y -120 } else { Wheel $s.x $s.y 120 }
     }
-    return $e
+    return $null
+}
+function Prepare-Target($like) {
+    $n = @(Nodes | Where-Object { $_.Name -like $like })[0]
+    if (-not $n) { Write-Host "$like|MISSING|not found while preparing"; $script:bad = $true; $script:ready = $false }
+    return $n
 }
 function Shot($name) {
     $f = Join-Path $script:pics "$name.png"
@@ -151,8 +156,8 @@ function Start-App {
     Start-Sleep -Milliseconds 500
     foreach ($s in $script:cfg.prepare) {
         if ($s.key) { Send-Key $s.key $s.mods }
-        if ($s.right) { $n = @(Nodes | Where-Object { $_.Name -like $s.right })[0]; Mouse ($n.X + 40) ($n.Y + $n.H / 2) "right" }
-        if ($s.click) { $n = @(Nodes | Where-Object { $_.Name -like $s.click })[0]; Mouse ($n.X + $n.W / 2) ($n.Y + $n.H / 2) "left" }
+        if ($s.right) { $n = Prepare-Target $s.right; if (-not $n) { return }; Mouse ($n.X + 40) ($n.Y + $n.H / 2) "right" }
+        if ($s.click) { $n = Prepare-Target $s.click; if (-not $n) { return }; Mouse ($n.X + $n.W / 2) ($n.Y + $n.H / 2) "left" }
         if ($s.settle) { Start-Sleep -Milliseconds $s.settle }
     }
 }
