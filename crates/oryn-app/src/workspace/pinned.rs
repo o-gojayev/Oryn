@@ -6,7 +6,7 @@ use crate::pane::FilePane;
 use oryn_core::pinned_tabs::{PinnedTabs, nearest_existing};
 
 impl Workspace {
-    fn pinned_count(&self, side: usize, cx: &App) -> usize {
+    pub(super) fn pinned_count(&self, side: usize, cx: &App) -> usize {
         self.tabs[side]
             .iter()
             .take_while(|t| t.read(cx).pinned.is_some())

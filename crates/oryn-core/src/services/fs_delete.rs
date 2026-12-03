@@ -34,14 +34,19 @@ pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) ->
 
     let path = Path::new(cleaned);
     if use_trash {
+        let name = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        if path.symlink_metadata().is_err() {
+            anyhow::bail!("{}", trash_message(&name, GONE));
+        }
         #[cfg(target_os = "macos")]
         let before = crate::trash_view::trash_names();
-        trash::delete(cleaned).map_err(|e| anyhow::anyhow!("Failed to move to trash: {e}"))?;
+        trash::delete(cleaned).map_err(|e| anyhow::anyhow!(trash_failure(&name, path, &e)))?;
         #[cfg(target_os = "macos")]
         crate::trash_view::note_trashed(&before, path);
-        if path.symlink_metadata().is_ok() {
-            anyhow::bail!("Failed to move to trash: item is still present at original path");
-        }
+        ensure_moved(&name, path)?;
     } else {
         if let Err(e) = path.symlink_metadata() {
             anyhow::bail!("Failed to delete {cleaned}: {e}");
@@ -64,6 +69,67 @@ pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) ->
         }
     }
 
+    Ok(())
+}
+
+const GONE: &str = "it is gone or you have no permission";
+const STILL_THERE: &str = "it is still there";
+const NO_REASON: &str = "the system did not say why";
+
+fn trash_message(name: &str, reason: &str) -> String {
+    format!("Could not move {name} to the Trash: {reason}.")
+}
+
+fn trash_failure(name: &str, path: &Path, error: &trash::Error) -> String {
+    let reason = match error {
+        trash::Error::Os { description, .. } | trash::Error::Unknown { description } => {
+            clean_reason(description, path)
+        }
+        trash::Error::CouldNotAccess { .. } => GONE.into(),
+        #[cfg(all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))]
+        trash::Error::FileSystem { source, .. }
+            if matches!(
+                source.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            GONE.into()
+        }
+        #[cfg(all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))]
+        trash::Error::FileSystem { source, .. } => clean_reason(&source.to_string(), path),
+        _ => NO_REASON.into(),
+    };
+    trash_message(name, &reason)
+}
+
+fn clean_reason(text: &str, path: &Path) -> String {
+    let text = text.trim();
+    let text = text.strip_prefix("windows error: ").unwrap_or(text);
+    let text = text
+        .strip_prefix(&format!("{}: ", path.display()))
+        .unwrap_or(text);
+    let text = match text.rfind(" (") {
+        Some(at)
+            if text.ends_with(')')
+                && (text[at..].contains("0x") || text[at..].contains("os error")) =>
+        {
+            &text[..at]
+        }
+        _ => text,
+    };
+    text.trim_matches('"').trim_end_matches('.').to_string()
+}
+
+fn ensure_moved(name: &str, path: &Path) -> ServiceResult<()> {
+    if path.symlink_metadata().is_ok() {
+        anyhow::bail!("{}", trash_message(name, STILL_THERE));
+    }
     Ok(())
 }
 
@@ -177,6 +243,8 @@ mod tests {
 
     #[test]
     fn trash_request_returns_err_or_trashes_without_silent_unlink() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let dir = tempdir().unwrap();
         let file = dir.path().join("gone-trash.txt");
         fs::write(&file, "x").unwrap();
@@ -204,6 +272,8 @@ mod tests {
 
     #[test]
     fn directory_trash_returns_err_or_trashes_without_silent_unlink() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let dir = tempdir().unwrap();
         let nested = dir.path().join("folder_trash");
         fs::create_dir(&nested).unwrap();
@@ -262,6 +332,106 @@ mod tests {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(denied.is_err());
         assert!(inner.exists());
+    }
+
+    #[test]
+    fn a_trash_failure_gives_the_system_reason_without_the_path_or_error_number() {
+        let path = Path::new(r"C:\Users\me\report.txt");
+        let error = trash::Error::Os {
+            code: -2144927705,
+            description: r"windows error: C:\Users\me\report.txt: the source is in use by another process (0x80270027)".into(),
+        };
+        assert_eq!(
+            trash_failure("report.txt", path, &error),
+            "Could not move report.txt to the Trash: the source is in use by another process."
+        );
+    }
+
+    #[test]
+    fn a_trash_failure_drops_the_quotes_around_the_reason_and_its_full_stop() {
+        let error = trash::Error::Unknown {
+            description: "\"the drive is read only.\"".into(),
+        };
+        assert_eq!(
+            trash_failure("a.txt", Path::new("/x/a.txt"), &error),
+            "Could not move a.txt to the Trash: the drive is read only."
+        );
+    }
+
+    #[test]
+    fn a_trash_failure_without_a_reason_says_the_system_did_not_say_why() {
+        assert_eq!(
+            trash_failure("a.txt", Path::new("/x/a.txt"), &trash::Error::TargetedRoot),
+            "Could not move a.txt to the Trash: the system did not say why."
+        );
+    }
+
+    #[test]
+    fn a_trash_failure_on_an_item_the_system_cannot_access_says_it_is_gone_or_no_permission() {
+        let error = trash::Error::CouldNotAccess {
+            target: "/x/a.txt".into(),
+        };
+        assert_eq!(
+            trash_failure("a.txt", Path::new("/x/a.txt"), &error),
+            "Could not move a.txt to the Trash: it is gone or you have no permission."
+        );
+    }
+
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+    ))]
+    #[test]
+    fn a_trash_failure_on_linux_maps_a_missing_or_denied_item_to_gone_and_keeps_other_io_reasons() {
+        let path = Path::new("/x/a.txt");
+        let failure = |source: std::io::Error| trash::Error::FileSystem {
+            path: path.into(),
+            source,
+        };
+        let gone = "Could not move a.txt to the Trash: it is gone or you have no permission.";
+        assert_eq!(
+            trash_failure("a.txt", path, &failure(std::io::ErrorKind::NotFound.into())),
+            gone
+        );
+        assert_eq!(
+            trash_failure(
+                "a.txt",
+                path,
+                &failure(std::io::ErrorKind::PermissionDenied.into())
+            ),
+            gone
+        );
+        assert_eq!(
+            trash_failure(
+                "a.txt",
+                path,
+                &failure(std::io::Error::other("the disk is full (os error 28)"))
+            ),
+            "Could not move a.txt to the Trash: the disk is full."
+        );
+    }
+
+    #[test]
+    fn a_missing_item_is_not_sent_to_the_trash_and_says_it_is_gone() {
+        let dir = tempdir().unwrap();
+        let gone = dir.path().join("gone.txt");
+        assert_eq!(
+            delete_path(gone.to_str().unwrap(), true, None)
+                .unwrap_err()
+                .to_string(),
+            "Could not move gone.txt to the Trash: it is gone or you have no permission."
+        );
+    }
+
+    #[test]
+    fn an_item_still_at_its_path_after_the_trash_is_reported_as_still_there() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("stay.txt");
+        fs::write(&file, "x").unwrap();
+        assert_eq!(
+            ensure_moved("stay.txt", &file).unwrap_err().to_string(),
+            "Could not move stay.txt to the Trash: it is still there."
+        );
     }
 
     #[test]
