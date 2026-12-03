@@ -4,13 +4,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::format::plural;
+use crate::disk_space::disk_space;
+use crate::format::{fmt_size, plural};
+use crate::job_queue::{drive_key, DriveKey};
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_size::path_size;
 use crate::services::fs_transfer::sink::ProgressSink;
 use crate::services::fs_transfer::{copy, move_path, FileFailure, OverwritePolicy, TransferOut};
 use crate::ui::rename::numbered_name;
 use crate::undo::Change;
+
+#[cfg(test)]
+thread_local! {
+    static FAKE_OTHER_DISK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAKE_FREE: std::cell::Cell<Option<Option<u64>>> = const { std::cell::Cell::new(None) };
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchKind {
@@ -261,6 +269,7 @@ pub struct BatchReport {
     pub retry: Vec<RetryItem>,
     pub cancelled: bool,
     pub changes: Vec<Change>,
+    pub moved_over: Vec<(PathBuf, PathBuf)>,
 }
 
 impl BatchReport {
@@ -273,8 +282,8 @@ impl BatchReport {
         if self.skipped > 0 {
             text.push_str(&format!(" Skipped {} existing.", self.skipped));
         }
-        if let Some((name, err)) = self.failed.first() {
-            text.push_str(&format!(" {} failed: {name}: {err}", self.failed.len()));
+        if !self.failed.is_empty() {
+            text.push_str(&format!(" {} failed.", self.failed.len()));
         }
         text
     }
@@ -356,7 +365,7 @@ pub fn run_renamed(
                 .map_or_else(|| name_of(src), |(_, new)| new.clone()),
         })
         .collect();
-    run_steps(kind, &steps, policy, progress)
+    run_steps(kind, &steps, policy, progress, true)
 }
 
 pub fn retry(
@@ -373,7 +382,47 @@ pub fn retry(
             target: name_of(&item.dst),
         })
         .collect();
-    run_steps(kind, &steps, policy, progress)
+    run_steps(kind, &steps, policy, progress, false)
+}
+
+fn other_disk(src: &Path, dir: &Path) -> bool {
+    #[cfg(test)]
+    if FAKE_OTHER_DISK.with(std::cell::Cell::get) {
+        return true;
+    }
+    let (from, to) = (drive_key(src), drive_key(dir));
+    from != to
+        && !matches!(from, DriveKey::Unknown | DriveKey::Server(_))
+        && !matches!(to, DriveKey::Unknown | DriveKey::Server(_))
+}
+
+fn free_on(dir: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(free) = FAKE_FREE.with(std::cell::Cell::get) {
+        return free;
+    }
+    disk_space(dir).map(|space| space.free)
+}
+
+fn short_of_space<'a>(
+    steps: &[Step<'a>],
+    bytes: &[u64],
+    policy: OverwritePolicy,
+) -> Option<(&'a Path, u64, u64)> {
+    let mut needed = 0;
+    let mut target = None;
+    for (step, &size) in steps.iter().zip(bytes) {
+        let Some(dir) = step.dir else { continue };
+        let dst = destination(dir, step.src, &step.target, policy);
+        if dst.symlink_metadata().is_ok() || !other_disk(step.src, dir) {
+            continue;
+        }
+        needed += size;
+        target.get_or_insert(dir);
+    }
+    let dir = target?;
+    let free = free_on(dir)?;
+    (needed > free).then_some((dir, needed, free))
 }
 
 fn record_failures(report: &mut BatchReport, src: &Path, name: &str, failures: Vec<FileFailure>) {
@@ -390,13 +439,67 @@ fn record_failures(report: &mut BatchReport, src: &Path, name: &str, failures: V
     }
 }
 
+fn landings_of(src: &Path, dst: &Path) -> Vec<(PathBuf, PathBuf)> {
+    walkdir::WalkDir::new(src)
+        .follow_links(false)
+        .into_iter()
+        .flatten()
+        .map(|e| {
+            let rel = e.path().strip_prefix(src).unwrap_or(Path::new(""));
+            let to = if rel.as_os_str().is_empty() {
+                dst.to_path_buf()
+            } else {
+                dst.join(rel)
+            };
+            (e, to)
+        })
+        .filter(|(e, to)| !e.file_type().is_dir() || to.symlink_metadata().is_err())
+        .map(|(e, to)| (e.into_path(), to))
+        .collect()
+}
+
+fn moved_landings(landings: &[(PathBuf, PathBuf)], report: &mut BatchReport) {
+    report.moved_over.extend(
+        landings
+            .iter()
+            .filter(|(from, _)| from.symlink_metadata().is_err())
+            .cloned(),
+    );
+}
+
 fn run_steps(
     kind: BatchKind,
     steps: &[Step],
     policy: OverwritePolicy,
     progress: &Progress,
+    check_space: bool,
 ) -> BatchReport {
     let summaries: Vec<_> = steps.iter().map(|s| path_size(s.src)).collect();
+    if check_space && matches!(kind, BatchKind::Copy | BatchKind::Move) {
+        let bytes: Vec<u64> = summaries.iter().map(|s| s.bytes).collect();
+        if let Some((dir, needed, free)) = short_of_space(steps, &bytes, policy) {
+            let mut report = BatchReport::default();
+            report.failed.push((
+                name_of(dir),
+                format!(
+                    "needs {}, {} free on the target disk",
+                    fmt_size(Some(needed)),
+                    fmt_size(Some(free))
+                ),
+            ));
+            report.retry = steps
+                .iter()
+                .filter_map(|s| {
+                    let dir = s.dir?;
+                    Some(RetryItem {
+                        src: s.src.to_path_buf(),
+                        dst: destination(dir, s.src, &s.target, policy),
+                    })
+                })
+                .collect();
+            return report;
+        }
+    }
     let sizes: Vec<u64> = summaries.iter().map(|s| s.files.max(1)).collect();
     if matches!(kind, BatchKind::Copy | BatchKind::Move) {
         progress
@@ -421,6 +524,7 @@ fn run_steps(
         let before = progress.done.load(Ordering::Relaxed);
         let mut moved_to: Option<PathBuf> = None;
         let mut replaced = false;
+        let mut landings: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut trashed: Option<Change> = None;
         let result: Result<Option<TransferOut>, String> = match (kind, dest_dir) {
             (BatchKind::Copy | BatchKind::Move, Some(dir)) => {
@@ -430,6 +534,9 @@ fn run_steps(
                 } else {
                     replaced = dst.symlink_metadata().is_ok();
                     moved_to = Some(dst.clone());
+                    if replaced && kind == BatchKind::Move {
+                        landings = landings_of(src, &dst);
+                    }
                     if kind == BatchKind::Copy {
                         Ok(Some(copy(progress, src, &dst, policy)))
                     } else {
@@ -456,6 +563,7 @@ fn run_steps(
                     .map_err(|e| e.to_string())
             }
         };
+        moved_landings(&landings, &mut report);
         match result {
             Ok(Some(mut out)) => {
                 let clean = out.failures.is_empty();
@@ -675,6 +783,8 @@ mod tests {
 
     #[test]
     fn a_trash_batch_that_fails_records_nothing_for_undo() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let (_tmp, src, _dst) = tree();
         let report = run(
             BatchKind::Trash,
@@ -702,7 +812,11 @@ mod tests {
         );
         assert_eq!(report.done, 0);
         assert_eq!(report.failed.len(), 1);
-        assert!(report.summary(BatchKind::Copy).contains("1 failed: folder"));
+        assert_eq!(report.summary(BatchKind::Copy), "Copied 0 items. 1 failed.");
+        assert_eq!(
+            report.summary(BatchKind::Trash),
+            "Moved to Trash 0 items. 1 failed."
+        );
         let none = run(
             BatchKind::Move,
             &items,
@@ -1512,5 +1626,266 @@ mod tests {
             fs::read_to_string(dst.join("folder/old.txt")).unwrap(),
             "kept"
         );
+    }
+
+    struct FakeDisks;
+
+    fn fake_disks(other_disk: bool, free: Option<Option<u64>>) -> FakeDisks {
+        FAKE_OTHER_DISK.with(|f| f.set(other_disk));
+        FAKE_FREE.with(|f| f.set(free));
+        FakeDisks
+    }
+
+    impl Drop for FakeDisks {
+        fn drop(&mut self) {
+            FAKE_OTHER_DISK.with(|f| f.set(false));
+            FAKE_FREE.with(|f| f.set(None));
+        }
+    }
+
+    #[test]
+    fn a_copy_to_another_disk_that_is_too_small_writes_nothing_and_says_how_much_is_needed() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
+        let _disks = fake_disks(true, Some(Some(1)));
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder/a.txt"), src.join("folder/b.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 0);
+        assert_eq!(
+            report.failed,
+            vec![(
+                "dst".to_string(),
+                "needs 26 B, 1 B free on the target disk".to_string()
+            )]
+        );
+        assert_eq!(
+            report.retry,
+            vec![
+                RetryItem {
+                    src: src.join("folder/a.txt"),
+                    dst: dst.join("a.txt"),
+                },
+                RetryItem {
+                    src: src.join("folder/b.txt"),
+                    dst: dst.join("b.txt"),
+                },
+            ]
+        );
+        assert!(!dst.join("a.txt").exists());
+        assert!(!dst.join("b.txt").exists());
+    }
+
+    #[test]
+    fn a_copy_that_fits_on_the_other_disk_runs() {
+        let (_tmp, src, dst) = flat(&["a.txt"]);
+        let _disks = fake_disks(true, None);
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder/a.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 1);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(
+            fs::read_to_string(dst.join("a.txt")).unwrap(),
+            "data of a.txt"
+        );
+    }
+
+    #[test]
+    fn retry_runs_the_same_copy_without_the_space_check() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
+        let _disks = fake_disks(true, Some(Some(1)));
+        let first = run(
+            BatchKind::Copy,
+            &[src.join("folder/a.txt"), src.join("folder/b.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(first.done, 0);
+        let second = retry(
+            BatchKind::Copy,
+            &first.retry,
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(second.done, 2);
+        assert!(second.failed.is_empty(), "{:?}", second.failed);
+        assert_eq!(
+            fs::read_to_string(dst.join("a.txt")).unwrap(),
+            "data of a.txt"
+        );
+    }
+
+    #[test]
+    fn a_copy_or_move_on_the_same_disk_is_never_refused() {
+        let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
+        let _disks = fake_disks(false, Some(Some(0)));
+        let copied = run(
+            BatchKind::Copy,
+            &[src.join("folder/a.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        let moved = run(
+            BatchKind::Move,
+            &[src.join("folder/b.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!((copied.done, moved.done), (1, 1));
+        assert!(copied.failed.is_empty() && moved.failed.is_empty());
+        assert!(dst.join("b.txt").exists());
+    }
+
+    #[test]
+    fn an_item_already_at_the_target_does_not_count_toward_the_space_needed() {
+        let (_tmp, src, dst) = flat(&["a.txt"]);
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        let _disks = fake_disks(true, Some(Some(0)));
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder/a.txt")],
+            Some(&dst),
+            OverwritePolicy::Skip,
+            &Progress::default(),
+        );
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(report.skipped, 1);
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+    }
+
+    #[test]
+    fn keep_both_counts_the_new_copy_and_retry_writes_it_under_its_new_name() {
+        let (_tmp, src, dst) = flat(&["a.txt"]);
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        let _disks = fake_disks(true, Some(Some(1)));
+        let first = run(
+            BatchKind::Copy,
+            &[src.join("folder/a.txt")],
+            Some(&dst),
+            OverwritePolicy::KeepBoth,
+            &Progress::default(),
+        );
+        assert_eq!(
+            first.failed,
+            vec![(
+                "dst".to_string(),
+                "needs 13 B, 1 B free on the target disk".to_string()
+            )]
+        );
+        assert_eq!(
+            first.retry,
+            vec![RetryItem {
+                src: src.join("folder/a.txt"),
+                dst: dst.join("a (2).txt"),
+            }]
+        );
+        let second = retry(
+            BatchKind::Copy,
+            &first.retry,
+            OverwritePolicy::KeepBoth,
+            &Progress::default(),
+        );
+        assert_eq!(second.done, 1);
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        assert_eq!(
+            fs::read_to_string(dst.join("a (2).txt")).unwrap(),
+            "data of a.txt"
+        );
+    }
+
+    #[test]
+    fn without_a_readable_free_space_the_copy_runs_as_before() {
+        let (_tmp, src, dst) = flat(&["a.txt"]);
+        let _disks = fake_disks(true, Some(None));
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder/a.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 1);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(
+            fs::read_to_string(dst.join("a.txt")).unwrap(),
+            "data of a.txt"
+        );
+    }
+
+    #[test]
+    fn a_move_that_merges_reports_each_item_it_landed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(src.join("folder/sub")).unwrap();
+        fs::create_dir_all(dst.join("folder")).unwrap();
+        fs::write(src.join("folder/new.txt"), "n").unwrap();
+        fs::write(src.join("folder/clash.txt"), "c").unwrap();
+        fs::write(dst.join("folder/clash.txt"), "old").unwrap();
+        fs::write(dst.join("folder/keep.txt"), "k").unwrap();
+        let report = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        let mut landed = report.moved_over.clone();
+        landed.sort();
+        assert_eq!(
+            landed,
+            [
+                (src.join("folder/clash.txt"), dst.join("folder/clash.txt")),
+                (src.join("folder/new.txt"), dst.join("folder/new.txt")),
+                (src.join("folder/sub"), dst.join("folder/sub")),
+            ]
+        );
+        assert!(report.changes.is_empty());
+    }
+
+    #[test]
+    fn a_skipped_move_reports_nothing_for_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("a.txt"), "new").unwrap();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        let report = run(
+            BatchKind::Move,
+            &[src.join("a.txt")],
+            Some(&dst),
+            OverwritePolicy::Skip,
+            &Progress::default(),
+        );
+        assert!(report.moved_over.is_empty());
+    }
+
+    #[test]
+    fn a_copy_over_a_file_reports_nothing_for_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(src.join("a.txt"), "new").unwrap();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("a.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert!(report.moved_over.is_empty());
     }
 }
