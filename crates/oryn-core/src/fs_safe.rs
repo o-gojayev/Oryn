@@ -30,6 +30,15 @@ impl SafeRoot {
         Ok(self.root.join(&rel))
     }
 
+    pub fn folder(&self, rel: &Path) -> Result<Self> {
+        let root = self.create_dir_all(rel)?;
+        let dir = self
+            .dir
+            .open_dir(Path::new(".").join(sanitize_rel(rel)?))
+            .with_context(|| format!("Failed to open {} in sandbox", rel.display()))?;
+        Ok(Self { dir, root })
+    }
+
     pub fn write_file(
         &self,
         rel: &Path,

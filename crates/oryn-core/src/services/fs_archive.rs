@@ -1,3 +1,4 @@
+use crate::fs_safe::SafeRoot;
 use anyhow::{anyhow, Result};
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use std::collections::HashMap;
@@ -149,7 +150,7 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
     }
 
     fs::create_dir_all(destination_dir)?;
-    let root = crate::fs_safe::SafeRoot::open(destination_dir)?;
+    let root = SafeRoot::open(destination_dir)?;
     let path_str = archive_path.to_string_lossy().to_lowercase();
 
     if path_str.ends_with(".zip") {
@@ -165,6 +166,7 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
 
         let mut total: u64 = 0;
         let mut dates = HashMap::new();
+        let mut opened: Option<(PathBuf, SafeRoot)> = None;
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
             let rel = match file.enclosed_name() {
@@ -184,8 +186,15 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
                 #[cfg(not(unix))]
                 let mode: Option<u32> = None;
 
+                let parent = rel.parent().unwrap_or(Path::new("")).to_path_buf();
+                let name = rel.file_name().map(Path::new).unwrap_or(&rel);
+                let folder = match opened.take_if(|(path, _)| *path == parent) {
+                    Some((_, folder)) => folder,
+                    None => root.folder(&parent)?,
+                };
                 total +=
-                    root.write_dated(&rel, &mut file, MAX_SINGLE_ENTRY_BYTES, mode, modified)?;
+                    folder.write_dated(name, &mut file, MAX_SINGLE_ENTRY_BYTES, mode, modified)?;
+                opened = Some((parent, folder));
                 if total > MAX_TOTAL_EXTRACT_BYTES {
                     return Err(anyhow!("Archive total extracted size exceeds safety limit"));
                 }
@@ -206,10 +215,7 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
     }
 }
 
-fn extract_tar_entries<R: Read>(
-    archive: &mut tar::Archive<R>,
-    root: &crate::fs_safe::SafeRoot,
-) -> Result<()> {
+fn extract_tar_entries<R: Read>(archive: &mut tar::Archive<R>, root: &SafeRoot) -> Result<()> {
     let mut entry_count = 0usize;
     let mut total: u64 = 0;
     let mut dates = HashMap::new();
@@ -266,7 +272,7 @@ fn plain(rel: &Path) -> PathBuf {
         .collect()
 }
 
-fn apply_dates(root: &crate::fs_safe::SafeRoot, dates: &HashMap<PathBuf, Option<SystemTime>>) {
+fn apply_dates(root: &SafeRoot, dates: &HashMap<PathBuf, Option<SystemTime>>) {
     for (rel, time) in dates {
         if let Some(time) = time {
             let _ = root.set_modified(rel, *time);
