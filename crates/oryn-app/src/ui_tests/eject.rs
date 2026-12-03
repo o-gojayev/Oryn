@@ -15,17 +15,17 @@ fn stub(cmd: &Cmd) -> Result<(), String> {
     }
 }
 
-struct Stubbed;
+pub(crate) struct Stubbed;
 
 impl Stubbed {
-    fn new(failure: Option<&str>) -> Self {
+    pub(crate) fn new(failure: Option<&str>) -> Self {
         RAN.lock().clear();
         *FAILURE.lock() = failure.map(str::to_string);
         set_runner(Some(stub));
         Stubbed
     }
 
-    fn ran(&self) -> Vec<Cmd> {
+    pub(crate) fn ran(&self) -> Vec<Cmd> {
         RAN.lock().clone()
     }
 }

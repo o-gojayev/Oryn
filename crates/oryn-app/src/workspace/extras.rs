@@ -4,6 +4,7 @@ use gpui_kit::*;
 use oryn_core::batch::BatchKind;
 use oryn_core::file_clipboard::{self, Effect};
 use oryn_core::format::{fmt_size, row_date_text};
+use oryn_core::services::remote::mount;
 use oryn_core::tools::launch::{Os, editor_command};
 use oryn_core::ui::arrange::SortField;
 
@@ -200,6 +201,23 @@ impl Workspace {
             .for_each(|index| self.saved_searches.remove(index));
         self.saved_searches.save();
         cx.notify();
+    }
+
+    pub(super) fn open_bookmark_in_tab(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self
+            .bookmarks
+            .list
+            .get(index)
+            .map(|b| b.target())
+            .filter(|t| t.is_dir() && mount::parse(t).is_none());
+        if let Some(dir) = folder {
+            self.open_background_tab(dir, window, cx);
+        }
     }
 
     pub(super) fn open_bookmark(

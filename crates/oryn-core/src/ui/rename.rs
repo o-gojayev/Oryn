@@ -242,9 +242,13 @@ pub fn plan(names: &[String], opts: &MultiRename, day: Day, others: &[String]) -
         .collect()
 }
 
-pub fn apply_plan(dir: &std::path::Path, planned: &[Planned]) -> Result<usize, String> {
+pub fn apply_plan(
+    dir: &std::path::Path,
+    planned: &[Planned],
+) -> (Vec<(String, String)>, Option<String>) {
     if let Some(bad) = planned.iter().find(|p| p.problem.is_some()) {
-        return Err(format!("{}: {}", bad.new, bad.problem.unwrap_or("problem")));
+        let e = format!("{}: {}", bad.new, bad.problem.unwrap_or("problem"));
+        return (Vec::new(), Some(e));
     }
     let moves: Vec<&Planned> = planned.iter().filter(|p| p.old != p.new).collect();
     let stamp = std::process::id();
@@ -255,25 +259,22 @@ pub fn apply_plan(dir: &std::path::Path, planned: &[Planned]) -> Result<usize, S
             for (tmp, old) in staged.iter().rev() {
                 let _ = std::fs::rename(dir.join(tmp), dir.join(old));
             }
-            return Err(format!("{}: {e}", p.old));
+            return (Vec::new(), Some(format!("{}: {e}", p.old)));
         }
         staged.push((tmp, p.old.clone()));
     }
-    let mut done = 0;
+    let mut renamed = Vec::new();
     let mut first_error = None;
     for ((tmp, old), p) in staged.iter().zip(&moves) {
         match std::fs::rename(dir.join(tmp), dir.join(&p.new)) {
-            Ok(()) => done += 1,
+            Ok(()) => renamed.push((p.old.clone(), p.new.clone())),
             Err(e) => {
                 let _ = std::fs::rename(dir.join(tmp), dir.join(old));
                 first_error.get_or_insert(format!("{}: {e}", p.old));
             }
         }
     }
-    match first_error {
-        Some(e) => Err(e),
-        None => Ok(done),
-    }
+    (renamed, first_error)
 }
 
 #[cfg(test)]
@@ -418,7 +419,9 @@ mod tests {
         };
         let p = plan(&names, &swap, DAY, &others);
         assert_eq!(p[0].problem, Some("invalid name"));
-        assert!(apply_plan(std::path::Path::new("/nonexistent"), &p).is_err());
+        assert!(apply_plan(std::path::Path::new("/nonexistent"), &p)
+            .1
+            .is_some());
     }
 
     #[test]
@@ -438,7 +441,9 @@ mod tests {
                 problem: None,
             },
         ];
-        assert_eq!(apply_plan(tmp.path(), &planned), Ok(2));
+        let (renamed, error) = apply_plan(tmp.path(), &planned);
+        assert_eq!(renamed.len(), 2);
+        assert_eq!(error, None);
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("1.txt")).unwrap(),
             "two"
@@ -448,7 +453,7 @@ mod tests {
             new: "x".into(),
             problem: None,
         }];
-        assert!(apply_plan(tmp.path(), &missing).is_err());
+        assert!(apply_plan(tmp.path(), &missing).1.is_some());
     }
 
     #[test]
