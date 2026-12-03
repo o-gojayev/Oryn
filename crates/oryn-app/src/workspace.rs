@@ -2279,9 +2279,10 @@ impl Workspace {
             );
         let active = self.active;
         for i in 0..2 {
-            let pane = self.pane(i).clone();
-            let on = show_preview && i == active;
-            pane.update(cx, |p, cx| p.set_preview_shown(on, cx));
+            for (ix, pane) in self.tabs[i].clone().into_iter().enumerate() {
+                let on = show_preview && i == active && ix == self.tab_ix[i];
+                pane.update(cx, |p, cx| p.set_preview_shown(on, cx));
+            }
         }
         for i in 0..2 {
             let bar = self.settings.selection_bar && i == active;
