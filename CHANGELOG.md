@@ -24,11 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Renaming a file selects only its name, so a new name no longer replaces the extension. The same holds for a pasted file and for a copy under a new name. Folder names and names such as `.env` stay fully selected.
 - The rows of the sidebar were squeezed when they did not all fit in the window. They now keep their height and the sidebar scrolls.
 - Long descriptions in Settings were cut off at the right edge. They now wrap to the next line.
-- The Short, Normal and Long delay choices sat below Check for updates. They now sit right under Open folders while dragging, are dimmed and cannot be changed while it is off, and a screen reader names them as a group.
 - A context menu taller than the window cut off its last entries, so they could not be seen or clicked. A menu now stays inside the window, scrolls with the wheel and the arrow keys, and refits when the window gets smaller.
 - Disk Space wrote "1 files" for a folder with one file. It now says "1 file".
 - On Windows a long drive name hid the drive letter in the sidebar. The letter is now always visible and the name is cut before it.
 - The first two rows of the grid view sat closer together than the rows below them. All rows now have the same spacing.
+- The Short, Normal and Long delay choices sat below Check for updates. They now sit right under Open folders while dragging, are dimmed and cannot be changed while it is off, and a screen reader names them as a group.
 - The context menu and the more menu showed the Mac shift symbol on Windows and Linux (⇧F5). They now read Shift+F5, Shift+Del and Shift+F7 there, and keep the symbol on macOS.
 - Compress and Extract keep the modified date of files and folders: a zip made by Compress no longer dates every entry 1 January 1980, and extracting a zip, tar or tar.gz gives the files and folders the dates stored in the archive instead of the time of extraction.
 - In a narrow pane the list view hid the file sizes, and the dates did not line up with their header. The columns now shrink together, long dates are shortened and the size always stays visible.
