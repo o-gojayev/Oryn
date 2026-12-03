@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mapped network drives on Windows (such as Z:) now show in the sidebar and on Home, named like `photos (\\nas) (Z:)` with their size and free space, and can be ejected. A drive that does not answer does not hold up the list.
 
 ### Fixed
+- Keyboard shortcuts work again after a click beside an open menu. Before, they did nothing until you clicked a file list. Reopen Closed Tab and Jump to Folder have their icons in the command palette.
 - A move or copy no longer loses files in rare cases: a partly failed move to another disk keeps an Undo step for the files that moved, a file edited after its copy stays in the source, a link cannot replace the copy of a folder with a name that differs only in case, a copy to a temporary name on Windows leaves other programs' files alone, and Redo leaves a parked file that was edited.
 - Extracting a ZIP with many files is faster. Each file gets its date when it is written, so it is no longer opened a second time.
 - Renaming many files at once is faster. Each file goes straight to its new name, unless that is the old name of another file in the same rename.

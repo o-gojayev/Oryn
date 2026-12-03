@@ -5466,6 +5466,7 @@ mod layout_keys;
 mod links;
 mod many_selected;
 mod media_columns;
+mod menu_focus;
 mod mouse_nav;
 mod name_rules;
 mod network_drives;
