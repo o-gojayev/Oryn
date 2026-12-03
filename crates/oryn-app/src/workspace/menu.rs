@@ -123,6 +123,7 @@ fn menu_keys(keys: &str, mac: bool) -> String {
 pub(super) struct MenuCtx {
     pub on_item: bool,
     pub on_dir: bool,
+    pub folders: bool,
     pub on_link: bool,
     pub archive: bool,
     pub inside_archive: bool,
@@ -135,7 +136,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
     let mut v = Vec::new();
     if m.on_item {
         v.push(item("folder-open", "Open", "Enter", OpenEntry));
-        if m.on_dir {
+        if m.folders {
             v.push(item("external-link", "Open in New Tab", "", OpenInNewTab));
         }
         if !m.on_dir && !m.inside_archive {
@@ -483,6 +484,7 @@ impl Workspace {
         MenuCtx {
             on_item,
             on_dir,
+            folders: !pane.folder_targets().is_empty(),
             on_link: on_item && pane.cursor_link() != LinkState::None,
             archive: pane
                 .targets()
