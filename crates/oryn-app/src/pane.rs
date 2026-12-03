@@ -2774,12 +2774,22 @@ impl FilePane {
     }
 
     fn open_in_tab(&self, ix: usize, cx: &mut Context<Self>) {
-        self.emit_tab(&self.rows[ix], &self.path, cx);
+        if let Some(row) = self.rows.get(ix) {
+            self.emit_tab(row, &self.path, cx);
+        }
     }
 
     fn open_column_in_tab(&self, ci: usize, ri: usize, cx: &mut Context<Self>) {
-        let col = &self.columns[ci];
-        self.emit_tab(&col.rows[ri], &col.path, cx);
+        let col = self.columns.get(ci);
+        if let Some((col, row)) = col.and_then(|col| Some((col, col.rows.get(ri)?))) {
+            self.emit_tab(row, &col.path, cx);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn lose_rows_for_test(&mut self) {
+        self.rows.clear();
+        self.columns.clear();
     }
 
     fn emit_tab(&self, row: &Row, dir: &Path, cx: &mut Context<Self>) {
