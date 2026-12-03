@@ -1,6 +1,7 @@
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -11,9 +12,11 @@ use crate::job_queue::{drive_key, DriveKey};
 use crate::open_in::{explain, Budget, Need};
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_rename::{entry_id, EntryId};
-use crate::services::fs_size::path_size;
+use crate::services::fs_size::{path_size, DirSizeSummary};
 use crate::services::fs_transfer::sink::ProgressSink;
-use crate::services::fs_transfer::{copy, move_path, FileFailure, OverwritePolicy, TransferOut};
+use crate::services::fs_transfer::{
+    copy, move_path_then, FileFailure, OverwritePolicy, TransferOut,
+};
 use crate::ui::rename::numbered_name;
 use crate::undo::Change;
 
@@ -392,15 +395,31 @@ pub fn retry(
     run_steps(kind, &steps, policy, progress, false)
 }
 
-fn other_disk(src: &Path, dir: &Path) -> bool {
+fn other_disk(from: &DriveKey, to: &DriveKey) -> bool {
     #[cfg(test)]
     if FAKE_OTHER_DISK.with(std::cell::Cell::get) {
         return true;
     }
-    let (from, to) = (drive_key(src), drive_key(dir));
     from != to
         && !matches!(from, DriveKey::Unknown | DriveKey::Server(_))
         && !matches!(to, DriveKey::Unknown | DriveKey::Server(_))
+}
+
+fn keyed<'a>(keys: &mut HashMap<&'a Path, DriveKey>, path: &'a Path) -> DriveKey {
+    keys.entry(path).or_insert_with(|| drive_key(path)).clone()
+}
+
+fn remote_steps(steps: &[Step]) -> Vec<bool> {
+    let mut keys = HashMap::new();
+    steps
+        .iter()
+        .map(|step| {
+            let Some(dir) = step.dir else { return false };
+            let from = keyed(&mut keys, step.src.parent().unwrap_or(step.src));
+            let to = keyed(&mut keys, dir);
+            other_disk(&from, &to)
+        })
+        .collect()
 }
 
 fn free_on(dir: &Path) -> Option<u64> {
@@ -414,14 +433,15 @@ fn free_on(dir: &Path) -> Option<u64> {
 fn short_of_space<'a>(
     steps: &[Step<'a>],
     bytes: &[u64],
+    remote: &[bool],
     policy: OverwritePolicy,
 ) -> Option<(&'a Path, u64, u64)> {
     let mut needed = 0;
     let mut target = None;
-    for (step, &size) in steps.iter().zip(bytes) {
+    for ((step, &size), &far) in steps.iter().zip(bytes).zip(remote) {
         let Some(dir) = step.dir else { continue };
         let dst = destination(dir, step.src, &step.target, policy);
-        if dst.symlink_metadata().is_ok() || !other_disk(step.src, dir) {
+        if dst.symlink_metadata().is_ok() || !far {
             continue;
         }
         needed += size;
@@ -529,10 +549,25 @@ fn run_steps(
     progress: &Progress,
     check_space: bool,
 ) -> BatchReport {
-    let summaries: Vec<_> = steps.iter().map(|s| path_size(s.src)).collect();
+    let remote = remote_steps(steps);
+    let claims: Vec<Claim> = steps.iter().map(|step| claim_of(step, kind)).collect();
+    let quick: Vec<bool> = remote
+        .iter()
+        .zip(&claims)
+        .map(|(far, claim)| kind == BatchKind::Move && !far && !claim.existed)
+        .collect();
+    let summaries: Vec<DirSizeSummary> = steps
+        .iter()
+        .zip(&quick)
+        .map(|(step, quick)| match quick {
+            true => DirSizeSummary::default(),
+            false => path_size(step.src),
+        })
+        .collect();
     if check_space && matches!(kind, BatchKind::Copy | BatchKind::Move) {
         let bytes: Vec<u64> = summaries.iter().map(|s| s.bytes).collect();
-        let short = short_of_space(steps, &bytes, policy).filter(|_| !progress.is_cancelled());
+        let short =
+            short_of_space(steps, &bytes, &remote, policy).filter(|_| !progress.is_cancelled());
         if let Some((dir, needed, free)) = short {
             let mut report = BatchReport::default();
             report.failed.push((
@@ -567,11 +602,27 @@ fn run_steps(
         .store(sizes.iter().sum::<u64>().max(1), Ordering::Relaxed);
     let mut report = BatchReport::default();
     let budget = Budget::start();
-    let claims: Vec<Claim> = steps.iter().map(|step| claim_of(step, kind)).collect();
     let mut taken: HashSet<(EntryId, String)> = HashSet::new();
-    for (((step, files), summary), claim) in steps.iter().zip(sizes).zip(&summaries).zip(&claims) {
+    for ((((step, files), summary), claim), &quick_step) in steps
+        .iter()
+        .zip(sizes)
+        .zip(&summaries)
+        .zip(&claims)
+        .zip(&quick)
+    {
         let (src, dest_dir) = (step.src, step.dir);
-        let summary_bytes = summary.bytes;
+        let counted = Cell::new((files, summary.bytes));
+        let count_on_copy = || {
+            if quick_step {
+                let real = path_size(src);
+                let real_files = real.files.max(1);
+                progress.total.fetch_add(real_files - 1, Ordering::Relaxed);
+                progress
+                    .bytes_total
+                    .fetch_add(real.bytes, Ordering::Relaxed);
+                counted.set((real_files, real.bytes));
+            }
+        };
         let bytes_before = progress.bytes_finished.load(Ordering::Relaxed);
         progress.wait_if_paused();
         if progress.is_cancelled() {
@@ -600,7 +651,7 @@ fn run_steps(
                 if dst.starts_with(src) {
                     Err("can't put a folder inside itself".into())
                 } else {
-                    replaced = dst.symlink_metadata().is_ok();
+                    replaced = (claim.existed || made_now) && dst.symlink_metadata().is_ok();
                     moved_to = Some(dst.clone());
                     if replaced && kind == BatchKind::Move {
                         landings = landings_of(src, &dst);
@@ -608,7 +659,7 @@ fn run_steps(
                     let out = if kind == BatchKind::Copy {
                         copy(progress, src, &dst, policy)
                     } else {
-                        move_path(progress, src, &dst, policy)
+                        move_path_then(progress, src, &dst, policy, &count_on_copy)
                     };
                     Ok(Some(out))
                 }
@@ -679,12 +730,13 @@ fn run_steps(
             }
             Err(err) => report.failed.push((name, err)),
         }
-        let target = before + files;
+        let (counted_files, counted_bytes) = counted.get();
+        let target = before + counted_files;
         progress.done.fetch_max(target, Ordering::Relaxed);
         progress.bytes_file.store(0, Ordering::Relaxed);
         progress
             .bytes_finished
-            .fetch_max(bytes_before + summary_bytes, Ordering::Relaxed);
+            .fetch_max(bytes_before + counted_bytes, Ordering::Relaxed);
     }
     report
 }
@@ -771,6 +823,8 @@ mod tests {
     use super::*;
     use std::fs;
     use std::sync::Arc;
+
+    use crate::services::fs_transfer::REFUSE_RENAME;
 
     fn tree() -> (tempfile::TempDir, PathBuf, PathBuf) {
         let tmp = tempfile::tempdir().unwrap();
@@ -1712,6 +1766,75 @@ mod tests {
             fs::read_to_string(dst.join("folder/old.txt")).unwrap(),
             "kept"
         );
+    }
+
+    fn folder_with_three_files() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(src.join("folder")).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            fs::write(src.join("folder").join(name), "data").unwrap();
+        }
+        (tmp, src, dst)
+    }
+
+    #[test]
+    fn a_move_to_a_free_name_on_the_same_disk_counts_the_folder_as_one_item() {
+        let (_tmp, src, dst) = folder_with_three_files();
+        let progress = Progress::default();
+        let report = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &progress,
+        );
+        assert_eq!(report.done, 1);
+        assert!(report.failed.is_empty());
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/c.txt")).unwrap(),
+            "data"
+        );
+        assert_eq!(progress.total.load(Ordering::Relaxed), 1);
+        assert_eq!(progress.bytes_total.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_move_that_has_to_copy_counts_the_folder_before_it_copies() {
+        let (_tmp, src, dst) = folder_with_three_files();
+        let _refused = refuse_renames();
+        let progress = Progress::default();
+        let report = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &progress,
+        );
+        assert_eq!(report.done, 1);
+        assert!(report.failed.is_empty());
+        assert!(!src.join("folder").exists());
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/c.txt")).unwrap(),
+            "data"
+        );
+        assert_eq!(progress.total.load(Ordering::Relaxed), 3);
+        assert_eq!(progress.bytes_total.load(Ordering::Relaxed), 12);
+        assert_eq!(progress.done.load(Ordering::Relaxed), 3);
+    }
+
+    struct RefusedRenames;
+
+    fn refuse_renames() -> RefusedRenames {
+        REFUSE_RENAME.with(|f| f.set(true));
+        RefusedRenames
+    }
+
+    impl Drop for RefusedRenames {
+        fn drop(&mut self) {
+            REFUSE_RENAME.with(|f| f.set(false));
+        }
     }
 
     struct FakeDisks;

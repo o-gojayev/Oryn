@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mapped network drives on Windows (such as Z:) now show in the sidebar and on Home, named like `photos (\\nas) (Z:)` with their size and free space, and can be ejected. A drive that does not answer does not hold up the list.
 
 ### Fixed
+- Moving a folder to a free name on the same disk is now instant, even when it holds many files. Undo of such a move no longer reads the whole folder.
 - On a Mac, a copy of a folder to a new name on the same disk is made in one step, which is much faster. A folder with more than 10,000 items is copied subfolder by subfolder, so it can still be paused and cancelled.
 - On Windows, a copy of a local file is now done by Windows. The copy keeps the alternate data streams, such as the mark of a file downloaded from the web. Progress, pause, cancel and verify work as before.
 - A move that copies (to another disk, into a folder that already has items, or to a server) now removes from the source only the files that arrived unchanged. A file added or edited during the copy, a pipe or socket, and a second item that lands on a name already taken in the same move stay in the source, and the result lists what stayed.

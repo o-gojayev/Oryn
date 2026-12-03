@@ -12,7 +12,7 @@ use crate::batch::Progress;
 use crate::links::{make_link, remove_link};
 use crate::no_replace::rename_to_free_name;
 use crate::services::fs_delete::delete_path;
-use crate::services::fs_rename::same_entry;
+use crate::services::fs_rename::{entry_id, same_entry};
 use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
 use crate::set_date;
 use crate::ui::rename::{apply_plan_with, Mover, Planned};
@@ -28,8 +28,12 @@ fn remove_for_good(path: &Path) -> Result<(), String> {
 }
 
 pub fn stamp(path: &Path) -> Option<u64> {
-    path.symlink_metadata().ok()?;
+    let root = path.symlink_metadata().ok()?;
     let mut hasher = DefaultHasher::new();
+    if !root.is_dir() {
+        hash_entry(&mut hasher, Path::new(""), &root);
+        return Some(hasher.finish());
+    }
     for entry in WalkDir::new(path)
         .follow_links(false)
         .sort_by_file_name()
@@ -37,22 +41,33 @@ pub fn stamp(path: &Path) -> Option<u64> {
         .flatten()
     {
         let meta = entry.metadata().ok()?;
-        entry
-            .path()
-            .strip_prefix(path)
-            .unwrap_or(entry.path())
-            .hash(&mut hasher);
-        meta.is_dir().hash(&mut hasher);
-        if meta.is_dir() {
-            continue;
-        }
-        meta.len().hash(&mut hasher);
-        meta.modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .hash(&mut hasher);
+        let rel = entry.path().strip_prefix(path).unwrap_or(entry.path());
+        hash_entry(&mut hasher, rel, &meta);
     }
+    Some(hasher.finish())
+}
+
+fn hash_entry(hasher: &mut DefaultHasher, rel: &Path, meta: &fs::Metadata) {
+    rel.hash(hasher);
+    meta.is_dir().hash(hasher);
+    if meta.is_dir() {
+        return;
+    }
+    meta.len().hash(hasher);
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .hash(hasher);
+}
+
+pub fn shallow_stamp(path: &Path) -> Option<u64> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_dir() {
+        return stamp(path);
+    }
+    let mut hasher = DefaultHasher::new();
+    entry_id(path, &meta).hash(&mut hasher);
     Some(hasher.finish())
 }
 
@@ -79,6 +94,13 @@ fn changed_since(path: &Path) -> String {
 
 fn expect_stamp(path: &Path, want: u64) -> Result<(), String> {
     if stamp(path) == Some(want) {
+        return Ok(());
+    }
+    Err(changed_since(path))
+}
+
+fn expect_shallow(path: &Path, want: u64) -> Result<(), String> {
+    if shallow_stamp(path) == Some(want) {
         return Ok(());
     }
     Err(changed_since(path))
@@ -141,7 +163,15 @@ fn remove_if_hollow(path: &Path) -> Result<(), String> {
 }
 
 fn stamp_now(path: &Path) -> Result<u64, String> {
-    stamp(path).ok_or_else(|| format!("\u{201c}{}\u{201d} is missing.", name_of(path)))
+    stamp(path).ok_or_else(|| missing(path))
+}
+
+fn shallow_now(path: &Path) -> Result<u64, String> {
+    shallow_stamp(path).ok_or_else(|| missing(path))
+}
+
+fn missing(path: &Path) -> String {
+    format!("\u{201c}{}\u{201d} is missing.", name_of(path))
 }
 
 fn engine(out: TransferOut) -> Result<(), String> {
@@ -492,7 +522,7 @@ pub enum Change {
 
 impl Change {
     pub fn moved(from: &Path, to: &Path) -> Option<Change> {
-        let stamp = stamp(to)?;
+        let stamp = shallow_stamp(to)?;
         Some(Change::Moved {
             from: from.to_path_buf(),
             to: to.to_path_buf(),
@@ -603,7 +633,7 @@ impl Change {
                 stamp,
                 case_only,
             } => {
-                expect_stamp(to, *stamp)?;
+                expect_shallow(to, *stamp)?;
                 if *case_only {
                     return Ok(());
                 }
@@ -653,7 +683,7 @@ impl Change {
                 case_only,
             } => {
                 move_to(to, from, *case_only)?;
-                *stamp = stamp_now(from)?;
+                *stamp = shallow_now(from)?;
             }
             Change::Renamed {
                 dir,
@@ -786,7 +816,7 @@ impl Change {
 
     fn redo_check(&self) -> Result<(), String> {
         match self {
-            Change::Moved { from, stamp, .. } => expect_stamp(from, *stamp),
+            Change::Moved { from, stamp, .. } => expect_shallow(from, *stamp),
             Change::Renamed {
                 dir,
                 files,
@@ -838,7 +868,7 @@ impl Change {
                 case_only,
             } => {
                 move_to(from, to, *case_only)?;
-                *stamp = stamp_now(to)?;
+                *stamp = shallow_now(to)?;
             }
             Change::Renamed {
                 dir,
@@ -1134,6 +1164,72 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn undo_of_a_moved_folder_moves_it_back_with_what_changed_inside() {
+        let t = tmp();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::write(a.join("one.txt"), "one").unwrap();
+        fs::rename(&a, &b).unwrap();
+        let mut j = Journal::default();
+        j.record("Move of 1 item", vec![Change::moved(&a, &b).unwrap()]);
+        fs::write(b.join("two.txt"), "two").unwrap();
+        fs::write(b.join("one.txt"), "edited").unwrap();
+        j.undo().unwrap();
+        assert!(!b.exists());
+        assert_eq!(fs::read_to_string(a.join("one.txt")).unwrap(), "edited");
+        assert_eq!(fs::read_to_string(a.join("two.txt")).unwrap(), "two");
+    }
+
+    #[test]
+    fn undo_of_a_moved_folder_stops_when_a_file_took_its_place() {
+        let t = tmp();
+        let (a, b) = (t.path().join("a"), t.path().join("b"));
+        fs::create_dir_all(&a).unwrap();
+        fs::rename(&a, &b).unwrap();
+        let mut j = Journal::default();
+        j.record("Move of 1 item", vec![Change::moved(&a, &b).unwrap()]);
+        fs::remove_dir(&b).unwrap();
+        fs::write(&b, "now a file").unwrap();
+        let err = j.undo().unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "now a file");
+    }
+
+    #[test]
+    fn undo_of_a_moved_folder_stops_when_another_folder_took_its_place() {
+        let t = tmp();
+        let (a, b, kept) = (
+            t.path().join("a"),
+            t.path().join("b"),
+            t.path().join("kept"),
+        );
+        fs::create_dir_all(&a).unwrap();
+        fs::rename(&a, &b).unwrap();
+        let mut j = Journal::default();
+        j.record("Move of 1 item", vec![Change::moved(&a, &b).unwrap()]);
+        fs::rename(&b, &kept).unwrap();
+        fs::create_dir(&b).unwrap();
+        fs::write(b.join("new.txt"), "new").unwrap();
+        let err = j.undo().unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        assert_eq!(fs::read_to_string(b.join("new.txt")).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_folder_stamp_ignores_what_is_inside_and_a_file_stamp_does_not() {
+        let t = tmp();
+        let (dir, file) = (t.path().join("dir"), t.path().join("file.txt"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(&file, "one").unwrap();
+        let (dir_before, file_before) = (shallow_stamp(&dir), shallow_stamp(&file));
+        fs::write(dir.join("inside.txt"), "two").unwrap();
+        fs::write(&file, "one, longer").unwrap();
+        assert_eq!(shallow_stamp(&dir), dir_before);
+        assert_ne!(shallow_stamp(&file), file_before);
+        assert_eq!(shallow_stamp(&t.path().join("nope")), None);
+    }
+
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
     }
@@ -1196,7 +1292,7 @@ mod tests {
             vec![Change::Moved {
                 from: lower.clone(),
                 to: upper.clone(),
-                stamp: stamp(&upper).unwrap(),
+                stamp: shallow_stamp(&upper).unwrap(),
                 case_only: true,
             }],
         );
@@ -1266,7 +1362,7 @@ mod tests {
         let good = Change::Moved {
             from: a.clone(),
             to: b.clone(),
-            stamp: stamp(&b).unwrap(),
+            stamp: shallow_stamp(&b).unwrap(),
             case_only: false,
         };
         let c = t.path().join("c.txt");
@@ -1274,7 +1370,7 @@ mod tests {
         let good_two = Change::Moved {
             from: t.path().join("c-old.txt"),
             to: c.clone(),
-            stamp: stamp(&c).unwrap(),
+            stamp: shallow_stamp(&c).unwrap(),
             case_only: false,
         };
         let mut j = Journal::default();
