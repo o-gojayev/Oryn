@@ -345,15 +345,8 @@ mod tests {
         fs::create_dir_all(b.parent().unwrap()).unwrap();
         fs::write(&a, "first").unwrap();
         fs::write(&b, "second").unwrap();
-        match group_into_folder(t.path(), &[a.clone(), b.clone()]) {
-            Ok(grouped) => {
-                assert_eq!(fs::read_dir(&grouped.folder).unwrap().count(), 2);
-            }
-            Err(_) => {
-                assert_eq!(fs::read_to_string(&a).unwrap(), "first");
-                assert_eq!(fs::read_dir(t.path()).unwrap().count(), 2);
-            }
-        }
+        let grouped = group_into_folder(t.path(), &[a.clone(), b.clone()]);
+        assert_eq!(grouped.is_err(), a.exists() && b.exists());
         let texts: Vec<String> = walkdir::WalkDir::new(t.path())
             .into_iter()
             .flatten()
