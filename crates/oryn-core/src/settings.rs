@@ -1,6 +1,7 @@
 use crate::spring::Delay;
 use crate::ui::arrange::FoldersOnTop;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -85,14 +86,31 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let mut loaded: Self = fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let Ok(bytes) = fs::read(path) else {
+            return Self::default();
+        };
+        let mut loaded = match serde_json::from_slice(&bytes) {
+            Ok(Value::Object(map)) => Self::from_map(map),
+            _ => {
+                let _ = fs::copy(path, path.with_extension("json.bad"));
+                Self::default()
+            }
+        };
         if !UI_SCALES.contains(&loaded.ui_scale) {
             loaded.ui_scale = DEFAULT_UI_SCALE;
         }
         loaded
+    }
+
+    fn from_map(map: Map<String, Value>) -> Self {
+        let mut good = Map::new();
+        for (key, value) in map {
+            good.insert(key.clone(), value);
+            if serde_json::from_value::<Self>(Value::Object(good.clone())).is_err() {
+                good.remove(&key);
+            }
+        }
+        serde_json::from_value(Value::Object(good)).unwrap_or_default()
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
@@ -307,5 +325,60 @@ mod tests {
         assert!(text.contains(r#""showDimensions": true"#));
         assert!(text.contains(r#""showLength": true"#));
         assert_eq!(Settings::load_from(&path), on);
+    }
+
+    #[test]
+    fn one_value_that_cannot_be_read_resets_only_its_own_setting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(
+            &path,
+            r#"{"tray": 2, "view": 3, "showLength": true, "springDelay": "huge"}"#,
+        )
+        .unwrap();
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.tray, 2);
+        assert_eq!(loaded.view, "list");
+        assert!(loaded.show_length);
+        assert_eq!(loaded.spring_delay, Delay::Normal);
+    }
+
+    #[test]
+    fn a_file_that_is_not_json_is_kept_as_bad_and_survives_the_next_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let bad = tmp.path().join("settings.json.bad");
+        fs::write(&path, "{ not json").unwrap();
+        assert_eq!(Settings::load_from(&path), Settings::default());
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "{ not json");
+        let s = Settings {
+            tray: 3,
+            ..Default::default()
+        };
+        s.save_to(&path).unwrap();
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "{ not json");
+        assert_eq!(Settings::load_from(&path), s);
+    }
+
+    #[test]
+    fn json_that_is_not_an_object_is_kept_as_bad() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let bad = tmp.path().join("settings.json.bad");
+        fs::write(&path, "[1, 2]").unwrap();
+        assert_eq!(Settings::load_from(&path), Settings::default());
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "[1, 2]");
+    }
+
+    #[test]
+    fn a_readable_or_missing_file_makes_no_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        let bad = tmp.path().join("settings.json.bad");
+        assert_eq!(Settings::load_from(&path), Settings::default());
+        assert!(!bad.exists());
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).tray, 1);
+        assert!(!bad.exists());
     }
 }

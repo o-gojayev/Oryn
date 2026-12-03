@@ -766,16 +766,11 @@ impl Workspace {
                     let name = name.to_string();
                     let src = dir.join(&old);
                     let dst = dir.join(&name);
-                    let result =
-                        if dst.symlink_metadata().is_ok() && !old.eq_ignore_ascii_case(&name) {
-                            Err(format!("\u{201c}{name}\u{201d} already exists."))
-                        } else {
-                            oryn_core::services::fs_rename::rename(
-                                &src.to_string_lossy(),
-                                &dst.to_string_lossy(),
-                            )
-                            .map_err(|e| e.to_string())
-                        };
+                    let result = oryn_core::services::fs_rename::rename(
+                        &src.to_string_lossy(),
+                        &dst.to_string_lossy(),
+                    )
+                    .map_err(|e| e.to_string());
                     match result {
                         Ok(()) => {
                             self.record(format!("Rename \"{old}\""), Change::moved(&src, &dst));
@@ -1180,6 +1175,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("dialog")
+                        .debug_selector(|| "dialog-panel".to_string())
                         .role(Role::Dialog)
                         .aria_label(SharedString::from(title.clone()))
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -1328,9 +1324,11 @@ impl Workspace {
                         }))
                         .child(
                             div()
-                                .h(px(18.0))
+                                .debug_selector(|| "dialog-error".to_string())
+                                .min_h(px(18.0))
                                 .mt(px(4.0))
                                 .text_size(px(12.0))
+                                .line_height(px(18.0))
                                 .text_color(hex(0xff6961))
                                 .children(self.dialog_error.clone()),
                         )
