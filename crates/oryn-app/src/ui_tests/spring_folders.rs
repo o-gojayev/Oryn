@@ -1,4 +1,6 @@
+use super::drag_out::system_loop;
 use super::*;
+use oryn_core::drag_out::Outcome;
 
 const NORMAL: Duration = Duration::from_millis(700);
 
@@ -239,6 +241,65 @@ fn escape_during_a_drag_that_opened_nothing_only_ends_the_drag(cx: &mut TestAppC
     assert_eq!(pane_path(cx, &ws, 1), b);
     wait(cx, Duration::from_secs(5));
     assert_eq!(pane_path(cx, &ws, 1), b);
+}
+
+fn leave_over_an_opened_folder(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    b: &Path,
+    outcome: Outcome,
+) {
+    system_loop(cx, ws, outcome, |_| {});
+    grab(cx, window, "row-notes.txt");
+    hover(cx, window, "row-x");
+    open_after(cx, ws);
+    assert_eq!(pane_path(cx, ws, 1), b.join("x"));
+    move_to(cx, window, Point::new(px(-1.0), px(20.0)));
+}
+
+#[gpui_kit::test]
+fn a_system_drag_cancelled_after_leaving_returns_the_pane_to_where_the_drag_began(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = nested();
+    let (window, ws) = open(cx, &a, &b);
+
+    leave_over_an_opened_folder(cx, window, &ws, &b, Outcome::Cancelled);
+
+    assert_eq!(pane_path(cx, &ws, 1), b);
+    assert!(history_is_empty(cx, &ws));
+    assert!(!dragging(cx));
+}
+
+#[gpui_kit::test]
+fn a_system_drag_dropped_after_leaving_keeps_the_folder_it_opened(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = nested();
+    let (window, ws) = open(cx, &a, &b);
+
+    leave_over_an_opened_folder(cx, window, &ws, &b, Outcome::Dropped);
+
+    assert_eq!(pane_path(cx, &ws, 1), b.join("x"));
+    assert!(!history_is_empty(cx, &ws));
+    assert!(!dragging(cx));
+}
+
+#[gpui_kit::test]
+fn a_system_drag_that_cannot_start_returns_the_pane_and_says_so(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = nested();
+    let (window, ws) = open(cx, &a, &b);
+
+    leave_over_an_opened_folder(cx, window, &ws, &b, Outcome::Refused);
+
+    assert_eq!(pane_path(cx, &ws, 1), b);
+    assert!(history_is_empty(cx, &ws));
+    assert_eq!(
+        pane_notice(cx, &ws).as_deref(),
+        Some("Can't hand these files to another program.")
+    );
 }
 
 #[gpui_kit::test]
