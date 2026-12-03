@@ -31,6 +31,7 @@ enum Toggle {
     TypeChips,
     Dimensions,
     Length,
+    Preview,
 }
 
 pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
@@ -41,7 +42,7 @@ pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
     "List files and folders whose names start with a dot."
 };
 
-const TOGGLES: [(Toggle, Section, &str, &str, &str); 13] = [
+const TOGGLES: [(Toggle, Section, &str, &str, &str); 14] = [
     (
         Toggle::ShowHidden,
         Section::Files,
@@ -118,6 +119,13 @@ const TOGGLES: [(Toggle, Section, &str, &str, &str); 13] = [
         "settings-length",
         "Show Length column",
         "Add a column to the list view with the length of each audio and video file, filled in as the files are read.",
+    ),
+    (
+        Toggle::Preview,
+        Section::Window,
+        "settings-preview",
+        "Preview panel",
+        "Shows the selected file on the right.",
     ),
     (
         Toggle::Spring,
@@ -253,6 +261,7 @@ impl Workspace {
             Toggle::TypeChips => self.settings.type_chips,
             Toggle::Dimensions => self.settings.show_dimensions,
             Toggle::Length => self.settings.show_length,
+            Toggle::Preview => self.preview_panel,
         }
     }
 
@@ -278,6 +287,7 @@ impl Workspace {
                 }
             }
             Toggle::Sidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
+            Toggle::Preview => self.toggle_preview_panel(&TogglePreviewPanel, window, cx),
             Toggle::StartOnHome => self.settings.start_on_home = !self.settings.start_on_home,
             Toggle::FolderSizes => {
                 let on = !self.settings.auto_folder_sizes;

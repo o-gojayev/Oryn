@@ -117,6 +117,7 @@ actions!(
         TogglePanes,
         ToggleSyncBrowsing,
         ToggleSidebar,
+        TogglePreviewPanel,
         ToggleTerminal,
         ToggleShelf,
         EjectDrive,

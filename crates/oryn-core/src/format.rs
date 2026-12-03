@@ -74,6 +74,10 @@ pub fn row_date_text(mtime: &str) -> String {
     }
 }
 
+pub fn system_time_rfc3339(time: std::time::SystemTime) -> String {
+    DateTime::<chrono::Utc>::from(time).to_rfc3339()
+}
+
 pub fn list_date_text(mtime: &str) -> String {
     list_date_at(mtime, Local::now())
 }
@@ -173,6 +177,14 @@ mod tests {
         assert_eq!(fmt_size(Some(2048)), "2 kB");
         assert_eq!(fmt_size(Some(4_823_449)), "4.6 MB");
         assert_eq!(fmt_size(Some(3 * 1024 * 1024 * 1024)), "3.00 GB");
+    }
+
+    #[test]
+    fn a_system_time_becomes_a_date_text_that_reads_back() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000);
+        let text = system_time_rfc3339(at);
+        assert!(text.ends_with("+00:00"));
+        assert_ne!(row_date_text(&text), "\u{2014}");
     }
 
     #[test]

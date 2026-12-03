@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A preview panel on the right shows the picture or preview, name, type, size, dimensions, dates and tags of the file under the cursor. Turn it on with the toolbar button or in Settings. With nothing under the cursor it shows the folder and its item count, with several selected items it shows their count, and it hides itself when the window is too narrow for it and the file lists.
 - Settings are split into sections (Look, Files and folders, Deleting, Copy and move, Window, Editor and terminal, Updates) with a search field above them that lists matching settings from every section.
 - A Theme row in Settings under Look chooses Light, Dark or System. Dark stays the default, and System follows the computer while Oryn runs.
 - Set Modified Date (command palette and context menu) sets the modified date of the selected files and folders, typed as `2026-12-02 14:05:09`, `2026-12-02 14:05` or `2026-12-02` in local time, and Undo and Redo give each item its date back, unless it changed in the meantime.
