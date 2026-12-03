@@ -5425,6 +5425,7 @@ mod closed_tabs;
 mod cloud;
 mod copy_contents;
 mod copy_path;
+mod date_header;
 mod dialog_error;
 mod drag_out;
 mod drive_letter;

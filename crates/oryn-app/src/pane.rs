@@ -54,9 +54,20 @@ const FOLDER_COL: f32 = 240.0;
 const NAME_MIN: f32 = 120.0;
 const DIMS_COL: f32 = 100.0;
 const LENGTH_COL: f32 = 70.0;
+const META_MIN: f32 = 48.0;
+
+const DATE_LABEL_MIN: f32 = 100.0;
+
+pub(crate) fn date_head_label(width: f32) -> &'static str {
+    if width >= DATE_LABEL_MIN {
+        "Date modified"
+    } else {
+        "Date"
+    }
+}
 
 fn meta_cell(width: f32) -> Div {
-    div().w(px(width)).min_w_0().overflow_hidden()
+    div().w(px(width)).min_w(px(META_MIN)).overflow_hidden()
 }
 const MEDIA_PARALLEL: usize = 3;
 
@@ -600,6 +611,7 @@ pub struct FilePane {
     pub show_length: bool,
     types: Vec<FileType>,
     grid_width: f32,
+    date_head_w: f32,
     columns: Vec<Column>,
     col_ix: usize,
     col_scroll: ScrollHandle,
@@ -682,6 +694,7 @@ impl FilePane {
             show_length: false,
             types: Vec::new(),
             grid_width: 0.0,
+            date_head_w: DATE_COL,
             columns: Vec::new(),
             col_ix: 0,
             col_scroll: ScrollHandle::new(),
@@ -2764,6 +2777,7 @@ impl FilePane {
             .flex()
             .items_center()
             .gap(px(4.0))
+            .min_w_0()
             .cursor_pointer()
             .when(active, |d| d.text_color(p.text_secondary))
             .hover(|s| s.text_color(p.text_strong))
@@ -2771,11 +2785,26 @@ impl FilePane {
                 this.sort_by(field, cx);
                 window.focus(&this.focus, cx);
             }))
-            .child(label)
-            .when(active, |d| d.child(div().text_size(px(9.0)).child(arrow)))
+            .child(
+                div()
+                    .debug_selector(move || format!("label-{id}"))
+                    .min_w_0()
+                    .truncate()
+                    .child(label),
+            )
+            .when(active, |d| {
+                d.child(
+                    div()
+                        .debug_selector(move || format!("arrow-{id}"))
+                        .flex_none()
+                        .text_size(px(9.0))
+                        .child(arrow),
+                )
+            })
     }
 
     fn render_header(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
         div()
             .flex()
             .flex_none()
@@ -2814,6 +2843,7 @@ impl FilePane {
             .when(self.show_dimensions, |d| {
                 d.child(
                     meta_cell(DIMS_COL)
+                        .debug_selector(|| "head-dims".into())
                         .flex()
                         .justify_end()
                         .child(self.header_cell(
@@ -2828,6 +2858,7 @@ impl FilePane {
             .when(self.show_length, |d| {
                 d.child(
                     meta_cell(LENGTH_COL)
+                        .debug_selector(|| "head-length".into())
                         .flex()
                         .justify_end()
                         .child(self.header_cell("sort-length", "Length", SortField::Length, p, cx)),
@@ -2835,10 +2866,33 @@ impl FilePane {
             })
             .child(
                 meta_cell(DATE_COL)
+                    .relative()
                     .debug_selector(|| "head-date".into())
                     .flex()
                     .justify_end()
-                    .child(self.header_cell("sort-date", "Date modified", SortField::Date, p, cx)),
+                    .child(
+                        canvas(
+                            move |bounds, _, cx| {
+                                let w = crate::scale::logical(bounds.size.width.as_f32());
+                                let _ = this.update(cx, |pane, cx| {
+                                    if (pane.date_head_w - w).abs() > 0.5 {
+                                        pane.date_head_w = w;
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(self.header_cell(
+                        "sort-date",
+                        date_head_label(self.date_head_w),
+                        SortField::Date,
+                        p,
+                        cx,
+                    )),
             )
             .child(
                 div()
