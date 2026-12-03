@@ -126,6 +126,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
         Box::new(ResetFolderView)
     }),
     ("folder-plus", "New Tab", "Ctrl+T", || Box::new(NewTab)),
+    ("external-link", "Open in New Tab", "", || {
+        Box::new(OpenInNewTab)
+    }),
     ("x", "Close Tab", "Ctrl+W", || Box::new(CloseTab)),
     ("x", "Close Other Tabs", "", || Box::new(CloseOtherTabs)),
     ("x", "Close Tabs to the Right", "", || {

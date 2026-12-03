@@ -1,8 +1,9 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use oryn_core::recent::{Reason, RecentKind, now_ms};
 use oryn_core::stats::{list_volumes, volume_label};
 use oryn_core::tools::launch::Os;
+use oryn_core::tools::tags::Tags;
 use oryn_core::undo::Change;
 
 use super::Workspace;
@@ -39,7 +40,25 @@ impl Workspace {
         self.recent.save();
     }
 
+    pub(super) fn tags_follow(&self, pairs: &[(PathBuf, PathBuf)]) {
+        if pairs.is_empty() {
+            return;
+        }
+        let mut tags = Tags::load();
+        let before = tags.clone();
+        tags.moved(pairs);
+        if tags != before {
+            tags.save();
+        }
+    }
+
     pub(super) fn record_changes(&mut self, label: String, changes: Vec<Change>) {
+        self.tags_follow(
+            &changes
+                .iter()
+                .filter_map(Change::moved_pair)
+                .collect::<Vec<_>>(),
+        );
         let at = now_ms();
         for change in &changes {
             self.recent.note_change(change, at);

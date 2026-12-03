@@ -96,6 +96,9 @@ pub enum Dialog {
         entries: Vec<TrashEntry>,
         all: bool,
     },
+    Quit {
+        jobs: usize,
+    },
 }
 
 pub struct Conflicts {
@@ -173,6 +176,7 @@ pub enum Choice {
     Compare,
     Browse,
     Recent(usize),
+    QuitNow,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -294,6 +298,10 @@ impl Dialog {
             Dialog::TrashClash { .. } => "Restore".into(),
             Dialog::TrashPurge { all: true, .. } => "Empty Trash".into(),
             Dialog::TrashPurge { all: false, .. } => "Delete Permanently".into(),
+            Dialog::Quit { jobs } => format!(
+                "Quit with {jobs} unfinished job{}?",
+                if *jobs == 1 { "" } else { "s" }
+            ),
         }
     }
 
@@ -319,6 +327,7 @@ impl Dialog {
             Dialog::RenameSearch { .. } => "rename-search",
             Dialog::TrashClash { .. } => "trash-clash",
             Dialog::TrashPurge { .. } => "trash-purge",
+            Dialog::Quit { .. } => "quit",
         }
     }
 
@@ -374,6 +383,9 @@ impl Dialog {
                 sources,
                 permanent: true,
             } => format!("{}. This can't be undone.", names(sources)),
+            Dialog::Quit { .. } => {
+                "Running jobs are cancelled and waiting jobs are dropped.".into()
+            }
             Dialog::TrashClash { names, .. } => format!(
                 "{} already exists in the original folder. Your choice applies to all {}.",
                 names_text(names),
@@ -409,6 +421,7 @@ impl Dialog {
                 ..
             } => "Hide",
             Dialog::Update { .. } => "Later",
+            Dialog::Quit { .. } => "Keep working",
             _ if self.buttons().is_empty() => "Close",
             _ => "Cancel",
         }
@@ -423,6 +436,7 @@ impl Dialog {
                 | Dialog::Download { .. }
                 | Dialog::Info { .. }
                 | Dialog::Update { .. }
+                | Dialog::Quit { .. }
                 | Dialog::Transfer {
                     conflicts: Some(_),
                     ..
@@ -511,6 +525,7 @@ impl Dialog {
             Dialog::TrashPurge { all: false, .. } => {
                 vec![("Delete Permanently".into(), Choice::Confirm, Tone::Danger)]
             }
+            Dialog::Quit { .. } => vec![("Quit anyway".into(), Choice::QuitNow, Tone::Danger)],
             Dialog::GoTo => vec![("Go".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Info { .. } => Vec::new(),
             Dialog::Update { stage, .. } => match stage {
@@ -751,16 +766,11 @@ impl Workspace {
                     let name = name.to_string();
                     let src = dir.join(&old);
                     let dst = dir.join(&name);
-                    let result =
-                        if dst.symlink_metadata().is_ok() && !old.eq_ignore_ascii_case(&name) {
-                            Err(format!("\u{201c}{name}\u{201d} already exists."))
-                        } else {
-                            oryn_core::services::fs_rename::rename(
-                                &src.to_string_lossy(),
-                                &dst.to_string_lossy(),
-                            )
-                            .map_err(|e| e.to_string())
-                        };
+                    let result = oryn_core::services::fs_rename::rename(
+                        &src.to_string_lossy(),
+                        &dst.to_string_lossy(),
+                    )
+                    .map_err(|e| e.to_string());
                     match result {
                         Ok(()) => {
                             self.record(format!("Rename \"{old}\""), Change::moved(&src, &dst));
@@ -855,7 +865,7 @@ impl Workspace {
                         }
                         return;
                     }
-                    Choice::Confirm | Choice::Browse | Choice::Recent(_) => {
+                    Choice::Confirm | Choice::Browse | Choice::Recent(_) | Choice::QuitNow => {
                         let clashes = match mount::parse(&dest) {
                             Some((id, remote)) => match transfer::clashes(&id, &remote, &sources) {
                                 Ok(clashes) => clashes,
@@ -993,6 +1003,10 @@ impl Workspace {
             } => self.start_transfer(kind, sources, dest, dropped, window, cx),
             Dialog::TrashClash { entries, .. } => self.restore_chosen(entries, choice, window, cx),
             Dialog::TrashPurge { entries, .. } => self.purge_chosen(entries, window, cx),
+            Dialog::Quit { .. } => match choice {
+                Choice::QuitNow => self.quit_anyway(cx),
+                _ => self.close_prompt(window, cx),
+            },
             Dialog::Delete { sources, permanent } => {
                 self.close_prompt(window, cx);
                 let kind = if permanent {
@@ -1060,6 +1074,7 @@ impl Workspace {
     pub(super) fn render_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
         let restoring = matches!(dialog, Dialog::TrashClash { .. });
+        let quitting = matches!(dialog, Dialog::Quit { .. });
         let button = |id: usize, label: SharedString, tone: Tone, choice: Choice| {
             let selector = match choice {
                 Choice::Overwrite if restoring => "restore-replace".to_string(),
@@ -1067,6 +1082,8 @@ impl Workspace {
                 Choice::Skip if restoring => "restore-skip".to_string(),
                 Choice::ReplaceIfNewer => "conflict-replace-if-newer".to_string(),
                 Choice::Compare => "conflict-compare".to_string(),
+                Choice::QuitNow => "quit-now".to_string(),
+                Choice::Confirm if quitting => "quit-keep".to_string(),
                 _ => format!("dialog-{label}"),
             };
             div()
@@ -1158,6 +1175,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("dialog")
+                        .debug_selector(|| "dialog-panel".to_string())
                         .role(Role::Dialog)
                         .aria_label(SharedString::from(title.clone()))
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -1306,9 +1324,11 @@ impl Workspace {
                         }))
                         .child(
                             div()
-                                .h(px(18.0))
+                                .debug_selector(|| "dialog-error".to_string())
+                                .min_h(px(18.0))
                                 .mt(px(4.0))
                                 .text_size(px(12.0))
+                                .line_height(px(18.0))
                                 .text_color(hex(0xff6961))
                                 .children(self.dialog_error.clone()),
                         )

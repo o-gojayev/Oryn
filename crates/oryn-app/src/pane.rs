@@ -193,6 +193,9 @@ pub enum PaneEvent {
     Drop { paths: Vec<PathBuf>, dir: PathBuf },
     Opened(PathBuf),
     OpenedFile(PathBuf),
+    OpenTab(PathBuf),
+    Back,
+    Forward,
 }
 
 #[derive(Clone)]
@@ -897,7 +900,8 @@ impl FilePane {
         }
         if matches!(self.order.field, SortField::Dimensions | SortField::Length) {
             let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-            self.apply_filter(current.as_deref(), cx);
+            self.arrange_in_place(current.as_deref());
+            self.reset_columns(cx);
         }
         cx.notify();
     }
@@ -1187,7 +1191,8 @@ impl FilePane {
             }
             if self.order.field == SortField::Size {
                 let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-                self.apply_filter(current.as_deref(), cx);
+                self.arrange_in_place(current.as_deref());
+                self.reset_columns(cx);
             }
             cx.notify();
         }
@@ -1337,7 +1342,26 @@ impl FilePane {
         self.pending.as_deref().unwrap_or(&self.path)
     }
 
+    fn arrange_in_place(&mut self, keep: Option<&str>) {
+        let anchor = self
+            .marker
+            .anchor()
+            .and_then(|i| self.rows.get(i))
+            .map(|r| r.name.clone());
+        self.arrange_rows(keep);
+        let anchor = anchor.and_then(|n| self.rows.iter().position(|r| r.name == n));
+        self.marker.move_anchor(anchor);
+    }
+
     fn apply_filter(&mut self, focus_name: Option<&str>, cx: &mut Context<Self>) {
+        self.arrange_rows(focus_name);
+        self.marker.reset();
+        self.scroll
+            .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
+        self.reset_columns(cx);
+    }
+
+    fn arrange_rows(&mut self, focus_name: Option<&str>) {
         let order = arrange(
             &self.all_rows,
             &self.filter,
@@ -1352,10 +1376,6 @@ impl FilePane {
         self.cursor = focus_name
             .and_then(|n| self.rows.iter().position(|r| r.name.as_ref() == n))
             .unwrap_or(0);
-        self.marker.reset();
-        self.scroll
-            .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
-        self.reset_columns(cx);
     }
 
     pub fn toggle_type(&mut self, kind: FileType, cx: &mut Context<Self>) {
@@ -1963,11 +1983,13 @@ impl FilePane {
                 }
                 rows.extend(items);
                 self.all_rows = rows;
+                self.error = None;
                 self.apply_cached_sizes(cx);
                 self.apply_cached_media(cx);
                 self.selection.retain(&self.all_rows);
+                self.marker.retain(&self.all_rows);
                 let old = self.cursor;
-                self.apply_filter(keep.as_deref(), cx);
+                self.arrange_in_place(keep.as_deref());
                 let found = keep
                     .as_deref()
                     .is_some_and(|k| self.rows.iter().any(|r| r.name.as_ref() == k));
@@ -1975,7 +1997,11 @@ impl FilePane {
                     self.cursor = old.min(self.rows.len() - 1);
                     self.scroll
                         .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
+                } else if focus.is_some() {
+                    self.scroll
+                        .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
                 }
+                self.reset_columns(cx);
             }
             Err(err) => self.error = Some(format!("Can't open this folder: {err}").into()),
         }
@@ -2625,11 +2651,15 @@ impl FilePane {
         }
     }
 
-    pub fn go_parent(&mut self, cx: &mut Context<Self>) {
+    pub fn parent_path(&self) -> Option<PathBuf> {
         if at_server_root(self.destination()) {
-            return;
+            return None;
         }
-        let Some(parent) = self.destination().parent().map(Path::to_path_buf) else {
+        self.destination().parent().map(Path::to_path_buf)
+    }
+
+    pub fn go_parent(&mut self, cx: &mut Context<Self>) {
+        let Some(parent) = self.parent_path() else {
             return;
         };
         let from = self.title().to_string();
@@ -2637,6 +2667,52 @@ impl FilePane {
         self.back.extend(here);
         self.forward.clear();
         self.load(parent, Some(&from), cx);
+    }
+
+    fn open_in_tab(&self, ix: usize, cx: &mut Context<Self>) {
+        self.emit_tab(&self.rows[ix], &self.path, cx);
+    }
+
+    fn open_column_in_tab(&self, ci: usize, ri: usize, cx: &mut Context<Self>) {
+        let col = &self.columns[ci];
+        self.emit_tab(&col.rows[ri], &col.path, cx);
+    }
+
+    fn emit_tab(&self, row: &Row, dir: &Path, cx: &mut Context<Self>) {
+        let target = if row.is_parent {
+            self.parent_path()
+        } else if row.is_dir {
+            Some(dir.join(row.name.as_ref()))
+        } else {
+            None
+        };
+        if let Some(path) = target {
+            cx.emit(PaneEvent::OpenTab(path));
+        }
+    }
+
+    pub fn folder_targets(&self) -> Vec<PathBuf> {
+        let dir = self.op_dir();
+        let (_, selection) = self.marks();
+        if selection.is_empty() {
+            return self
+                .cursor_entry()
+                .filter(|(_, is_dir)| *is_dir)
+                .map(|(name, _)| vec![dir.join(name)])
+                .unwrap_or_default();
+        }
+        self.shown_rows()
+            .iter()
+            .filter(|r| r.is_dir && !r.is_parent && selection.contains(r.name.as_ref()))
+            .map(|r| dir.join(r.name.as_ref()))
+            .collect()
+    }
+
+    fn shown_rows(&self) -> &[Row] {
+        match self.columns.get(self.col_ix) {
+            Some(col) if self.view == ViewMode::Columns && self.col_ix > 0 => &col.rows,
+            _ => &self.rows,
+        }
     }
 
     fn header_cell(
@@ -2874,6 +2950,11 @@ impl FilePane {
                     this.open_at(ix, cx);
                 }
             }))
+            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.is_middle_click() {
+                    this.open_in_tab(ix, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -3064,6 +3145,11 @@ impl FilePane {
                 this.click_column(ci, ri, ev.modifiers(), cx);
                 if ev.click_count() >= 2 {
                     this.col_open(cx);
+                }
+            }))
+            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.is_middle_click() {
+                    this.open_column_in_tab(ci, ri, cx);
                 }
             }))
             .on_mouse_down(
@@ -3331,6 +3417,11 @@ impl FilePane {
                     this.open_at(ix, cx);
                 }
             }))
+            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.is_middle_click() {
+                    this.open_in_tab(ix, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -3538,6 +3629,20 @@ impl Render for FilePane {
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus, cx);
                     cx.emit(PaneEvent::ContextMenu(ev.position, false));
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PaneEvent::Back);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PaneEvent::Forward);
                 }),
             )
             .drag_over::<DragItem>(|s, _, _, cx| {
