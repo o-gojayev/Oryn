@@ -201,3 +201,20 @@ fn a_filter_with_no_match_leaves_no_row_and_shows_the_empty_message(cx: &mut Tes
     assert!(shown(cx, window, "pane-message"));
     assert_eq!(current(cx, &ws), None);
 }
+
+#[gpui_kit::test]
+fn the_first_left_in_the_grid_makes_the_last_row_current(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("zz.txt"), "z").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    settle(cx, &ws, 0);
+    send(cx, window, crate::actions::ViewGrid);
+    frame(cx, window);
+    keys(cx, window, "left");
+    let current = cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(0).read(cx);
+        pane.row_at_cursor().map(|r| r.name.to_string())
+    });
+    assert_eq!(current.as_deref(), Some("zz.txt"));
+}
