@@ -13,7 +13,6 @@ fn pane_rows(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> Ve
             .read(cx)
             .rows
             .iter()
-            .filter(|r| !r.is_parent)
             .map(|r| r.name.to_string())
             .collect()
     });

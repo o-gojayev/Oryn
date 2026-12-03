@@ -180,7 +180,9 @@ fn the_bench_walks_the_listing_on_each_frame(cx: &mut TestAppContext) {
     cx.update(|cx| ws.read(cx).pane_at(0).update(cx, |p, cx| p.start_bench(cx)));
     frame(cx, window);
     frame(cx, window);
-    let cursor = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor);
+    let cursor = cx
+        .update(|cx| ws.read(cx).pane_at(0).read(cx).cursor)
+        .unwrap();
     assert!(
         cursor >= 173,
         "the cursor moved by a step per frame: {cursor}"
@@ -344,15 +346,18 @@ fn a_folder_dropped_on_itself_goes_nowhere(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn list_arrows_stop_at_the_first_row_and_enter_on_dots_goes_up(cx: &mut TestAppContext) {
+fn list_arrows_stop_at_the_first_row_and_enter_opens_it(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = tree();
     let (window, ws) = open(cx, &a, &b);
     keys(cx, window, "home");
     keys(cx, window, "up");
-    assert_eq!(cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor), 0);
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor),
+        Some(0)
+    );
     keys(cx, window, "enter");
-    assert_eq!(pane_path(cx, &ws, 0), a.parent().unwrap().to_path_buf());
+    assert_eq!(pane_path(cx, &ws, 0), a.join("alpha"));
 }
 
 #[gpui_kit::test]
@@ -393,10 +398,15 @@ fn grid_arrows_move_by_a_row_of_tiles(cx: &mut TestAppContext) {
     frame(cx, window);
     keys(cx, window, "home");
     keys(cx, window, "down");
-    let cursor = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor);
+    let cursor = cx
+        .update(|cx| ws.read(cx).pane_at(0).read(cx).cursor)
+        .unwrap();
     assert!(cursor > 1, "down moves a whole row of tiles: {cursor}");
     keys(cx, window, "up");
-    assert_eq!(cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor), 0);
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor),
+        Some(0)
+    );
 }
 
 #[gpui_kit::test]
@@ -449,7 +459,7 @@ fn quick_view_steps_over_folders_in_the_list(cx: &mut TestAppContext) {
     let at = |cx: &mut TestAppContext| {
         cx.update(|cx| {
             let pane = ws.read(cx).pane_at(0).read(cx);
-            pane.rows[pane.cursor].name.to_string()
+            pane.row_at_cursor().unwrap().name.to_string()
         })
     };
     keys(cx, window, "down");
@@ -510,7 +520,7 @@ fn columns_left_from_a_file_column_goes_back_one_column(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn the_root_folder_refreshes_without_a_parent_row(cx: &mut TestAppContext) {
+fn the_root_folder_refreshes(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = tree();
     let (_window, ws) = open(cx, &a, &b);
@@ -521,14 +531,7 @@ fn the_root_folder_refreshes_without_a_parent_row(cx: &mut TestAppContext) {
             .update(cx, |p, cx| p.refresh(None, cx))
     });
     cx.run_until_parked();
-    let (parent_rows, rows) = cx.update(|cx| {
-        let pane = ws.read(cx).pane_at(0).read(cx);
-        (
-            pane.rows.iter().filter(|r| r.is_parent).count(),
-            pane.rows.len(),
-        )
-    });
-    assert_eq!(parent_rows, 0);
+    let rows = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).rows.len());
     assert!(rows > 0);
 }
 

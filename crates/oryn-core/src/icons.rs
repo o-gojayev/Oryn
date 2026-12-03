@@ -1,7 +1,4 @@
 pub fn icon_key(name: &str, is_dir: bool) -> &'static str {
-    if name == ".." {
-        return "parent";
-    }
     if is_dir {
         return "folder";
     }
@@ -127,7 +124,6 @@ pub fn icon_color(key: &str) -> Option<u32> {
         "backup" => 0x94a3b8,
         "code" => 0x34c759,
         "sql" => 0xf472b6,
-        "parent" => 0x8e8e93,
         _ => return None,
     })
 }
@@ -166,7 +162,6 @@ mod tests {
 
     #[test]
     fn matches_the_web_icon_registry() {
-        assert_eq!(icon_key("..", true), "parent");
         assert_eq!(icon_key("src", true), "folder");
         assert_eq!(icon_key("Dockerfile", false), "docker");
         assert_eq!(icon_key("Dockerfile.dev", false), "docker");
@@ -182,7 +177,7 @@ mod tests {
 
     #[test]
     fn every_key_but_folder_has_a_colour() {
-        for key in ["parent", "doc", "img", "pdf", "rust", "archive"] {
+        for key in ["doc", "img", "pdf", "rust", "archive"] {
             assert!(icon_color(key).is_some(), "{key}");
         }
         assert_eq!(icon_color("folder"), None);

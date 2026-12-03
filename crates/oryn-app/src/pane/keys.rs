@@ -72,8 +72,9 @@ impl FilePane {
         }
         let from = self.active_cursor();
         step(self, window, cx);
-        let target = self.active_cursor();
-        self.pick(from, target, PickMode::Extend);
+        if let Some(target) = self.active_cursor() {
+            self.pick(from.unwrap_or(target), target, PickMode::Extend);
+        }
         self.notice = None;
         cx.notify();
     }
@@ -83,8 +84,10 @@ impl FilePane {
             return self.col_step(-1, cx);
         }
         let step = self.vertical_step();
-        if self.cursor >= step {
-            self.set_cursor(self.cursor - step, cx);
+        match self.cursor {
+            None => self.set_cursor(usize::MAX, cx),
+            Some(c) if c >= step => self.set_cursor(c - step, cx),
+            Some(_) => {}
         }
     }
 
@@ -93,14 +96,19 @@ impl FilePane {
             return self.col_step(1, cx);
         }
         let step = self.vertical_step();
-        if self.cursor + step < self.rows.len() {
-            self.set_cursor(self.cursor + step, cx);
+        match self.cursor {
+            None => self.set_cursor(0, cx),
+            Some(c) if c + step < self.rows.len() => self.set_cursor(c + step, cx),
+            Some(_) => {}
         }
     }
 
     fn step_left(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         match self.view {
-            ViewMode::Grid => self.set_cursor(self.cursor.saturating_sub(1), cx),
+            ViewMode::Grid => match self.cursor {
+                None => self.set_cursor(usize::MAX, cx),
+                Some(c) => self.set_cursor(c.saturating_sub(1), cx),
+            },
             ViewMode::Columns => self.col_left(cx),
             ViewMode::List => {}
         }
@@ -108,7 +116,7 @@ impl FilePane {
 
     fn step_right(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         match self.view {
-            ViewMode::Grid => self.set_cursor(self.cursor + 1, cx),
+            ViewMode::Grid => self.set_cursor(self.cursor.map_or(0, |c| c + 1), cx),
             ViewMode::Columns => self.col_right(cx),
             ViewMode::List => {}
         }
@@ -119,7 +127,8 @@ impl FilePane {
         if self.view == ViewMode::Columns {
             return self.col_step(-(n as isize), cx);
         }
-        self.set_cursor(self.cursor.saturating_sub(n), cx);
+        let target = self.cursor.map_or(usize::MAX, |c| c.saturating_sub(n));
+        self.set_cursor(target, cx);
     }
 
     fn step_page_down(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -127,7 +136,7 @@ impl FilePane {
         if self.view == ViewMode::Columns {
             return self.col_step(n as isize, cx);
         }
-        self.set_cursor(self.cursor + n, cx);
+        self.set_cursor(self.cursor.map_or(0, |c| c + n), cx);
     }
 
     fn step_home(&mut self, _: &mut Window, cx: &mut Context<Self>) {
@@ -223,7 +232,9 @@ impl FilePane {
     }
 
     pub(super) fn toggle_mark(&mut self, _: &ToggleMark, w: &mut Window, cx: &mut Context<Self>) {
-        let at = self.active_cursor();
+        let Some(at) = self.active_cursor() else {
+            return;
+        };
         if let Some(scope) = self.scope() {
             scope.selection.toggle_at(scope.rows, at);
         }
@@ -248,6 +259,8 @@ impl FilePane {
         if self.view == ViewMode::Columns {
             return self.col_open(cx);
         }
-        self.open_at(self.cursor, cx);
+        if let Some(ix) = self.cursor {
+            self.open_at(ix, cx);
+        }
     }
 }

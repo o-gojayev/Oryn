@@ -80,17 +80,10 @@ pub fn list_dir(session: &RemoteSession, remote_path: &str) -> Result<DirListing
         .collect();
     sort_items(&mut file_items);
 
-    let mut items: Vec<FileItem> = Vec::with_capacity(file_items.len() + 1);
-    items.push(FileItem {
-        display: "..".into(),
-        base: "..".into(),
-        is_dir: true,
-        size: None,
-        mtime: String::new(),
-    });
-    items.extend(file_items);
-
-    Ok(DirListing { ok: true, items })
+    Ok(DirListing {
+        ok: true,
+        items: file_items,
+    })
 }
 
 pub fn mkdir(session: &RemoteSession, remote_path: &str) -> Result<()> {

@@ -251,7 +251,7 @@ impl SftpTool {
                 t.busy = false;
                 t.selected = None;
                 match res {
-                    Ok(l) => t.items = l.items.into_iter().filter(|i| i.base != "..").collect(),
+                    Ok(l) => t.items = l.items,
                     Err(e) => t.note = Some((e, true)),
                 }
             },

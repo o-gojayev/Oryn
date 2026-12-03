@@ -12,7 +12,7 @@ pub trait Entry {
 }
 
 fn selectable<E: Entry>(e: &E) -> bool {
-    !e.base().is_empty() && e.base() != ".."
+    !e.base().is_empty()
 }
 
 pub fn mask_to_regex(mask: &str) -> Regex {
@@ -29,7 +29,7 @@ pub fn mask_to_regex(mask: &str) -> Regex {
 }
 
 pub fn file_extension<E: Entry>(e: &E) -> Option<String> {
-    if e.base() == ".." || e.is_dir() {
+    if e.is_dir() {
         return None;
     }
     let base = e.base();
@@ -252,7 +252,6 @@ mod tests {
     #[test]
     fn mask_invert_select_all_and_clear() {
         let items = [
-            Item("..", true, 0),
             Item("file1.txt", false, 100),
             Item("file2.png", false, 200),
             Item("file3.txt", false, 300),
@@ -261,7 +260,7 @@ mod tests {
         let mut sel = Selection::default();
         let msg = sel.apply_mask(&items, "*.txt", true);
         assert!(sel.contains("file1.txt") && sel.contains("file3.txt"));
-        assert!(!sel.contains("file2.png") && !sel.contains(".."));
+        assert!(!sel.contains("file2.png"));
         assert_eq!(msg, "Selected by *.txt: 2 matched, 2 total.");
 
         let msg = sel.apply_mask(&items, "file1.*", false);
@@ -273,7 +272,6 @@ mod tests {
         assert!(
             sel.contains("file1.txt") && sel.contains("file2.png") && sel.contains("subfolder")
         );
-        assert!(!sel.contains(".."));
 
         sel.select_all(&items);
         assert_eq!(sel.len(), 4);
@@ -285,7 +283,6 @@ mod tests {
     #[test]
     fn select_by_extension_skips_folders() {
         let items = [
-            Item("..", true, 0),
             Item("app.min.js", false, 500),
             Item("bundle.min.js", false, 600),
             Item("style.css", false, 100),
@@ -294,12 +291,11 @@ mod tests {
         ];
         let mut sel = Selection::default();
         assert_eq!(sel.select_by_extension(&items, None), None);
-        assert_eq!(sel.select_by_extension(&items, Some(&items[0])), None);
         assert_eq!(
-            sel.select_by_extension(&items, Some(&items[4])).as_deref(),
+            sel.select_by_extension(&items, Some(&items[3])).as_deref(),
             Some("Cursor item has no extension.")
         );
-        let msg = sel.select_by_extension(&items, Some(&items[1])).unwrap();
+        let msg = sel.select_by_extension(&items, Some(&items[0])).unwrap();
         assert!(sel.contains("app.min.js") && sel.contains("bundle.min.js"));
         assert!(!sel.contains("folder.js"));
         assert_eq!(msg, "Selected *.js: 2 files, 2 total.");
@@ -333,7 +329,6 @@ mod tests {
     #[test]
     fn summary_counts_files_dirs_and_bytes() {
         let items = [
-            Item("..", true, 0),
             Item("doc1.txt", false, 1000),
             Item("doc2.txt", false, 2000),
             Item("photos", true, 0),
@@ -357,7 +352,6 @@ mod tests {
 
     #[test]
     fn file_extension_matches_the_web_helper() {
-        assert_eq!(file_extension(&Item("..", false, 0)), None);
         assert_eq!(file_extension(&Item("folder", true, 0)), None);
         assert_eq!(file_extension(&Item("noext", false, 0)), None);
         assert_eq!(file_extension(&Item(".dot", false, 0)), None);

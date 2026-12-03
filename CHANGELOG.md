@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - The file type row is hidden by default. Turn it on in Settings under Files and folders with Show type filters. A settings file that already has the row keeps its choice.
 - Hiding the file type row in Settings no longer clears a chosen type.
+- The ".." item at the top of each folder is gone. Go up with the Parent folder button, Backspace or Alt+Up.
 
 ### Fixed
 - A damaged tags or favorites file is kept with a `.bad` ending. Before, the next save replaced it and everything in it was lost.

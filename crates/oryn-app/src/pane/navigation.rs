@@ -26,9 +26,7 @@ impl FilePane {
                 .iter()
                 .find(|c| Some(c.path.as_path()) == parent)
                 .map_or(self.rows.as_slice(), |c| c.rows.as_slice());
-            return rows
-                .iter()
-                .any(|r| !r.is_dir && !r.is_parent && r.name.as_ref() == name);
+            return rows.iter().any(|r| !r.is_dir && r.name.as_ref() == name);
         }
         !path.is_dir()
     }
@@ -38,7 +36,6 @@ impl FilePane {
         self.tags = self
             .all_rows
             .iter()
-            .filter(|r| !r.is_parent)
             .filter_map(|r| {
                 let t = tags.of(&self.path.join(r.name.as_ref()));
                 (!t.is_empty()).then(|| (r.name.to_string(), t.to_vec()))
@@ -115,25 +112,7 @@ impl FilePane {
                 if !self.show_hidden {
                     items.retain(|r| !r.hidden);
                 }
-                let mut rows = Vec::with_capacity(items.len() + 1);
-                if path.parent().is_some() && !at_server_root(&path) {
-                    rows.push(Row {
-                        name: "..".into(),
-                        is_dir: true,
-                        is_parent: true,
-                        size: None,
-                        mtime: String::new(),
-                        mtime_ms: 0,
-                        stamp: 0,
-                        incomplete: false,
-                        cloud: CloudState::Local,
-                        link: LinkState::None,
-                        media: None,
-                        hidden: false,
-                    });
-                }
-                rows.extend(items);
-                self.all_rows = rows;
+                self.all_rows = items;
                 let entering = self.path != path;
                 if entering {
                     self.git.clear();
@@ -150,6 +129,7 @@ impl FilePane {
                 self.error = None;
                 self.filter.clear();
                 self.selection = Selection::default();
+                self.cursor = None;
                 self.notice = self.queued_notice.take();
                 self.apply_cached_sizes(cx);
                 self.apply_cached_media(cx);
@@ -221,7 +201,7 @@ impl FilePane {
         if self.flat.current.is_some() {
             let keep = focus
                 .map(str::to_string)
-                .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
+                .or_else(|| self.row_at_cursor().map(|r| r.name.to_string()));
             return self.start_walk(keep, true, cx);
         }
         let focus = focus.map(str::to_string);
@@ -243,16 +223,11 @@ impl FilePane {
             Ok(mut items) => {
                 let keep = focus
                     .map(str::to_string)
-                    .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
+                    .or_else(|| self.row_at_cursor().map(|r| r.name.to_string()));
                 if !self.show_hidden {
                     items.retain(|r| !r.hidden);
                 }
-                let mut rows = Vec::with_capacity(items.len() + 1);
-                if let Some(parent) = self.all_rows.first().filter(|r| r.is_parent) {
-                    rows.push(parent.clone());
-                }
-                rows.extend(items);
-                self.all_rows = rows;
+                self.all_rows = items;
                 self.error = None;
                 if self.preview.load.as_ref().is_some_and(|l| l.is_dir) {
                     self.preview.load = None;
@@ -267,10 +242,14 @@ impl FilePane {
                 let found = keep
                     .as_deref()
                     .is_some_and(|k| self.rows.iter().any(|r| r.name.as_ref() == k));
-                if !found && !self.rows.is_empty() {
-                    self.cursor = old.min(self.rows.len() - 1);
-                    self.scroll
-                        .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
+                if !found {
+                    self.cursor = old
+                        .filter(|_| !self.rows.is_empty())
+                        .map(|c| c.min(self.rows.len() - 1));
+                    if self.cursor.is_some() {
+                        self.scroll
+                            .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
+                    }
                 } else if focus.is_some() {
                     self.scroll
                         .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
@@ -407,9 +386,7 @@ impl FilePane {
             return;
         };
         let target = self.path.join(row.name.as_ref());
-        if row.is_parent {
-            self.go_parent(cx);
-        } else if row.is_dir {
+        if row.is_dir {
             self.navigate(target, cx);
         } else {
             self.open_file(target, cx);
@@ -452,15 +429,8 @@ impl FilePane {
     }
 
     fn emit_tab(&self, row: &Row, dir: &Path, cx: &mut Context<Self>) {
-        let target = if row.is_parent {
-            self.parent_path()
-        } else if row.is_dir {
-            Some(dir.join(row.name.as_ref()))
-        } else {
-            None
-        };
-        if let Some(path) = target {
-            cx.emit(PaneEvent::OpenTab(path));
+        if row.is_dir {
+            cx.emit(PaneEvent::OpenTab(dir.join(row.name.as_ref())));
         }
     }
 }

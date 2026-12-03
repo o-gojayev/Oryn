@@ -37,7 +37,7 @@ fn cursor_name(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
     cx.update(|cx| {
         let pane = ws.read(cx).pane_at(0);
         let p = pane.read(cx);
-        p.rows[p.cursor].name.to_string()
+        p.row_at_cursor().unwrap().name.to_string()
     })
 }
 
