@@ -90,3 +90,16 @@ fn file_type_and_folder_icons_read_on_the_card_in_the_light_theme_for_every_acce
         }
     }
 }
+
+#[gpui_kit::test]
+fn a_grid_folder_is_drawn_in_the_light_theme(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir_all(a.join("folder")).unwrap();
+    let (window, _ws) = open(cx, &a, &b);
+    go_light(cx, window);
+    send(cx, window, crate::actions::ViewGrid);
+    let folder = bounds_of(cx, window, "grid-folder-folder");
+    let tile = bounds_of(cx, window, "row-folder");
+    assert!(folder.left() >= tile.left() && folder.right() <= tile.right());
+}
