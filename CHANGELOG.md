@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Mapped network drives on Windows (such as Z:) now show in the sidebar and on Home, named like `photos (\\nas) (Z:)` with their size and free space, and can be ejected. A drive that does not answer does not hold up the list.
+
 ### Fixed
 - Quitting no longer stops a running copy or move without a word. Quit (Cmd+Q, Ctrl+Q), the window's close button and the system close button ask first how many jobs are not finished: Keep working (Enter or Escape) lets them finish, and Quit anyway cancels the running jobs, drops the waiting ones and quits once the running ones have stopped.
 - One value in settings.json that Oryn cannot read reset every setting to its default, and the next change wrote the defaults over the file. Now only that setting falls back to its default and the others keep their values. A file that is not valid JSON opens with the defaults and is kept as settings.json.bad next to it, so the next save does not destroy it.
