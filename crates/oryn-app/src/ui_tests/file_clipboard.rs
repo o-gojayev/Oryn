@@ -338,11 +338,11 @@ fn a_cut_with_only_some_files_gone_still_names_the_missing_one(cx: &mut TestAppC
     send(cx, window, PasteItems);
     settle(cx, &ws, 1);
     assert_eq!(names_in(&b), vec!["other.txt"]);
-    let notice = notice_at(cx, &ws, 1).unwrap();
-    assert!(
-        notice.starts_with("Moved 1 item. 1 failed: notes.txt: "),
-        "{notice}"
+    assert_eq!(
+        notice_at(cx, &ws, 1).as_deref(),
+        Some("Moved 1 item. 1 failed.")
     );
+    assert!(failed_lines(cx, &ws).unwrap()[0].starts_with("notes.txt: "));
 }
 
 #[gpui_kit::test]
@@ -357,9 +357,9 @@ fn a_copy_with_a_deleted_source_is_left_to_the_job(cx: &mut TestAppContext) {
     send(cx, window, PasteItems);
     settle(cx, &ws, 1);
     assert!(names_in(&b).is_empty());
-    let notice = notice_at(cx, &ws, 1).unwrap();
-    assert!(
-        notice.starts_with("Copied 0 items. 1 failed: notes.txt: "),
-        "{notice}"
+    assert_eq!(
+        notice_at(cx, &ws, 1).as_deref(),
+        Some("Copied 0 items. 1 failed.")
     );
+    assert!(failed_lines(cx, &ws).unwrap()[0].starts_with("notes.txt: "));
 }
