@@ -1,5 +1,6 @@
 use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -9,6 +10,7 @@ use crate::format::{fmt_size, plural};
 use crate::job_queue::{drive_key, DriveKey};
 use crate::open_in::{explain, Budget, Need};
 use crate::services::fs_delete::delete_path;
+use crate::services::fs_rename::{entry_id, EntryId};
 use crate::services::fs_size::path_size;
 use crate::services::fs_transfer::sink::ProgressSink;
 use crate::services::fs_transfer::{copy, move_path, FileFailure, OverwritePolicy, TransferOut};
@@ -322,6 +324,10 @@ pub fn destination(dir: &Path, src: &Path, name: &str, policy: OverwritePolicy) 
     if policy != OverwritePolicy::KeepBoth || dst.symlink_metadata().is_err() {
         return dst;
     }
+    free_beside(dir, src, name)
+}
+
+fn free_beside(dir: &Path, src: &Path, name: &str) -> PathBuf {
     let is_dir = src.symlink_metadata().is_ok_and(|m| m.is_dir());
     dir.join(numbered_name(name, is_dir, |n| {
         dir.join(n).symlink_metadata().is_ok()
@@ -482,6 +488,31 @@ fn landings_of(src: &Path, dst: &Path) -> Vec<(PathBuf, PathBuf)> {
         .collect()
 }
 
+struct Claim {
+    existed: bool,
+    key: Option<(EntryId, String)>,
+}
+
+fn claim_of(step: &Step, kind: BatchKind) -> Claim {
+    let (Some(dir), BatchKind::Copy | BatchKind::Move) = (step.dir, kind) else {
+        return Claim {
+            existed: false,
+            key: None,
+        };
+    };
+    let target = dir.join(&step.target);
+    match target.symlink_metadata() {
+        Ok(meta) => Claim {
+            existed: true,
+            key: entry_id(&target, &meta).map(|id| (id, step.target.to_lowercase())),
+        },
+        Err(_) => Claim {
+            existed: false,
+            key: None,
+        },
+    }
+}
+
 fn moved_landings(landings: &[(PathBuf, PathBuf)], report: &mut BatchReport) {
     report.moved_over.extend(
         landings
@@ -536,7 +567,9 @@ fn run_steps(
         .store(sizes.iter().sum::<u64>().max(1), Ordering::Relaxed);
     let mut report = BatchReport::default();
     let budget = Budget::start();
-    for ((step, files), summary) in steps.iter().zip(sizes).zip(&summaries) {
+    let claims: Vec<Claim> = steps.iter().map(|step| claim_of(step, kind)).collect();
+    let mut taken: HashSet<(EntryId, String)> = HashSet::new();
+    for (((step, files), summary), claim) in steps.iter().zip(sizes).zip(&summaries).zip(&claims) {
         let (src, dest_dir) = (step.src, step.dir);
         let summary_bytes = summary.bytes;
         let bytes_before = progress.bytes_finished.load(Ordering::Relaxed);
@@ -554,7 +587,16 @@ fn run_steps(
         let mut trashed: Option<Change> = None;
         let result: Result<Option<TransferOut>, String> = match (kind, dest_dir) {
             (BatchKind::Copy | BatchKind::Move, Some(dir)) => {
-                let dst = destination(dir, src, &step.target, policy);
+                let twin = claim.key.as_ref().is_some_and(|key| taken.contains(key));
+                let made_now = !claim.existed && dir.join(&step.target).symlink_metadata().is_ok();
+                let dst = if twin || made_now {
+                    free_beside(dir, src, &step.target)
+                } else {
+                    destination(dir, src, &step.target, policy)
+                };
+                if let (false, Some(key)) = (twin, &claim.key) {
+                    taken.insert(key.clone());
+                }
                 if dst.starts_with(src) {
                     Err("can't put a folder inside itself".into())
                 } else {
@@ -563,11 +605,12 @@ fn run_steps(
                     if replaced && kind == BatchKind::Move {
                         landings = landings_of(src, &dst);
                     }
-                    if kind == BatchKind::Copy {
-                        Ok(Some(copy(progress, src, &dst, policy)))
+                    let out = if kind == BatchKind::Copy {
+                        copy(progress, src, &dst, policy)
                     } else {
-                        Ok(Some(move_path(progress, src, &dst, policy)))
-                    }
+                        move_path(progress, src, &dst, policy)
+                    };
+                    Ok(Some(out))
                 }
             }
             (BatchKind::Copy | BatchKind::Move | BatchKind::Extract, None) => {
@@ -1962,5 +2005,173 @@ mod tests {
         assert_eq!(r.failed[0].0, "Archive.zip");
         assert!(r.failed[0].1.contains("gone.txt"), "{:?}", r.failed);
         assert!(!dst.join("Archive.zip").exists());
+    }
+
+    fn write_at(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn a_twin_of_an_earlier_source_arrives_under_a_free_name_for_every_policy() {
+        for kind in [BatchKind::Copy, BatchKind::Move] {
+            for policy in [
+                OverwritePolicy::Overwrite,
+                OverwritePolicy::Skip,
+                OverwritePolicy::KeepBoth,
+                OverwritePolicy::ReplaceIfNewer,
+            ] {
+                let tmp = tempfile::tempdir().unwrap();
+                let (a, b, dst) = (
+                    tmp.path().join("a/x.txt"),
+                    tmp.path().join("b/x.txt"),
+                    tmp.path().join("dst"),
+                );
+                write_at(&a, "from a");
+                write_at(&b, "from b");
+                fs::create_dir(&dst).unwrap();
+                let report = run(kind, &[a, b], Some(&dst), policy, &Progress::default());
+                let mut texts: Vec<String> = fs::read_dir(&dst)
+                    .unwrap()
+                    .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+                    .collect();
+                texts.sort();
+                assert_eq!(texts, ["from a", "from b"], "{kind:?} {policy:?}");
+                assert_eq!(report.done, 2, "{kind:?} {policy:?}");
+                assert!(report.failed.is_empty(), "{kind:?} {policy:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_twin_of_a_replaced_entry_gets_a_number_and_the_old_entry_is_replaced_once() {
+        for (policy, first) in [
+            (OverwritePolicy::Overwrite, "from a"),
+            (OverwritePolicy::Skip, "old"),
+            (OverwritePolicy::ReplaceIfNewer, "from a"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (a, b, dst) = (
+                tmp.path().join("a/x.txt"),
+                tmp.path().join("b/x.txt"),
+                tmp.path().join("dst"),
+            );
+            write_at(&a, "from a");
+            write_at(&b, "from b");
+            write_at(&dst.join("x.txt"), "old");
+            let stamp = filetime::FileTime::from_unix_time(1_000, 0);
+            filetime::set_file_mtime(dst.join("x.txt"), stamp).unwrap();
+            let report = run(
+                BatchKind::Copy,
+                &[a, b],
+                Some(&dst),
+                policy,
+                &Progress::default(),
+            );
+            assert_eq!(
+                fs::read_to_string(dst.join("x.txt")).unwrap(),
+                first,
+                "{policy:?}"
+            );
+            let numbered: Vec<String> = fs::read_dir(&dst)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n != "x.txt")
+                .collect();
+            assert_eq!(numbered.len(), 1, "{policy:?} {numbered:?}");
+            assert_eq!(
+                fs::read_to_string(dst.join(&numbered[0])).unwrap(),
+                "from b",
+                "{policy:?}"
+            );
+            assert!(report.failed.is_empty(), "{policy:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hard_links_with_different_names_are_each_replaced() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, dst) = (
+            tmp.path().join("a/x.txt"),
+            tmp.path().join("b/y.txt"),
+            tmp.path().join("dst"),
+        );
+        write_at(&a, "from a");
+        write_at(&b, "from b");
+        write_at(&dst.join("x.txt"), "old");
+        fs::hard_link(dst.join("x.txt"), dst.join("y.txt")).unwrap();
+        let report = run(
+            BatchKind::Move,
+            &[a, b],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(fs::read_to_string(dst.join("x.txt")).unwrap(), "from a");
+        assert_eq!(fs::read_to_string(dst.join("y.txt")).unwrap(), "from b");
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), 2);
+        assert!(report.failed.is_empty());
+    }
+
+    #[test]
+    fn a_folder_twin_of_an_earlier_folder_arrives_under_a_free_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, dst) = (
+            tmp.path().join("a/sub"),
+            tmp.path().join("b/sub"),
+            tmp.path().join("dst"),
+        );
+        write_at(&a.join("1"), "from a");
+        write_at(&b.join("x"), "from b");
+        fs::create_dir(&dst).unwrap();
+        let report = run(
+            BatchKind::Copy,
+            &[a, b],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(fs::read_to_string(dst.join("sub/1")).unwrap(), "from a");
+        let second: Vec<String> = walkdir::WalkDir::new(&dst)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .map(|e| fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert!(second.contains(&"from b".to_string()), "{second:?}");
+        assert_eq!(report.done, 2);
+        assert!(report.failed.is_empty());
+    }
+
+    #[test]
+    fn ten_thousand_sources_with_one_clashing_name_all_arrive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        let mut sources: Vec<PathBuf> = (0..9_998)
+            .map(|i| {
+                let path = src.join(format!("f{i}.txt"));
+                fs::write(&path, "x").unwrap();
+                path
+            })
+            .collect();
+        write_at(&tmp.path().join("a/x.txt"), "from a");
+        write_at(&tmp.path().join("b/x.txt"), "from b");
+        sources.push(tmp.path().join("a/x.txt"));
+        sources.push(tmp.path().join("b/x.txt"));
+        let report = run(
+            BatchKind::Copy,
+            &sources,
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 10_000);
+        assert!(report.failed.is_empty());
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), 10_000);
+        assert_eq!(fs::read_to_string(dst.join("x.txt")).unwrap(), "from a");
     }
 }
