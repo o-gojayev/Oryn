@@ -5452,6 +5452,7 @@ mod scale_zoom;
 mod select_visible;
 mod settings_values;
 mod shelf;
+mod sidebar_rows;
 mod space_check;
 mod spring_folders;
 mod tab_fields;
