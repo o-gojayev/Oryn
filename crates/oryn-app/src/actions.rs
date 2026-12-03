@@ -340,15 +340,12 @@ pub(crate) fn add_layout_keys(
     bound: &Bound,
     enabled: bool,
 ) {
-    if !enabled {
-        return;
-    }
     let mut bound = bound.borrow_mut();
     let fresh = PUNCTUATION.map(|(modifier, key, make)| {
         let typed = typed_key(join(modifier, key));
         let taken = typed.chars().all(|c| c.is_ascii_alphanumeric())
             || PUNCTUATION.iter().any(|(_, other, _)| *other == typed);
-        (!taken && bound.insert(format!("{modifier}-{typed}")))
+        (enabled && !taken && bound.insert(format!("{modifier}-{typed}")))
             .then(|| make(join(modifier, &typed)))
     });
     cx.bind_keys(fresh.into_iter().flatten());
