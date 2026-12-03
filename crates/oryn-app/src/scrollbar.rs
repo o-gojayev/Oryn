@@ -135,6 +135,7 @@ impl RenderOnce for Scrollbar {
 fn paint(track: Bounds<Pixels>, scroll: Scroll, window: &mut Window) {
     let height = track.size.height.as_f32();
     let Some((top, len)) = scroll.geometry(height) else {
+        scroll.grab.set(None);
         return;
     };
     let width = px(WIDTH);

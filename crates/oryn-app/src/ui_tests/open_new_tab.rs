@@ -402,3 +402,37 @@ pub(crate) fn a_side_button_opens_and_closes_no_tab(cx: &mut TestAppContext) {
     assert_eq!(tab_paths(cx, &ws), [root.clone(), root.clone()]);
     assert_eq!(tab_at(cx, &ws), 1);
 }
+
+#[gpui_kit::test]
+pub(crate) fn the_menu_of_a_marked_folder_offers_open_in_new_tab_while_the_cursor_is_on_a_file(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, root) = tree();
+    let other = tempfile::tempdir().unwrap();
+    let (window, ws) = open(cx, &root, other.path());
+    for name in ["x", "z", "f.txt"] {
+        cursor_to(cx, &ws, name);
+        send(cx, window, ToggleMark);
+    }
+    cursor_to(cx, &ws, "f.txt");
+    right_click(cx, window, "row-x");
+    assert!(cx.update(|cx| ws.read(cx).menu_has("Open in New Tab")));
+    click(cx, window, "menu-Open in New Tab");
+    assert_eq!(
+        tab_paths(cx, &ws),
+        [root.clone(), root.join("x"), root.join("z")]
+    );
+}
+
+#[gpui_kit::test]
+pub(crate) fn the_menu_has_no_open_in_new_tab_when_only_files_are_marked(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, root) = tree();
+    let other = tempfile::tempdir().unwrap();
+    let (window, ws) = open(cx, &root, other.path());
+    cursor_to(cx, &ws, "f.txt");
+    send(cx, window, ToggleMark);
+    right_click(cx, window, "row-f.txt");
+    assert!(!cx.update(|cx| ws.read(cx).menu_has("Open in New Tab")));
+}
