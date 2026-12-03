@@ -254,6 +254,24 @@ fn a_duplicate_is_boxed_and_hovered_in_light_ink(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_duplicate_marked_for_deletion_has_a_danger_box(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let big = vec![b'x'; 2_000_000];
+    std::fs::write(a.join("copy.txt"), &big).unwrap();
+    std::fs::write(a.join("notes.txt"), &big).unwrap();
+    let (window, _ws) = open(cx, &a, &b);
+    tall(cx, window);
+    send(cx, window, crate::actions::ShowDuplicates);
+    cx.run_until_parked();
+    click(cx, window, "dup-scan");
+    click(cx, window, "dup-1");
+    assert!(fill_on(cx, window, "dup-box-1", hex(crate::theme::DANGER)));
+    click(cx, window, "dup-1");
+    assert!(!fill_on(cx, window, "dup-box-1", hex(crate::theme::DANGER)));
+}
+
+#[gpui_kit::test]
 fn a_git_log_row_has_a_light_rule_and_its_hash_reads(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();

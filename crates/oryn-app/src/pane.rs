@@ -1123,27 +1123,32 @@ impl Render for FilePane {
                 d.child(self.render_header(&p, cx))
             })
             .child(body)
-            .when(bar, |d| d.child(self.render_selection_bar(&p, cx)))
-            .when(!self.typing.buf.is_empty(), |d| {
-                d.child(self.render_type_badge(&p))
-            })
             .when_some(self.sync_side, |d, side| {
                 d.child(
                     div()
-                        .absolute()
-                        .top(px(5.0))
-                        .right(px(12.0))
-                        .debug_selector(move || format!("sync-badge-{side}"))
-                        .px(px(7.0))
-                        .py(px(1.0))
-                        .rounded(px(8.0))
-                        .bg(p.accent_soft)
-                        .border_1()
-                        .border_color(with_alpha(p.accent, 0.4))
-                        .text_size(px(10.5))
-                        .text_color(p.text_strong)
-                        .child("Synced"),
+                        .flex_none()
+                        .flex()
+                        .justify_end()
+                        .px(px(12.0))
+                        .py(px(3.0))
+                        .child(
+                            div()
+                                .debug_selector(move || format!("sync-badge-{side}"))
+                                .px(px(7.0))
+                                .py(px(1.0))
+                                .rounded(px(8.0))
+                                .bg(p.accent_soft)
+                                .border_1()
+                                .border_color(with_alpha(p.accent, 0.4))
+                                .text_size(px(10.5))
+                                .text_color(p.text_strong)
+                                .child("Synced"),
+                        ),
                 )
+            })
+            .when(bar, |d| d.child(self.render_selection_bar(&p, cx)))
+            .when(!self.typing.buf.is_empty(), |d| {
+                d.child(self.render_type_badge(&p))
             })
     }
 }

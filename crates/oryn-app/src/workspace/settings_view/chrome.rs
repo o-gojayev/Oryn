@@ -79,6 +79,7 @@ fn dialog(
         .on_click(|_, _, cx| cx.stop_propagation())
         .w(px(780.0))
         .max_w(relative(0.95))
+        .h(px(1120.0))
         .max_h(relative(0.9))
         .flex()
         .flex_col()
@@ -125,7 +126,12 @@ fn rule(p: &Palette, sel: &'static str) -> Div {
         .bg(p.ink(0.1))
 }
 
-fn sidebar(ws: &Workspace, p: &Palette, cx: &mut Context<Workspace>, searching: bool) -> Div {
+fn sidebar(
+    ws: &Workspace,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+    searching: bool,
+) -> Stateful<Div> {
     let search_box = ws.settings_search.as_ref().map(|search| {
         div()
             .debug_selector(|| "settings-search".into())
@@ -168,8 +174,11 @@ fn sidebar(ws: &Workspace, p: &Palette, cx: &mut Context<Workspace>, searching: 
             .child(s.title())
     });
     div()
+        .id("settings-sidebar")
+        .debug_selector(|| "settings-sidebar".into())
         .flex_none()
         .w(px(190.0))
+        .min_h_0()
         .flex()
         .flex_col()
         .gap(px(2.0))
@@ -178,6 +187,7 @@ fn sidebar(ws: &Workspace, p: &Palette, cx: &mut Context<Workspace>, searching: 
         .mr(px(18.0))
         .border_r_1()
         .border_color(p.ink(0.08))
+        .overflow_y_scroll()
         .children(search_box)
         .child(
             div()
@@ -284,7 +294,7 @@ fn footer(p: &Palette, cx: &mut Context<Workspace>) -> Div {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.on_accent)
                 .cursor_pointer()
-                .hover(|s| s.bg(p.accent_hover))
+                .hover(|s| s.bg(p.accent_hover).text_color(p.on_accent_hover))
                 .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx)))
                 .child("Done"),
         )

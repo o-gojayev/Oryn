@@ -25,6 +25,7 @@ pub struct Menu {
     selected: Option<usize>,
     scroll: ScrollHandle,
     focus: FocusHandle,
+    pub(super) more: bool,
     pub(super) drive: Option<PathBuf>,
     pub(super) search: Option<usize>,
     history: Option<bool>,
@@ -574,6 +575,7 @@ impl Workspace {
             selected: None,
             scroll: ScrollHandle::new(),
             focus,
+            more: false,
             drive: None,
             search: None,
             history: None,
@@ -679,6 +681,7 @@ impl Workspace {
             flat: pane.is_flat(),
         };
         self.show_menu(position, more_entries(&ctx), window, cx);
+        self.menu = self.menu.take().map(|m| Menu { more: true, ..m });
     }
 
     pub(super) fn open_type_menu(

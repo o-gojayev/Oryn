@@ -7,7 +7,7 @@ use oryn_core::empty_folders::{self, Scan, Trashed};
 
 use super::*;
 use crate::icons::icon;
-use crate::theme::palette;
+use crate::theme::{DANGER, hex, palette};
 
 const SHOWN_SKIPPED: usize = 3;
 
@@ -227,8 +227,8 @@ impl EmptyFoldersTool {
                     .justify_center()
                     .text_size(px(10.0))
                     .when(on, |d| {
-                        d.bg(hex(0xff453a))
-                            .border_color(hex(0xff453a))
+                        d.bg(hex(DANGER))
+                            .border_color(hex(DANGER))
                             .text_color(hex(0xffffff))
                             .child("\u{2713}")
                     })
