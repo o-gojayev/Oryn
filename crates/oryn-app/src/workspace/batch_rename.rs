@@ -16,7 +16,7 @@ use oryn_core::undo::Change;
 use super::Workspace;
 use super::jobs::items;
 use crate::actions::*;
-use crate::theme::{Palette, black_alpha, hex, white_alpha, with_alpha};
+use crate::theme::{Palette, black_alpha, with_alpha};
 
 pub struct BatchRename {
     dir: PathBuf,
@@ -251,9 +251,9 @@ impl Workspace {
                 .h(px(30.0))
                 .px(px(10.0))
                 .rounded(px(6.0))
-                .bg(white_alpha(0.07))
+                .bg(p.ink(0.07))
                 .border_1()
-                .border_color(white_alpha(0.14))
+                .border_color(p.ink(0.14))
                 .child(
                     Input::new(state)
                         .appearance(false)
@@ -275,7 +275,7 @@ impl Workspace {
                 .cursor_pointer()
                 .text_color(if on { p.on_accent } else { p.text_secondary })
                 .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
+                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
                 .child(text)
         };
         let group = || {
@@ -284,8 +284,8 @@ impl Workspace {
                 .rounded(px(6.0))
                 .overflow_hidden()
                 .border_1()
-                .border_color(white_alpha(0.12))
-                .bg(white_alpha(0.04))
+                .border_color(p.ink(0.12))
+                .bg(p.ink(0.04))
         };
         let row = |l: &'static str| div().flex().items_center().gap(px(10.0)).child(label(l));
 
@@ -317,7 +317,7 @@ impl Workspace {
                         .items_center()
                         .rounded(px(5.0))
                         .cursor_pointer()
-                        .hover(|s| s.bg(white_alpha(0.1)))
+                        .hover(|s| s.bg(p.ink(0.1)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(b) = &mut this.batch {
                                 delta(b, -1);
@@ -345,7 +345,7 @@ impl Workspace {
                         .items_center()
                         .rounded(px(5.0))
                         .cursor_pointer()
-                        .hover(|s| s.bg(white_alpha(0.1)))
+                        .hover(|s| s.bg(p.ink(0.1)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if let Some(b) = &mut this.batch {
                                 delta(b, 1);
@@ -364,7 +364,7 @@ impl Workspace {
                 .gap(px(8.0))
                 .h(px(24.0))
                 .px(px(10.0))
-                .when(i % 2 == 1, |d| d.bg(white_alpha(0.025)))
+                .when(i % 2 == 1, |d| d.bg(p.ink(0.025)))
                 .text_size(px(12.0))
                 .child(
                     div()
@@ -381,7 +381,7 @@ impl Workspace {
                         .min_w_0()
                         .truncate()
                         .text_color(if x.problem.is_some() {
-                            hex(0xff6961)
+                            p.tone(0xff6961)
                         } else if changed {
                             p.text_strong
                         } else {
@@ -433,9 +433,9 @@ impl Workspace {
                         .py(px(20.0))
                         .px(px(24.0))
                         .rounded(px(14.0))
-                        .bg(hex(0x242428).opacity(0.97))
+                        .bg(p.card.opacity(0.97))
                         .border_1()
-                        .border_color(white_alpha(0.12))
+                        .border_color(p.ink(0.12))
                         .shadow(vec![BoxShadow {
                             color: black_alpha(0.75),
                             offset: point(px(0.0), px(28.0)),
@@ -527,7 +527,7 @@ impl Workspace {
                                 .overflow_y_scroll()
                                 .rounded(px(8.0))
                                 .border_1()
-                                .border_color(white_alpha(0.08))
+                                .border_color(p.ink(0.08))
                                 .bg(black_alpha(0.15))
                                 .py(px(4.0))
                                 .children(preview),
@@ -545,7 +545,7 @@ impl Workspace {
                                         .debug_selector(|| "batch-status".to_string())
                                         .text_size(px(12.0))
                                         .text_color(if problems > 0 || b.error.is_some() {
-                                            hex(0xff6961)
+                                            p.tone(0xff6961)
                                         } else {
                                             p.text_muted
                                         })
@@ -571,12 +571,12 @@ impl Workspace {
                                         .items_center()
                                         .rounded(px(6.0))
                                         .text_size(px(13.0))
-                                        .bg(white_alpha(0.08))
+                                        .bg(p.ink(0.08))
                                         .border_1()
-                                        .border_color(white_alpha(0.1))
-                                        .text_color(hex(0xd1d1d6))
+                                        .border_color(p.ink(0.1))
+                                        .text_color(p.text_sidebar)
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(white_alpha(0.14)))
+                                        .hover(|s| s.bg(p.ink(0.14)))
                                         .on_click(
                                             cx.listener(|this, _, w, cx| this.close_batch(w, cx)),
                                         )

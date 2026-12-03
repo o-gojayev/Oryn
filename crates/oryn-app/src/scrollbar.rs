@@ -4,14 +4,13 @@ use std::rc::Rc;
 use gpui_kit::*;
 
 use crate::scale::px;
-use crate::theme::white_alpha;
 
 const MIN_THUMB: f32 = 28.0;
 const LINE: f32 = 40.0;
 const WIDTH: f32 = 6.0;
 
-pub fn thumb_color() -> Hsla {
-    white_alpha(0.3)
+pub fn thumb_color(dark: bool) -> Hsla {
+    crate::theme::ink(dark, 0.3)
 }
 
 #[derive(Clone, Copy)]
@@ -125,14 +124,16 @@ impl RenderOnce for Scrollbar {
             .child(
                 canvas(
                     |_, _, _| {},
-                    move |track, _, window, _| paint(track, scroll, window),
+                    move |track, _, window, cx| {
+                        paint(track, scroll, window, crate::theme::is_dark(cx))
+                    },
                 )
                 .size_full(),
             )
     }
 }
 
-fn paint(track: Bounds<Pixels>, scroll: Scroll, window: &mut Window) {
+fn paint(track: Bounds<Pixels>, scroll: Scroll, window: &mut Window, dark: bool) {
     let height = track.size.height.as_f32();
     let Some((top, len)) = scroll.geometry(height) else {
         scroll.grab.set(None);
@@ -146,7 +147,7 @@ fn paint(track: Bounds<Pixels>, scroll: Scroll, window: &mut Window) {
         ),
         size: size(width, gpui_kit::px(len)),
     };
-    window.paint_quad(fill(bar, thumb_color()).corner_radii(width / 2.0));
+    window.paint_quad(fill(bar, thumb_color(dark)).corner_radii(width / 2.0));
     let down = scroll.clone();
     window.on_mouse_event(move |ev: &MouseDownEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble

@@ -4,7 +4,7 @@ use gpui_kit::*;
 use crate::scale::px;
 
 use oryn_core::media_columns::MediaColumn;
-use oryn_core::settings::UI_SCALES;
+use oryn_core::settings::{ThemeChoice, UI_SCALES};
 use oryn_core::spring::Delay;
 use oryn_core::ui::arrange::FoldersOnTop;
 
@@ -12,7 +12,7 @@ use super::Workspace;
 use crate::actions::*;
 use crate::pane::ViewMode;
 use crate::scrollbar::{Scroll, Scrollbar, Step};
-use crate::theme::{OrynTheme, Palette, TRAYS, black_alpha, hex, white_alpha, with_alpha};
+use crate::theme::{OrynTheme, Palette, TRAYS, black_alpha, hex, with_alpha};
 
 #[derive(Clone, Copy)]
 enum Toggle {
@@ -249,7 +249,25 @@ impl Workspace {
     }
 
     fn pick_tray(&mut self, tray: usize, cx: &mut Context<Self>) {
-        cx.set_global(OrynTheme { tray });
+        cx.update_global::<OrynTheme, _>(|t, _| t.tray = tray);
+        cx.refresh_windows();
+        self.persist(cx);
+    }
+
+    fn step_theme(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        const ORDER: [ThemeChoice; 3] =
+            [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System];
+        let current = ORDER
+            .iter()
+            .position(|c| *c == self.settings.theme)
+            .unwrap_or(1) as isize;
+        let next = (current + step).clamp(0, ORDER.len() as isize - 1) as usize;
+        window.focus(&self.theme_focus[next], cx);
+        self.pick_theme(ORDER[next], cx);
+    }
+
+    fn pick_theme(&mut self, choice: ThemeChoice, cx: &mut Context<Self>) {
+        cx.update_global::<OrynTheme, _>(|t, _| t.choice = choice);
         cx.refresh_windows();
         self.persist(cx);
     }
@@ -299,13 +317,47 @@ impl Workspace {
                 .debug_selector(move || sel.into())
                 .flex_none()
                 .h(px(1.0))
-                .bg(white_alpha(0.1))
+                .bg(p.ink(0.1))
         };
+        let theme_choice = self.settings.theme;
+        let theme_modes = [
+            (ThemeChoice::Light, "Light"),
+            (ThemeChoice::Dark, "Dark"),
+            (ThemeChoice::System, "System"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (choice, label))| {
+            let on = theme_choice == choice;
+            div()
+                .id(("theme", ix))
+                .debug_selector(move || format!("theme-{}", label.to_lowercase()))
+                .track_focus(&self.theme_focus[ix])
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_selected(on)
+                .flex_1()
+                .flex()
+                .justify_center()
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .text_color(if on { p.on_accent } else { p.text })
+                .when(on, |d| d.bg(p.accent))
+                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    w.focus(&this.theme_focus[ix], cx);
+                    this.pick_theme(choice, cx)
+                }))
+                .child(label)
+        });
         let swatches = TRAYS.iter().enumerate().map(|(ix, tray)| {
             let on = ix == current;
             let c = hex(tray.accent);
             div()
                 .id(("tray", ix))
+                .debug_selector(move || format!("tray-{ix}"))
                 .role(Role::RadioButton)
                 .aria_label(tray.name)
                 .aria_selected(on)
@@ -365,7 +417,7 @@ impl Workspace {
                 .cursor_pointer()
                 .text_color(if on { p.on_accent } else { p.text })
                 .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
+                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
                 .on_click(cx.listener(move |this, _, w, cx| this.pick_view(mode, w, cx)))
                 .child(label)
         });
@@ -392,7 +444,7 @@ impl Workspace {
                 .cursor_pointer()
                 .text_color(if on { p.on_accent } else { p.text })
                 .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
+                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_folders_on_top(mode, cx)))
                 .child(label)
         });
@@ -413,7 +465,7 @@ impl Workspace {
                 .cursor_pointer()
                 .text_color(if on { p.on_accent } else { p.text })
                 .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
+                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
                 .on_click(cx.listener(move |this, _, w, cx| this.pick_scale(percent, w, cx)))
                 .child(format!("{percent}%"))
         });
@@ -435,7 +487,7 @@ impl Workspace {
                 .text_size(px(12.5))
                 .text_color(if on { p.on_accent } else { p.text })
                 .when(on, |d| d.bg(p.accent))
-                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
+                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
                 .when(spring_on, |d| {
                     d.cursor_pointer().on_click(
                         cx.listener(move |this, _, _, cx| this.set_spring(true, delay, cx)),
@@ -459,7 +511,7 @@ impl Workspace {
                     .p(px(2.0))
                     .gap(px(2.0))
                     .rounded(px(8.0))
-                    .bg(white_alpha(0.06))
+                    .bg(p.ink(0.06))
                     .children(delays),
             )
             .child(
@@ -517,7 +569,7 @@ impl Workspace {
                             .rounded_full()
                             .flex()
                             .when(on, |d| d.justify_end().bg(p.accent))
-                            .when(!on, |d| d.bg(white_alpha(0.16)))
+                            .when(!on, |d| d.bg(p.ink(0.16)))
                             .child(div().size(px(16.0)).rounded_full().bg(hex(0xffffff))),
                     )
             })
@@ -597,9 +649,9 @@ impl Workspace {
                         .py(px(20.0))
                         .px(px(24.0))
                         .rounded(px(14.0))
-                        .bg(hex(0x242428).opacity(0.97))
+                        .bg(p.card.opacity(0.97))
                         .border_1()
-                        .border_color(white_alpha(0.12))
+                        .border_color(p.ink(0.12))
                         .shadow(vec![BoxShadow {
                             color: black_alpha(0.75),
                             offset: point(px(0.0), px(28.0)),
@@ -636,7 +688,28 @@ impl Workspace {
                                 .pt(px(4.0))
                                 .pb(px(4.0))
                                 .overflow_y_scroll()
-                        .child(section("Accent").mt(px(0.0)))
+                        .child(section("Theme").mt(px(0.0)))
+                        .child(
+                            div()
+                                .id("theme-group")
+                                .debug_selector(|| "theme-group".into())
+                                .key_context("ThemeGroup")
+                                .on_action(cx.listener(|this, _: &PickThemeBefore, w, cx| {
+                                    this.step_theme(-1, w, cx)
+                                }))
+                                .on_action(cx.listener(|this, _: &PickThemeAfter, w, cx| {
+                                    this.step_theme(1, w, cx)
+                                }))
+                                .role(Role::RadioGroup)
+                                .aria_label("Theme")
+                                .flex()
+                                .p(px(2.0))
+                                .gap(px(2.0))
+                                .rounded(px(8.0))
+                                .bg(p.ink(0.06))
+                                .children(theme_modes),
+                        )
+                        .child(section("Accent"))
                         .child(
                             div()
                                 .debug_selector(|| "settings-accent".into())
@@ -651,7 +724,7 @@ impl Workspace {
                                 .p(px(2.0))
                                 .gap(px(2.0))
                                 .rounded(px(8.0))
-                                .bg(white_alpha(0.06))
+                                .bg(p.ink(0.06))
                                 .children(views),
                         )
                         .child(section("Interface scale"))
@@ -661,7 +734,7 @@ impl Workspace {
                                 .p(px(2.0))
                                 .gap(px(2.0))
                                 .rounded(px(8.0))
-                                .bg(white_alpha(0.06))
+                                .bg(p.ink(0.06))
                                 .children(scales),
                         )
                         .child(section("Folders on top"))
@@ -671,7 +744,7 @@ impl Workspace {
                                 .p(px(2.0))
                                 .gap(px(2.0))
                                 .rounded(px(8.0))
-                                .bg(white_alpha(0.06))
+                                .bg(p.ink(0.06))
                                 .children(folder_modes),
                         )
                         .child(

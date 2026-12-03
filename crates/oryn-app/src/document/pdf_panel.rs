@@ -14,7 +14,7 @@ use parking_lot::Mutex;
 
 use super::DocumentServices;
 use crate::media::Load;
-use crate::theme::{black_alpha, hex, palette, white_alpha};
+use crate::theme::{Palette, black_alpha, hex, palette};
 
 pub const PAGE_WIDTH: u32 = 1400;
 const NEARBY: usize = 2;
@@ -194,7 +194,7 @@ impl PdfPanel {
         self.visible.lock().start + 1
     }
 
-    fn page(&self, index: usize, ratio: f32) -> AnyElement {
+    fn page(&self, index: usize, ratio: f32, p: &Palette) -> AnyElement {
         let content = match self.slots.get(&index) {
             Some(Slot::Ready(image)) => img(image.clone())
                 .size_full()
@@ -224,12 +224,12 @@ impl PdfPanel {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .bg(white_alpha(0.04))
+                    .bg(p.ink(0.04))
                     .text_size(px(12.0))
                     .rounded(px(3.0))
                     .overflow_hidden()
                     .border_1()
-                    .border_color(white_alpha(0.08))
+                    .border_color(p.ink(0.08))
                     .shadow(vec![BoxShadow {
                         color: black_alpha(0.45),
                         offset: point(px(0.0), px(6.0)),
@@ -285,7 +285,8 @@ impl Render for PdfPanel {
                     count,
                     cx.processor(move |this, range: Range<usize>, window, cx| {
                         this.note(range.clone(), window, cx);
-                        range.map(|i| this.page(i, ratio)).collect()
+                        let p = palette(cx);
+                        range.map(|i| this.page(i, ratio, &p)).collect()
                     }),
                 )
                 .flex_1()
@@ -299,7 +300,7 @@ impl Render for PdfPanel {
                     .text_size(px(11.5))
                     .text_color(p.text_muted)
                     .border_t_1()
-                    .border_color(white_alpha(0.06))
+                    .border_color(p.ink(0.06))
                     .child(format!(
                         "Page {} of {count}",
                         self.current_page().min(count)

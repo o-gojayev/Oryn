@@ -15,7 +15,7 @@ use parking_lot::Mutex;
 use super::Workspace;
 use super::watch::Collect;
 use crate::icons::icon;
-use crate::theme::{Palette, black_alpha, hex, white_alpha};
+use crate::theme::{Palette, black_alpha};
 
 const LIMIT: usize = 50;
 const POLL: Duration = Duration::from_millis(200);
@@ -365,7 +365,7 @@ impl Workspace {
                         .cursor_pointer()
                         .text_color(if on { p.on_accent } else { p.text })
                         .when(on, |d| d.bg(p.accent))
-                        .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.06))))
+                        .when(!on, |d| d.hover(|s| s.bg(p.ink(0.06))))
                         .on_click(
                             cx.listener(move |this, _, w, cx| this.open_instant_row(i, w, cx)),
                         )
@@ -398,9 +398,9 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .rounded(px(10.0))
-                    .bg(hex(0x1e1e22).opacity(0.98))
+                    .bg(p.panel.opacity(0.98))
                     .border_1()
-                    .border_color(white_alpha(0.12))
+                    .border_color(p.ink(0.12))
                     .shadow(vec![BoxShadow {
                         color: black_alpha(0.5),
                         offset: point(px(0.0), px(12.0)),

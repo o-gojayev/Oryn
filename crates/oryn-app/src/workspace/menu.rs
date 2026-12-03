@@ -15,7 +15,7 @@ use super::Workspace;
 use crate::actions::*;
 use crate::icons::icon;
 use crate::pane::{FilePane, PaneEvent, ViewMode};
-use crate::theme::{Palette, black_alpha, hex, white_alpha, with_alpha};
+use crate::theme::{Palette, black_alpha, with_alpha};
 use oryn_core::ui::arrange::SortField;
 
 pub struct Menu {
@@ -907,7 +907,7 @@ impl Workspace {
                     .h(px(1.0))
                     .my(px(4.0))
                     .mx(px(6.0))
-                    .bg(white_alpha(0.08))
+                    .bg(p.ink(0.08))
                     .into_any_element(),
                 Entry::Folder {
                     name,
@@ -937,8 +937,8 @@ impl Workspace {
                         .when(missing, |d| d.opacity(0.4))
                         .when(!missing, |d| {
                             d.cursor_pointer()
-                                .when(selected, |d| d.bg(white_alpha(0.08)))
-                                .hover(|s| s.bg(white_alpha(0.08)))
+                                .when(selected, |d| d.bg(p.ink(0.08)))
+                                .hover(|s| s.bg(p.ink(0.08)))
                                 .on_mouse_move(cx.listener(move |this, _, _, cx| {
                                     if let Some(m) = &mut this.menu
                                         && m.selected != Some(ix)
@@ -972,8 +972,12 @@ impl Workspace {
                     ..
                 } => {
                     let selected = menu.selected == Some(ix);
-                    let hot = if *danger { hex(0xff6961) } else { p.accent };
-                    let base = if *danger { hex(0xff6961) } else { p.text };
+                    let hot = if *danger {
+                        p.tone(0xff6961)
+                    } else {
+                        p.accent_text
+                    };
+                    let base = if *danger { p.tone(0xff6961) } else { p.text };
                     div()
                         .id(("menu-item", ix))
                         .debug_selector(|| format!("menu-{label}"))
@@ -988,8 +992,8 @@ impl Workspace {
                         .text_size(px(12.5))
                         .text_color(if selected { hot } else { base })
                         .cursor_pointer()
-                        .when(selected, |d| d.bg(white_alpha(0.08)))
-                        .hover(move |s| s.bg(white_alpha(0.08)).text_color(hot))
+                        .when(selected, |d| d.bg(p.ink(0.08)))
+                        .hover(move |s| s.bg(p.ink(0.08)).text_color(hot))
                         .on_mouse_move(cx.listener(move |this, _, _, cx| {
                             if let Some(m) = &mut this.menu
                                 && m.selected != Some(ix)
@@ -1058,7 +1062,7 @@ impl Workspace {
                                 .flex()
                                 .flex_col()
                                 .rounded(px(10.0))
-                                .bg(hex(0x1e1e22).opacity(0.97))
+                                .bg(p.panel.opacity(0.97))
                                 .border_1()
                                 .border_color(with_alpha(p.accent, 0.15))
                                 .shadow(vec![BoxShadow {

@@ -31,12 +31,13 @@ fn scroll_body(cx: &mut TestAppContext, window: AnyWindowHandle, lines: f32) {
 
 fn scrolled(cx: &mut TestAppContext, window: AnyWindowHandle) -> f32 {
     let body = bounds_of(cx, window, "settings-body");
-    let first = bounds_of(cx, window, "settings-accent");
+    let first = bounds_of(cx, window, "theme-group");
     (body.top() + px(REST) - first.top()).as_f32()
 }
 
 fn thumbs(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(f32, f32)> {
-    let color = gpui_kit::Background::from(crate::scrollbar::thumb_color());
+    let dark = cx.update(|cx| crate::theme::is_dark(cx));
+    let color = gpui_kit::Background::from(crate::scrollbar::thumb_color(dark));
     let mut found: Vec<(f32, f32)> = cx
         .update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -125,7 +126,7 @@ fn scrolled_rows_end_at_a_line_below_the_title_and_above_the_footer(cx: &mut Tes
     let body = bounds_of(cx, window, "settings-body");
     let bottom = bounds_of(cx, window, "settings-rule-bottom");
     let done = bounds_of(cx, window, "btn-settings-done");
-    let first = bounds_of(cx, window, "settings-accent");
+    let first = bounds_of(cx, window, "theme-group");
     assert!(title.size.height > px(30.0), "{title:?}");
     assert!(top.top() >= title.bottom(), "{title:?} {top:?}");
     assert!(body.top() >= top.bottom(), "{top:?} {body:?}");

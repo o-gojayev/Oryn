@@ -197,18 +197,18 @@ impl Workspace {
                             div()
                                 .flex()
                                 .gap(px(6.0))
-                                .child(shelf_button("shelf-copy", "Copy Here").on_click(
+                                .child(shelf_button(p, "shelf-copy", "Copy Here").on_click(
                                     cx.listener(|this, _, w, cx| {
                                         this.copy_shelf_here(&CopyShelfHere, w, cx)
                                     }),
                                 ))
-                                .child(shelf_button("shelf-move", "Move Here").on_click(
+                                .child(shelf_button(p, "shelf-move", "Move Here").on_click(
                                     cx.listener(|this, _, w, cx| {
                                         this.move_shelf_here(&MoveShelfHere, w, cx)
                                     }),
                                 ))
                                 .child(
-                                    shelf_button("shelf-clear", "Clear").on_click(
+                                    shelf_button(p, "shelf-clear", "Clear").on_click(
                                         cx.listener(|this, _, _, cx| this.shelf_clear(cx)),
                                     ),
                                 ),
@@ -261,7 +261,7 @@ impl Workspace {
             .px(px(8.0))
             .py(px(6.0))
             .rounded(px(6.0))
-            .hover(|s| s.bg(white_alpha(0.05)))
+            .hover(|s| s.bg(p.ink(0.05)))
             .when(missing, |d| d.opacity(0.7))
             .on_drag(drag, crate::pane::FilePane::drag_preview)
             .external_drag_payload(|item: &DragItem, _, _| item.offered())
@@ -295,13 +295,14 @@ impl Workspace {
                         .py(px(1.0))
                         .rounded(px(4.0))
                         .text_size(px(10.5))
-                        .bg(white_alpha(0.08))
+                        .bg(p.ink(0.08))
                         .text_color(p.text_muted)
                         .child("Missing"),
                 )
             })
             .child(
                 row_button(
+                    p,
                     ("shelf-reveal", i),
                     format!("shelf-reveal-{i}"),
                     "folder-open",
@@ -310,7 +311,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, _, cx| this.shelf_reveal(&reveal_path, cx))),
             )
             .child(
-                row_button(("shelf-remove", i), format!("shelf-remove-{i}"), "x")
+                row_button(p, ("shelf-remove", i), format!("shelf-remove-{i}"), "x")
                     .aria_label("Remove from Shelf")
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.shelf_remove(&remove_path, cx)),
@@ -320,7 +321,7 @@ impl Workspace {
     }
 }
 
-fn shelf_button(id: &'static str, label: &'static str) -> Stateful<Div> {
+fn shelf_button(p: &Palette, id: &'static str, label: &'static str) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(|| id.to_string())
@@ -330,16 +331,17 @@ fn shelf_button(id: &'static str, label: &'static str) -> Stateful<Div> {
         .py(px(4.0))
         .rounded(px(6.0))
         .text_size(px(12.0))
-        .bg(white_alpha(0.08))
+        .bg(p.ink(0.08))
         .border_1()
-        .border_color(white_alpha(0.1))
-        .text_color(hex(0xd1d1d6))
+        .border_color(p.ink(0.1))
+        .text_color(p.text_sidebar)
         .cursor_pointer()
-        .hover(|s| s.bg(white_alpha(0.14)))
+        .hover(|s| s.bg(p.ink(0.14)))
         .child(label)
 }
 
 fn row_button(
+    p: &Palette,
     id: (&'static str, usize),
     selector: String,
     icon_name: &'static str,
@@ -355,6 +357,6 @@ fn row_button(
         .size(px(22.0))
         .rounded(px(4.0))
         .cursor_pointer()
-        .hover(|s| s.bg(white_alpha(0.1)))
-        .child(icon(icon_name, 13.0, hex(0x9a9aa2)))
+        .hover(|s| s.bg(p.ink(0.1)))
+        .child(icon(icon_name, 13.0, p.icon_soft))
 }

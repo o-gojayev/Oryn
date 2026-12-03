@@ -25,7 +25,7 @@ use oryn_core::undo::Change;
 
 use super::Workspace;
 use crate::actions::*;
-use crate::theme::{Palette, black_alpha, hex, white_alpha, with_alpha};
+use crate::theme::{Palette, black_alpha, hex, with_alpha};
 
 pub enum Dialog {
     Mask {
@@ -1158,11 +1158,11 @@ impl Workspace {
                         .hover(move |s| s.bg(hover))
                 })
                 .when(tone == Tone::Plain, |d| {
-                    d.bg(white_alpha(0.08))
+                    d.bg(p.ink(0.08))
                         .border_1()
-                        .border_color(white_alpha(0.1))
-                        .text_color(hex(0xd1d1d6))
-                        .hover(|s| s.bg(white_alpha(0.14)).text_color(p.text_strong))
+                        .border_color(p.ink(0.1))
+                        .text_color(p.text_sidebar)
+                        .hover(|s| s.bg(p.ink(0.14)).text_color(p.text_strong))
                 })
                 .child(label)
         };
@@ -1220,9 +1220,9 @@ impl Workspace {
                         .py(px(20.0))
                         .px(px(24.0))
                         .rounded(px(14.0))
-                        .bg(hex(0x242428).opacity(0.97))
+                        .bg(p.card.opacity(0.97))
                         .border_1()
-                        .border_color(white_alpha(0.12))
+                        .border_color(p.ink(0.12))
                         .shadow(vec![BoxShadow {
                             color: black_alpha(0.75),
                             offset: point(px(0.0), px(28.0)),
@@ -1263,9 +1263,9 @@ impl Workspace {
                                         .gap(px(6.0))
                                         .p(px(12.0))
                                         .rounded(px(8.0))
-                                        .bg(white_alpha(0.04))
+                                        .bg(p.ink(0.04))
                                         .border_1()
-                                        .border_color(white_alpha(0.08))
+                                        .border_color(p.ink(0.08))
                                         .text_size(px(12.5))
                                         .children(rows.into_iter().map(|(k, v)| {
                                             div()
@@ -1298,7 +1298,7 @@ impl Workspace {
                                     .h(px(34.0))
                                     .px(px(12.0))
                                     .rounded(px(8.0))
-                                    .bg(white_alpha(0.1))
+                                    .bg(p.ink(0.1))
                                     .border_1()
                                     .border_color(p.accent)
                                     .shadow(vec![BoxShadow {
@@ -1342,7 +1342,7 @@ impl Workspace {
                                 .cursor_pointer()
                                 .text_color(if on { p.on_accent } else { p.text })
                                 .when(on, |d| d.bg(p.accent))
-                                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.06))))
+                                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.06))))
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     this.goto_sel = Some(i);
                                     this.choose(Choice::Confirm, w, cx);
@@ -1367,7 +1367,7 @@ impl Workspace {
                                 .mt(px(4.0))
                                 .text_size(px(12.0))
                                 .line_height(px(18.0))
-                                .text_color(hex(0xff6961))
+                                .text_color(p.tone(0xff6961))
                                 .children(self.dialog_error.clone().map(|error| {
                                     div()
                                         .debug_selector(|| "dialog-error-text".to_string())
@@ -1425,7 +1425,7 @@ fn mark(selector: String, text: &'static str, p: &Palette) -> Div {
         .text_size(px(10.5))
         .font_weight(FontWeight::SEMIBOLD)
         .bg(with_alpha(p.accent, 0.2))
-        .text_color(p.accent)
+        .text_color(p.accent_text)
         .child(text)
 }
 
@@ -1503,9 +1503,9 @@ fn clash_column(prefix: &str, side: Side, clash: &Clash, p: &Palette) -> Div {
         .min_w_0()
         .p(px(12.0))
         .rounded(px(8.0))
-        .bg(white_alpha(0.04))
+        .bg(p.ink(0.04))
         .border_1()
-        .border_color(white_alpha(0.08))
+        .border_color(p.ink(0.08))
         .child(
             div()
                 .flex()
@@ -1608,9 +1608,9 @@ fn clash_body(found: &Conflicts, p: &Palette) -> AnyElement {
         .flex_col()
         .p(px(12.0))
         .rounded(px(8.0))
-        .bg(white_alpha(0.04))
+        .bg(p.ink(0.04))
         .border_1()
-        .border_color(white_alpha(0.08))
+        .border_color(p.ink(0.08))
         .child(
             div()
                 .flex()

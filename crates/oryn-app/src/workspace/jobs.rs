@@ -23,7 +23,7 @@ use super::Workspace;
 use super::dialog::Dialog;
 use super::extras::SERVER_FOLDER_NO_CHANGES;
 use crate::actions::*;
-use crate::theme::{Palette, black_alpha, hex, white_alpha};
+use crate::theme::{Palette, black_alpha};
 
 const SERVER_BETWEEN_COPY: &str = "Copying between server folders is not supported yet.";
 const SERVER_ARCHIVE_UPLOAD: &str = "Extract the files first to copy them to a server.";
@@ -331,7 +331,7 @@ fn job_selector(index: usize, suffix: &str) -> String {
     }
 }
 
-fn pill(id: String, label: &'static str, dim: bool) -> Stateful<Div> {
+fn pill(p: &Palette, id: String, label: &'static str, dim: bool) -> Stateful<Div> {
     let selector = id.clone();
     div()
         .id(SharedString::from(id))
@@ -342,12 +342,12 @@ fn pill(id: String, label: &'static str, dim: bool) -> Stateful<Div> {
         .py(px(3.0))
         .rounded(px(6.0))
         .text_size(px(12.0))
-        .bg(white_alpha(0.08))
+        .bg(p.ink(0.08))
         .border_1()
-        .border_color(white_alpha(0.1))
-        .text_color(hex(0xd1d1d6))
+        .border_color(p.ink(0.1))
+        .text_color(p.text_sidebar)
         .cursor_pointer()
-        .hover(|s| s.bg(white_alpha(0.14)))
+        .hover(|s| s.bg(p.ink(0.14)))
         .when(dim, |d| d.opacity(0.5))
         .child(label)
 }
@@ -1148,9 +1148,9 @@ impl Workspace {
                 .flex_col()
                 .gap(px(12.0))
                 .rounded(px(12.0))
-                .bg(hex(0x242428).opacity(0.97))
+                .bg(p.card.opacity(0.97))
                 .border_1()
-                .border_color(white_alpha(0.12))
+                .border_color(p.ink(0.12))
                 .shadow(vec![BoxShadow {
                     color: black_alpha(0.6),
                     offset: point(px(0.0), px(12.0)),
@@ -1236,7 +1236,7 @@ impl Workspace {
                     .h(px(6.0))
                     .w_full()
                     .rounded_full()
-                    .bg(white_alpha(0.08))
+                    .bg(p.ink(0.08))
                     .overflow_hidden()
                     .child(
                         div()
@@ -1261,6 +1261,7 @@ impl Workspace {
                     )
                     .child(
                         pill(
+                            p,
                             name("pause"),
                             if paused { "Resume" } else { "Pause" },
                             false,
@@ -1278,6 +1279,7 @@ impl Workspace {
                     )
                     .child(
                         pill(
+                            p,
                             name("cancel"),
                             if cancelling { "Cancelling" } else { "Cancel" },
                             cancelling,
@@ -1328,7 +1330,7 @@ impl Workspace {
                     .child(queue_text(queued)),
             )
             .child(
-                pill(format!("queue-up-{i}"), "Up", i == 0).on_click(cx.listener(
+                pill(p, format!("queue-up-{i}"), "Up", i == 0).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.queue.move_up(id);
                         cx.notify();
@@ -1336,7 +1338,7 @@ impl Workspace {
                 )),
             )
             .child(
-                pill(format!("queue-down-{i}"), "Down", i + 1 == count).on_click(cx.listener(
+                pill(p, format!("queue-down-{i}"), "Down", i + 1 == count).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.queue.move_down(id);
                         cx.notify();
@@ -1344,7 +1346,7 @@ impl Workspace {
                 )),
             )
             .child(
-                pill(format!("queue-cancel-{i}"), "Cancel", false).on_click(cx.listener(
+                pill(p, format!("queue-cancel-{i}"), "Cancel", false).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.queue.cancel(id);
                         cx.notify();
@@ -1399,9 +1401,9 @@ impl Workspace {
             .flex_col()
             .gap(px(8.0))
             .rounded(px(12.0))
-            .bg(hex(0x242428).opacity(0.97))
+            .bg(p.card.opacity(0.97))
             .border_1()
-            .border_color(white_alpha(0.12))
+            .border_color(p.ink(0.12))
             .shadow(vec![BoxShadow {
                 color: black_alpha(0.6),
                 offset: point(px(0.0), px(12.0)),
@@ -1438,13 +1440,13 @@ impl Workspace {
                     .gap(px(8.0))
                     .when(!failed.retry.is_empty(), |d| {
                         d.child(
-                            pill(name("job-retry"), "Retry", false).on_click(
+                            pill(p, name("job-retry"), "Retry", false).on_click(
                                 cx.listener(move |this, _, _, cx| this.retry_failed(id, cx)),
                             ),
                         )
                     })
                     .child(
-                        pill(name("job-skip-failed"), "Skip", false)
+                        pill(p, name("job-skip-failed"), "Skip", false)
                             .on_click(cx.listener(move |this, _, _, cx| this.skip_failed(id, cx))),
                     ),
             )
