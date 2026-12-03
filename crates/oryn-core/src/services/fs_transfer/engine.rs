@@ -1137,10 +1137,10 @@ mod tests {
             wrote: true,
             error: std::io::Error::other("disk full"),
         };
-        match next_after_system_copy(failed) {
-            Next::Fail(error) => assert_eq!(error.to_string(), "disk full"),
-            _ => panic!("a failure after bytes must be an error"),
-        }
+        assert!(matches!(
+            next_after_system_copy(failed),
+            Next::Fail(error) if error.to_string() == "disk full"
+        ));
     }
 
     #[cfg(windows)]
