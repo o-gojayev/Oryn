@@ -173,6 +173,14 @@ impl Focusable for ReplaceTool {
     }
 }
 
+pub(crate) fn skipped_dim(on: bool, dark: bool) -> (f32, f32) {
+    match (on, dark) {
+        (true, _) => (1.0, 1.0),
+        (false, true) => (0.45, 1.0),
+        (false, false) => (1.0, 0.45),
+    }
+}
+
 impl Render for ReplaceTool {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
@@ -191,6 +199,7 @@ impl Render for ReplaceTool {
                 .unwrap_or_default();
             let path = h.path.clone();
             let reveal = h.path.clone();
+            let (card_dim, header_dim) = skipped_dim(on, p.dark);
             div()
                 .flex()
                 .flex_col()
@@ -198,10 +207,12 @@ impl Render for ReplaceTool {
                 .p(px(10.0))
                 .border_b_1()
                 .border_color(p.ink(0.06))
-                .when(!on, |d| d.opacity(0.45))
+                .opacity(card_dim)
                 .child(
                     div()
                         .id(("rep-file", i))
+                        .debug_selector(move || format!("rep-file-{i}"))
+                        .opacity(header_dim)
                         .flex()
                         .items_center()
                         .gap(px(8.0))

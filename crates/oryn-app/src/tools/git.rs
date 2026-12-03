@@ -427,6 +427,20 @@ impl GitTool {
     }
 }
 
+pub(crate) fn line_look(kind: LineKind, p: &Palette) -> (Hsla, Hsla, &'static str) {
+    match kind {
+        LineKind::Added => (with_alpha(p.tone(0x34c759), 0.14), p.tone(0xc8f7d2), "+"),
+        LineKind::Removed => (
+            with_alpha(hex(0xff453a), 0.14),
+            p.tone(0xffc9c5),
+            "\u{2212}",
+        ),
+        LineKind::Hunk => (with_alpha(p.accent, 0.12), p.accent_text, ""),
+        LineKind::Meta => (transparent_black(), p.text_dim, ""),
+        LineKind::Context => (transparent_black(), p.text, " "),
+    }
+}
+
 pub(crate) fn diff_view(lines: &[DiffLine], id: &'static str, p: &Palette) -> AnyElement {
     div()
         .id(id)
@@ -437,17 +451,7 @@ pub(crate) fn diff_view(lines: &[DiffLine], id: &'static str, p: &Palette) -> An
         .font_family(mono_font())
         .text_size(px(12.0))
         .children(lines.iter().take(DIFF_LIMIT).map(|l| {
-            let (bg, fg, sign) = match l.kind {
-                LineKind::Added => (with_alpha(p.tone(0x34c759), 0.14), p.tone(0xc8f7d2), "+"),
-                LineKind::Removed => (
-                    with_alpha(hex(0xff453a), 0.14),
-                    p.tone(0xffc9c5),
-                    "\u{2212}",
-                ),
-                LineKind::Hunk => (with_alpha(p.accent, 0.12), p.accent, ""),
-                LineKind::Meta => (transparent_black(), p.text_dim, ""),
-                LineKind::Context => (transparent_black(), p.text, " "),
-            };
+            let (bg, fg, sign) = line_look(l.kind, p);
             let num = |n: Option<u32>| n.map(|n| n.to_string()).unwrap_or_default();
             div()
                 .flex()

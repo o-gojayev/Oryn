@@ -55,7 +55,7 @@ pub struct QuickView {
     body: Body,
     hex: bool,
     raw: bool,
-    highlights: Vec<Vec<(Range<usize>, HighlightStyle)>>,
+    highlights: Vec<Vec<(Range<usize>, Tok)>>,
     services: MediaServices,
     documents: DocumentServices,
     editor: Option<Entity<TextareaState>>,
@@ -208,25 +208,16 @@ impl QuickView {
         } = &self.body
         {
             let mut block = false;
-            let p = palette(cx);
             self.highlights = lines
                 .iter()
                 .map(|l| {
                     let mut at = 0;
                     preview::highlight(l, *lang, &mut block)
                         .into_iter()
-                        .filter_map(|(t, s)| {
+                        .map(|(t, s)| {
                             let r = at..at + s.len();
                             at = r.end;
-                            tok_color(&p, t).map(|c| {
-                                (
-                                    r,
-                                    HighlightStyle {
-                                        color: Some(c),
-                                        ..Default::default()
-                                    },
-                                )
-                            })
+                            (r, t)
                         })
                         .collect()
                 })
@@ -282,10 +273,8 @@ impl QuickView {
                         range
                             .map(|i| {
                                 let text = lines[i].clone();
-                                let styled = match this.highlights.get(i) {
-                                    Some(h) if !h.is_empty() => {
-                                        StyledText::new(text).with_highlights(h.clone())
-                                    }
+                                let styled = match this.line_styles(i, &p) {
+                                    h if !h.is_empty() => StyledText::new(text).with_highlights(h),
                                     _ => StyledText::new(text),
                                 };
                                 div()
@@ -614,6 +603,25 @@ impl QuickView {
         if let Body::Audio(panel) = &self.body {
             panel.update(cx, |p, cx| p.step(forward, cx));
         }
+    }
+
+    pub(crate) fn line_styles(&self, i: usize, p: &Palette) -> Vec<(Range<usize>, HighlightStyle)> {
+        self.highlights
+            .get(i)
+            .into_iter()
+            .flatten()
+            .filter_map(|(r, t)| {
+                tok_color(p, *t).map(|c| {
+                    (
+                        r.clone(),
+                        HighlightStyle {
+                            color: Some(c),
+                            ..Default::default()
+                        },
+                    )
+                })
+            })
+            .collect()
     }
 
     #[cfg(test)]
