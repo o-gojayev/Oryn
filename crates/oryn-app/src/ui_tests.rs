@@ -5460,6 +5460,7 @@ mod safe_replace;
 mod saved_searches;
 mod scale_zoom;
 mod select_visible;
+mod settings_delay;
 mod settings_values;
 mod shelf;
 mod sidebar_rows;
