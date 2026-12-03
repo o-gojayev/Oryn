@@ -27,6 +27,7 @@ pub mod hidden;
 pub mod history;
 pub mod icons;
 pub mod job_queue;
+pub mod json_store;
 pub mod links;
 pub mod media;
 pub mod media_columns;

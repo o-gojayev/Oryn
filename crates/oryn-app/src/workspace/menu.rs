@@ -6,6 +6,7 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::batch::BatchKind;
 use oryn_core::copy_contents::{Format, Plan, plan as copy_plan};
+use oryn_core::file_types::FileType;
 use oryn_core::links::LinkState;
 use oryn_core::path_format::{PathFormat, format_many};
 use oryn_core::recent::{Reason, RecentKind};
@@ -301,6 +302,62 @@ fn column_entries(dimensions: bool, length: bool) -> Vec<Entry> {
             ToggleDimensionsColumn,
         ),
         item(mark(length, "clock"), "Length", "", ToggleLengthColumn),
+    ]
+}
+
+fn type_entries(picked: &[FileType]) -> Vec<Entry> {
+    let mark = |on: bool, icon: &'static str| if on { "check" } else { icon };
+    let on = |kind: FileType| picked.contains(&kind);
+    vec![
+        item(
+            mark(picked.is_empty(), "files"),
+            "All",
+            "",
+            ClearTypeFilters,
+        ),
+        Entry::Separator,
+        item(
+            mark(on(FileType::Folders), "folder"),
+            "Folders",
+            "",
+            ToggleTypeFolders,
+        ),
+        item(
+            mark(on(FileType::Images), "image"),
+            "Images",
+            "",
+            ToggleTypeImages,
+        ),
+        item(
+            mark(on(FileType::Videos), "play"),
+            "Videos",
+            "",
+            ToggleTypeVideos,
+        ),
+        item(
+            mark(on(FileType::Audio), "music"),
+            "Audio",
+            "",
+            ToggleTypeAudio,
+        ),
+        item(
+            mark(on(FileType::Documents), "file-text"),
+            "Documents",
+            "",
+            ToggleTypeDocuments,
+        ),
+        item(
+            mark(on(FileType::Archives), "file-archive"),
+            "Archives",
+            "",
+            ToggleTypeArchives,
+        ),
+        item(
+            mark(on(FileType::Code), "file-code"),
+            "Code",
+            "",
+            ToggleTypeCode,
+        ),
     ]
 }
 
@@ -622,6 +679,16 @@ impl Workspace {
             flat: pane.is_flat(),
         };
         self.show_menu(position, more_entries(&ctx), window, cx);
+    }
+
+    pub(super) fn open_type_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let picked = self.active_pane().read(cx).picked_types().to_vec();
+        self.show_menu(position, type_entries(&picked), window, cx);
     }
 
     pub(super) fn open_context_menu(

@@ -1,3 +1,4 @@
+use crate::json_store;
 use crate::shown::{Shown, SidebarSection, ToolbarButton};
 use crate::spring::Delay;
 use crate::ui::arrange::FoldersOnTop;
@@ -107,7 +108,7 @@ impl Default for Settings {
             ui_scale: DEFAULT_UI_SCALE,
             theme: ThemeChoice::Dark,
             row_height: RowHeight::Normal,
-            type_chips: true,
+            type_chips: false,
             show_dimensions: false,
             show_length: false,
             preview_panel: false,
@@ -155,13 +156,7 @@ impl Settings {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, text)?;
-        fs::rename(tmp, path)
+        json_store::save(path, self)
     }
 
     pub fn load() -> Self {
@@ -330,21 +325,23 @@ mod tests {
     }
 
     #[test]
-    fn type_chips_are_shown_until_turned_off_and_old_files_keep_them_on() {
+    fn type_chips_are_hidden_until_shown_and_old_files_keep_their_choice() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("settings.json");
-        assert!(Settings::default().type_chips);
+        assert!(!Settings::default().type_chips);
         fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert!(!Settings::load_from(&path).type_chips);
+        fs::write(&path, r#"{"typeChips": true}"#).unwrap();
         assert!(Settings::load_from(&path).type_chips);
-        let off = Settings {
-            type_chips: false,
+        let on = Settings {
+            type_chips: true,
             ..Default::default()
         };
-        off.save_to(&path).unwrap();
+        on.save_to(&path).unwrap();
         assert!(fs::read_to_string(&path)
             .unwrap()
-            .contains(r#""typeChips": false"#));
-        assert!(!Settings::load_from(&path).type_chips);
+            .contains(r#""typeChips": true"#));
+        assert!(Settings::load_from(&path).type_chips);
     }
 
     #[test]

@@ -1,6 +1,6 @@
+use crate::json_store;
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::bookmarks::check_name;
@@ -74,26 +74,11 @@ impl SavedSearches {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let Ok(text) = fs::read_to_string(path) else {
-            return Self::default();
-        };
-        match serde_json::from_str(&text) {
-            Ok(found) => found,
-            Err(_) => {
-                let _ = fs::rename(path, path.with_extension("json.bad"));
-                Self::default()
-            }
-        }
+        json_store::load::<Self>(path, |_| true).unwrap_or_default()
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, text)?;
-        fs::rename(tmp, path)
+        json_store::save(path, self)
     }
 
     pub fn load() -> Self {
@@ -147,6 +132,7 @@ impl SavedSearches {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+    use std::fs;
 
     fn pdfs() -> SavedSearch {
         SavedSearch {
