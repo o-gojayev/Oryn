@@ -1,3 +1,4 @@
+use crate::json_store;
 use crate::spring::Delay;
 use crate::ui::arrange::FoldersOnTop;
 use serde::{Deserialize, Serialize};
@@ -150,13 +151,7 @@ impl Settings {
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, text)?;
-        fs::rename(tmp, path)
+        json_store::save(path, self)
     }
 
     pub fn load() -> Self {

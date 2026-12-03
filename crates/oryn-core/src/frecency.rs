@@ -1,6 +1,6 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::json_store;
 use serde::{Deserialize, Serialize};
 
 use crate::ui::arrange::fuzzy_score;
@@ -58,28 +58,16 @@ impl Frecency {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let Ok(text) = fs::read_to_string(path) else {
+        let Some(entries) = json_store::load::<Vec<Entry>>(path, |_| true) else {
             return Self::default();
         };
-        match serde_json::from_str::<Vec<Entry>>(&text) {
-            Ok(entries) => {
-                let mut loaded = Self { entries };
-                loaded.trim(crate::recent::now_ms());
-                loaded
-            }
-            Err(_) => {
-                let _ = fs::rename(path, path.with_extension("json.bad"));
-                Self::default()
-            }
-        }
+        let mut loaded = Self { entries };
+        loaded.trim(crate::recent::now_ms());
+        loaded
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        path.parent().map_or(Ok(()), fs::create_dir_all)?;
-        let text = serde_json::to_string_pretty(&self.entries).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, text)?;
-        fs::rename(tmp, path)
+        json_store::save(path, &self.entries)
     }
 
     pub fn load() -> Self {
@@ -173,6 +161,7 @@ impl Frecency {
 mod tests {
     use super::*;
     use crate::recent::now_ms;
+    use std::fs;
 
     const NOW: i64 = 100 * WEEK;
 

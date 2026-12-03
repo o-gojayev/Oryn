@@ -1,6 +1,6 @@
-use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::json_store;
 use serde::{Deserialize, Serialize};
 
 pub const LIMIT: usize = 20;
@@ -57,21 +57,11 @@ impl ClosedTabs {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let Ok(text) = fs::read_to_string(path) else {
-            return Self::default();
-        };
-        serde_json::from_str(&text).unwrap_or_else(|_| {
-            let _ = fs::rename(path, path.with_extension("json.bad"));
-            Self::default()
-        })
+        json_store::load::<Self>(path, |_| true).unwrap_or_default()
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        path.parent().map_or(Ok(()), fs::create_dir_all)?;
-        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, text)?;
-        fs::rename(tmp, path)
+        json_store::save(path, self)
     }
 
     pub fn load() -> Self {
@@ -88,6 +78,7 @@ impl ClosedTabs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn tab(side: u8, n: usize) -> ClosedTab {
         ClosedTab {

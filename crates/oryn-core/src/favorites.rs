@@ -1,5 +1,5 @@
+use crate::json_store;
 use serde::{Deserialize, Serialize};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,20 +47,11 @@ impl Favorites {
     }
 
     pub fn load_from(path: &Path, home: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_else(|| Self::defaults(home))
+        json_store::load::<Self>(path, |_| true).unwrap_or_else(|| Self::defaults(home))
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, text)?;
-        fs::rename(tmp, path)
+        json_store::save(path, self)
     }
 
     pub fn load(home: &Path) -> Self {
@@ -103,6 +94,7 @@ impl Favorites {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn defaults_list_home_and_existing_folders() {
@@ -131,6 +123,77 @@ mod tests {
         assert!(!loaded.contains(&work));
         assert!(!loaded.remove(&work));
         assert_eq!(Favorites::label(&work), "work");
+    }
+
+    #[test]
+    fn a_missing_favorites_file_gives_the_defaults_and_no_bad_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("favorites.json");
+        assert_eq!(
+            Favorites::load_from(&file, tmp.path()),
+            Favorites::defaults(tmp.path())
+        );
+        assert!(!tmp.path().join("favorites.json.bad").exists());
+    }
+
+    #[test]
+    fn damaged_favorites_are_kept_as_bad_and_give_the_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("favorites.json");
+        let bad = tmp.path().join("favorites.json.bad");
+        fs::write(&file, "{ not json").unwrap();
+        assert_eq!(
+            Favorites::load_from(&file, tmp.path()),
+            Favorites::defaults(tmp.path())
+        );
+        assert!(!file.exists());
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn non_utf8_favorites_are_kept_as_bad_and_give_the_defaults() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("favorites.json");
+        let bad = tmp.path().join("favorites.json.bad");
+        let old = [0xff, 0xfe, b'{', b'}'];
+        fs::write(&file, old).unwrap();
+        assert_eq!(
+            Favorites::load_from(&file, tmp.path()),
+            Favorites::defaults(tmp.path())
+        );
+        assert!(!file.exists());
+        assert_eq!(fs::read(&bad).unwrap(), old);
+    }
+
+    #[test]
+    fn a_later_save_does_not_change_the_bad_favorites_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("favorites.json");
+        let bad = tmp.path().join("favorites.json.bad");
+        fs::write(&file, "{ not json").unwrap();
+        let mut favs = Favorites::load_from(&file, tmp.path());
+        favs.add(&tmp.path().join("work"));
+        favs.save_to(&file).unwrap();
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "{ not json");
+        assert_eq!(Favorites::load_from(&file, tmp.path()), favs);
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn empty_and_wrongly_shaped_favorites_are_kept_as_bad() {
+        for old in ["", "[1, 2]"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("favorites.json");
+            fs::write(&file, old).unwrap();
+            assert_eq!(
+                Favorites::load_from(&file, tmp.path()),
+                Favorites::defaults(tmp.path())
+            );
+            assert_eq!(
+                fs::read_to_string(tmp.path().join("favorites.json.bad")).unwrap(),
+                old
+            );
+        }
     }
 
     #[test]

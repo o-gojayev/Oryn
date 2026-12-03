@@ -62,6 +62,23 @@ fn clicking_a_swatch_toggles_the_tag_on_the_selected_file(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_damaged_tags_file_is_kept_as_bad_when_a_tag_changes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let file = a.join("notes.txt");
+    std::fs::write(data_dir().join("tags.json"), "{ not json").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    tags_tool_on(cx, window, &ws, "notes.txt");
+
+    click(cx, window, "tag-set-4");
+    assert_eq!(
+        std::fs::read_to_string(data_dir().join("tags.json.bad")).unwrap(),
+        "{ not json"
+    );
+    assert_eq!(oryn_core::tools::tags::Tags::load().of(&file), ["Blue"]);
+}
+
+#[gpui_kit::test]
 fn clicking_a_filter_chip_shows_that_tags_files(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
