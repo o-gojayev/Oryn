@@ -68,8 +68,8 @@ fn c_path(path: &Path) -> io::Result<std::ffi::CString> {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn checked(result: i64) -> io::Result<()> {
-    if result == 0 {
+fn checked(done: bool) -> io::Result<()> {
+    if done {
         Ok(())
     } else {
         Err(io::Error::last_os_error())
@@ -80,7 +80,7 @@ fn checked(result: i64) -> io::Result<()> {
 fn atomic(from: &Path, to: &Path) -> io::Result<()> {
     let (from, to) = (c_path(from)?, c_path(to)?);
     let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-    checked(i64::from(result))
+    checked(result == 0)
 }
 
 #[cfg(target_os = "linux")]
@@ -96,7 +96,7 @@ fn atomic(from: &Path, to: &Path) -> io::Result<()> {
             libc::RENAME_NOREPLACE,
         )
     };
-    checked(i64::from(result))
+    checked(result == 0)
 }
 
 #[cfg(any(windows, test))]
