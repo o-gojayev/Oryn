@@ -83,6 +83,7 @@ struct PreviewLoad {
     path: PathBuf,
     size: Option<u64>,
     mtime_ms: i64,
+    is_dir: bool,
     media: Option<MediaValue>,
     created: Option<String>,
     tags: Vec<String>,
@@ -2149,11 +2150,7 @@ impl FilePane {
                 rows.extend(items);
                 self.all_rows = rows;
                 self.error = None;
-                if self
-                    .preview
-                    .as_ref()
-                    .is_some_and(|l| l.size.is_none() && l.mtime_ms == 0)
-                {
+                if self.preview.as_ref().is_some_and(|l| l.is_dir) {
                     self.preview = None;
                     self.preview_task = None;
                 }
@@ -3942,6 +3939,7 @@ impl FilePane {
             path: path.clone(),
             size,
             mtime_ms,
+            is_dir: row.as_ref().is_none_or(|r| r.is_dir),
             media: cached.flatten(),
             created: None,
             tags: Vec::new(),

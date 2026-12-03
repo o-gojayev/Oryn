@@ -596,18 +596,21 @@ fn a_nested_file_gets_its_tags_from_the_background_read_not_from_the_frame(
 fn a_refresh_reads_the_folder_dates_again_and_a_plain_frame_does_not(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = picture_folder();
+    std::fs::create_dir(a.join("album")).unwrap();
     let (window, ws) = open(cx, &a, &b);
     click(cx, window, "tool-preview-panel");
-    move_cursor(cx, &ws, "..");
-    cx.run_until_parked();
-    let before = reads();
-    frame(cx, window);
-    frame(cx, window);
-    assert_eq!(reads(), before);
-    send(cx, window, crate::actions::RefreshPanes);
-    cx.run_until_parked();
-    frame(cx, window);
-    assert_eq!(reads(), before + 1);
+    for name in ["..", "album"] {
+        move_cursor(cx, &ws, name);
+        cx.run_until_parked();
+        let before = reads();
+        frame(cx, window);
+        frame(cx, window);
+        assert_eq!(reads(), before);
+        send(cx, window, crate::actions::RefreshPanes);
+        cx.run_until_parked();
+        frame(cx, window);
+        assert_eq!(reads(), before + 1, "{name}");
+    }
 }
 
 #[gpui_kit::test]
