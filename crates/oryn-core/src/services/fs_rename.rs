@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::no_replace::{rename_to_free_name, rename_via_temp};
 use crate::services::ServiceResult;
 use crate::tools::launch::Os;
-use crate::ui::rename::validate_name_for;
+use crate::ui::rename::check_name;
 
 fn normalize_parent(p: &Path) -> PathBuf {
     if let Ok(canon) = p.canonicalize() {
@@ -56,12 +56,16 @@ pub fn rename(src: &str, dst: &str) -> ServiceResult<()> {
     }
 
     let dst_name = match dst_path.file_name().and_then(|n| n.to_str()) {
-        Some(name) => name.trim(),
+        Some(name) => name,
         None => bail!("Invalid destination file name"),
     };
 
-    if let Err(msg) = validate_name_for(dst_name, Os::current()) {
+    if let Err(msg) = check_name(dst_name, Os::current()) {
         bail!("{msg}");
+    }
+
+    if src_path == dst_path {
+        return Ok(());
     }
 
     if name_taken(src_path, dst_path) {
@@ -80,6 +84,9 @@ pub fn rename(src: &str, dst: &str) -> ServiceResult<()> {
 fn rename_error(e: io::Error, src: &str, dst: &str, name: &str) -> anyhow::Error {
     if e.kind() == io::ErrorKind::AlreadyExists {
         return anyhow::anyhow!("\u{201c}{name}\u{201d} already exists.");
+    }
+    if e.get_ref().is_some() {
+        return anyhow::anyhow!("Failed to rename {src} to {dst}: {e}");
     }
     anyhow::Error::new(e).context(format!("Failed to rename {src} to {dst}"))
 }
@@ -271,6 +278,46 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
     }
 
+    #[test]
+    fn a_nul_name_is_refused_and_the_file_stays() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "hello").unwrap();
+
+        let nul = dir.path().join("a\0b.txt");
+        let err = rename(file.to_str().unwrap(), nul.to_str().unwrap()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Names can't contain a control character (U+0000)."
+        );
+        assert_eq!(listed(dir.path()), ["notes.txt"]);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_trailing_space_is_part_of_the_name_on_macos_and_linux() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "hello").unwrap();
+
+        let draft = dir.path().join("draft ");
+        rename(file.to_str().unwrap(), draft.to_str().unwrap()).unwrap();
+        assert_eq!(listed(dir.path()), ["draft "]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_trailing_space_is_refused_on_windows_and_the_file_stays() {
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "hello").unwrap();
+
+        let draft = dir.path().join("draft ");
+        let err = rename(file.to_str().unwrap(), draft.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.to_string(), "Names can't end with a space on Windows.");
+        assert_eq!(listed(dir.path()), ["notes.txt"]);
+    }
+
     fn listed(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = fs::read_dir(dir)
             .unwrap()
@@ -330,6 +377,29 @@ mod tests {
         rename(file.to_str().unwrap(), file.to_str().unwrap()).unwrap();
         assert_eq!(listed(dir.path()), ["notes.txt"]);
         assert_eq!(fs::read_to_string(&file).unwrap(), "hello");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn renaming_to_the_same_name_does_not_touch_the_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().unwrap();
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "hello").unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o555)).unwrap();
+        let result = rename(file.to_str().unwrap(), file.to_str().unwrap());
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        result.unwrap();
+        assert_eq!(listed(dir.path()), ["notes.txt"]);
+    }
+
+    #[test]
+    fn a_rename_error_with_its_own_text_shows_that_text() {
+        let left = io::Error::other("Access denied. The file is now \u{201c}x\u{201d}.");
+        assert_eq!(
+            rename_error(left, "/a", "/A", "A").to_string(),
+            "Failed to rename /a to /A: Access denied. The file is now \u{201c}x\u{201d}."
+        );
     }
 
     #[cfg(any(target_os = "macos", windows))]
