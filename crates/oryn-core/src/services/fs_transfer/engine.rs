@@ -122,6 +122,7 @@ pub struct CopyEngine<'a> {
     dirs: Vec<PathBuf>,
     copied: Vec<Copied>,
     kept: Vec<PathBuf>,
+    whole_folders: bool,
 }
 
 impl<'a> CopyEngine<'a> {
@@ -136,6 +137,7 @@ impl<'a> CopyEngine<'a> {
             dirs: Vec::new(),
             copied: Vec::new(),
             kept: Vec::new(),
+            whole_folders: false,
         }
     }
 
@@ -144,6 +146,7 @@ impl<'a> CopyEngine<'a> {
         src: &Path,
         dst: &Path,
     ) -> (Result<CopyStats, CopyError>, Vec<FileFailure>) {
+        self.whole_folders = true;
         let result = Self::guard_dst_not_inside_src(src, dst)
             .and_then(|_| self.copy_tree(src, dst))
             .map(|_| self.stats);
@@ -289,6 +292,13 @@ impl<'a> CopyEngine<'a> {
             return Err(CopyError::Failed(SPECIAL.into()));
         }
 
+        if self.whole_folders
+            && !self.sink.verify_copies()
+            && self.clone_folder_as_a_whole(src, dst, &meta)
+        {
+            return Ok(());
+        }
+
         fs::create_dir_all(dst)?;
         self.dirs.push(src.to_path_buf());
         for name in child_names(src)? {
@@ -367,6 +377,9 @@ impl<'a> CopyEngine<'a> {
             return Ok(());
         }
         self.claim(dst)?;
+        if !self.sink.verify_copies() && self.clone_file_as_is(src, dst, meta) {
+            return Ok(());
+        }
 
         let staged = staged_path(dst);
         let swapped = self
@@ -386,6 +399,73 @@ impl<'a> CopyEngine<'a> {
         self.sink
             .emit(json!({"type": "done", "path": Self::name_of(src)}));
         Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn clone_folder_as_a_whole(&mut self, src: &Path, dst: &Path, meta: &fs::Metadata) -> bool {
+        if fs::symlink_metadata(dst).is_ok() {
+            return false;
+        }
+        let Some(tree) = super::clone::plan(src, dst, meta, super::clone::LIMIT) else {
+            return false;
+        };
+        if !super::clone::folder(src, dst, &tree) {
+            return false;
+        }
+        self.record_cloned(&tree);
+        true
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn clone_folder_as_a_whole(&mut self, src: &Path, dst: &Path, meta: &fs::Metadata) -> bool {
+        let _ = (src, dst, meta);
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn record_cloned(&mut self, tree: &super::clone::Tree) {
+        for item in &tree.files {
+            self.stats.copied += 1;
+            self.sink.copied(&item.dst);
+            self.report_file_done(&item.src, item.len);
+        }
+        for item in &tree.links {
+            self.stats.symlinks += 1;
+            self.sink
+                .emit(json!({"type": "done", "path": Self::name_of(&item.src)}));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn clone_file_as_is(&mut self, src: &Path, dst: &Path, meta: &fs::Metadata) -> bool {
+        if !super::clone::file(src, dst, meta) {
+            return false;
+        }
+        self.stats.copied += 1;
+        self.copied.push(Copied::new(src, dst, meta));
+        self.sink.copied(dst);
+        self.report_file_done(src, meta.len());
+        true
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn clone_file_as_is(&mut self, src: &Path, dst: &Path, meta: &fs::Metadata) -> bool {
+        let _ = (src, dst, meta);
+        false
+    }
+
+    #[cfg(target_os = "macos")]
+    fn report_file_done(&self, src: &Path, len: u64) {
+        let name = Self::name_of(src);
+        self.sink.emit(json!({
+            "type": "file",
+            "path": name,
+            "bytes": len,
+            "total": len,
+            "file": src.to_string_lossy().to_string(),
+            "rel": self.rel_of(src),
+        }));
+        self.sink.emit(json!({"type": "done", "path": name}));
     }
 
     fn verify(&self, src: &Path, dst: &Path) -> Result<(), CopyError> {
@@ -539,21 +619,10 @@ impl<'a> CopyEngine<'a> {
 
 #[cfg(target_os = "macos")]
 fn try_clone_file(src: &Path, dst: &Path) -> bool {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
     if dst.symlink_metadata().is_ok() {
         let _ = std::fs::remove_file(dst);
     }
-
-    let Ok(src_c) = CString::new(src.as_os_str().as_bytes()) else {
-        return false;
-    };
-    let Ok(dst_c) = CString::new(dst.as_os_str().as_bytes()) else {
-        return false;
-    };
-
-    unsafe { libc::clonefile(src_c.as_ptr(), dst_c.as_ptr(), 0) == 0 }
+    super::clone::clonefile(src, dst)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -688,7 +757,7 @@ fn clear_read_only(path: &Path) {
 #[cfg(not(windows))]
 fn clear_read_only(_path: &Path) {}
 
-fn preserve_metadata(src_meta: &fs::Metadata, dst: &Path) {
+pub(super) fn preserve_metadata(src_meta: &fs::Metadata, dst: &Path) {
     let _ = fs::set_permissions(dst, src_meta.permissions());
     let mtime = filetime::FileTime::from_last_modification_time(src_meta);
     let _ = filetime::set_file_mtime(dst, mtime);
@@ -723,7 +792,10 @@ fn put_in_place(staged: &Path, dst: &Path) -> std::io::Result<()> {
 #[cfg(unix)]
 fn same_file(a: &Path, b: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let (Ok(x), Ok(y)) = (fs::metadata(a), fs::metadata(b)) else {
+    let Ok(y) = fs::metadata(b) else {
+        return false;
+    };
+    let Ok(x) = fs::metadata(a) else {
         return false;
     };
     if x.dev() != y.dev() || x.ino() != y.ino() {
@@ -1213,6 +1285,241 @@ mod tests {
         assert_eq!(out.permissions().mode() & 0o777, 0o755);
         let mtime = filetime::FileTime::from_last_modification_time(&out);
         assert_eq!(mtime.unix_seconds(), 1_600_000_000);
+    }
+
+    fn modified_secs(path: &Path) -> i64 {
+        let meta = fs::symlink_metadata(path).unwrap();
+        filetime::FileTime::from_last_modification_time(&meta).unix_seconds()
+    }
+
+    #[cfg(target_os = "macos")]
+    struct Unlocked(Vec<PathBuf>);
+
+    #[cfg(target_os = "macos")]
+    impl Drop for Unlocked {
+        fn drop(&mut self) {
+            for path in &self.0 {
+                let _ = std::process::Command::new("chflags")
+                    .arg("nouchg")
+                    .arg(path)
+                    .status();
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_to_a_free_name_keeps_links_times_modes_xattrs_and_locks() {
+        use std::os::macos::fs::MetadataExt as _;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Command;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        fs::write(src.join("sub/inner.txt"), b"inner").unwrap();
+        fs::write(src.join("sub/locked.txt"), b"locked").unwrap();
+        std::os::unix::fs::symlink("a.txt", src.join("link")).unwrap();
+        fs::set_permissions(src.join("a.txt"), fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(Command::new("xattr")
+            .args(["-w", "user.note", "hello"])
+            .arg(src.join("a.txt"))
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("chflags")
+            .arg("uchg")
+            .arg(src.join("sub/locked.txt"))
+            .status()
+            .unwrap()
+            .success());
+        let _unlock = Unlocked(vec![src.join("sub/locked.txt"), dst.join("sub/locked.txt")]);
+        let times = [
+            (src.join("a.txt"), 1_600_000_000),
+            (src.join("sub/inner.txt"), 1_500_000_000),
+            (src.join("sub"), 1_400_000_000),
+            (src.clone(), 1_450_000_000),
+        ];
+        for (path, secs) in &times {
+            filetime::set_file_mtime(path, filetime::FileTime::from_unix_time(*secs, 0)).unwrap();
+        }
+
+        let stats = run_copy(&src, &dst, OverwritePolicy::Overwrite);
+
+        assert_eq!(stats.copied, 3);
+        assert_eq!(stats.symlinks, 1);
+        assert_eq!(fs::read(dst.join("sub/inner.txt")).unwrap(), b"inner");
+        assert_eq!(fs::read_link(dst.join("link")).unwrap(), Path::new("a.txt"));
+        let mode = fs::symlink_metadata(dst.join("a.txt"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o600);
+        let note = Command::new("xattr")
+            .args(["-p", "user.note"])
+            .arg(dst.join("a.txt"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&note.stdout).trim(), "hello");
+        assert_ne!(
+            fs::symlink_metadata(dst.join("sub/locked.txt"))
+                .unwrap()
+                .st_flags()
+                & 0x2,
+            0
+        );
+        for (path, _) in &times {
+            let copy = dst.join(path.strip_prefix(&src).unwrap());
+            assert_eq!(modified_secs(&copy), modified_secs(path));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_folder_copy_reports_each_file_and_link_once_with_its_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        fs::write(src.join("sub/b.txt"), b"bet").unwrap();
+        std::os::unix::fs::symlink("a.txt", src.join("link")).unwrap();
+        let sink = TestSink::default();
+
+        let (result, failures) =
+            CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src).run_detailed(&src, &dst);
+
+        assert!(failures.is_empty());
+        assert_eq!(result.unwrap().copied, 2);
+        let events = sink.events.lock().unwrap();
+        let done = events.iter().filter(|e| e["type"] == "done").count();
+        let bytes: u64 = events
+            .iter()
+            .filter(|e| e["type"] == "file")
+            .map(|e| e["bytes"].as_u64().unwrap())
+            .sum();
+        assert_eq!(done, 3);
+        assert_eq!(bytes, 8);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn verify_on_copies_a_folder_one_file_at_a_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        fs::write(src.join("sub/b.txt"), b"beta").unwrap();
+        let sink = TestSink::default();
+        sink.verify.store(true, Ordering::SeqCst);
+
+        let (result, failures) =
+            CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src).run_detailed(&src, &dst);
+
+        assert!(failures.is_empty());
+        assert_eq!(result.unwrap().copied, 2);
+        let verified = sink
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "verify")
+            .count();
+        assert_eq!(verified, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_inside_a_folder_is_listed_and_the_rest_are_copied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        fs::write(src.join("sub/c.txt"), b"c").unwrap();
+        assert!(std::process::Command::new("mkfifo")
+            .arg(src.join("pipe"))
+            .status()
+            .unwrap()
+            .success());
+        let sink = TestSink::default();
+
+        let (result, failures) =
+            CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src).run_detailed(&src, &dst);
+
+        assert_eq!(result.unwrap().copied, 2);
+        assert_eq!(
+            failures,
+            vec![FileFailure {
+                src: src.join("pipe"),
+                dst: dst.join("pipe"),
+                error: SPECIAL.into(),
+            }]
+        );
+        assert_eq!(fs::read(dst.join("sub/c.txt")).unwrap(), b"c");
+        assert!(fs::symlink_metadata(dst.join("pipe")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_in_a_folder_is_listed_once_and_the_rest_are_copied() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        let dst = tmp.path().join("dst");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), b"alpha").unwrap();
+        fs::write(src.join("sub/b.txt"), b"bravo").unwrap();
+        fs::write(src.join("sub/c.txt"), b"charlie").unwrap();
+        fs::set_permissions(src.join("sub/b.txt"), fs::Permissions::from_mode(0o000)).unwrap();
+        let sink = TestSink::default();
+
+        let (result, failures) =
+            CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src).run_detailed(&src, &dst);
+
+        assert_eq!(result.unwrap().copied, 2);
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].src, src.join("sub/b.txt"));
+        assert_eq!(names_in(&dst.join("sub")), ["c.txt"]);
+        assert_eq!(fs::read(dst.join("a.txt")).unwrap(), b"alpha");
+    }
+
+    #[test]
+    fn a_single_file_to_a_free_name_leaves_no_temporary_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("a.txt");
+        let out = tmp.path().join("out");
+        fs::create_dir_all(&out).unwrap();
+        fs::write(&src, b"alpha").unwrap();
+        filetime::set_file_mtime(&src, filetime::FileTime::from_unix_time(1_600_000_000, 0))
+            .unwrap();
+
+        run_copy(&src, &out.join("a.txt"), OverwritePolicy::Overwrite);
+
+        assert_eq!(fs::read(out.join("a.txt")).unwrap(), b"alpha");
+        assert_eq!(names_in(&out), ["a.txt"]);
+        assert_eq!(modified_secs(&out.join("a.txt")), 1_600_000_000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_single_file_copy_keeps_its_setuid_bit() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("tool");
+        let dst = tmp.path().join("tool copy");
+        fs::write(&src, b"run").unwrap();
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o4755)).unwrap();
+
+        run_copy(&src, &dst, OverwritePolicy::Overwrite);
+
+        let mode = fs::metadata(&dst).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o4755);
     }
 
     #[test]
