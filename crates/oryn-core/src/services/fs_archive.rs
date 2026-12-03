@@ -174,17 +174,18 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
             if is_finder_folder(&rel, file.is_dir()) {
                 continue;
             }
-            dates.insert(plain(&rel), zip_modified(&file));
-
+            let modified = zip_modified(&file);
             if file.is_dir() || file.name().is_ok_and(|n| n.ends_with('/')) {
                 root.create_dir_all(&rel)?;
+                dates.insert(plain(&rel), modified);
             } else {
                 #[cfg(unix)]
                 let mode = file.unix_mode();
                 #[cfg(not(unix))]
                 let mode: Option<u32> = None;
 
-                total += root.write_file(&rel, &mut file, MAX_SINGLE_ENTRY_BYTES, mode)?;
+                total +=
+                    root.write_dated(&rel, &mut file, MAX_SINGLE_ENTRY_BYTES, mode, modified)?;
                 if total > MAX_TOTAL_EXTRACT_BYTES {
                     return Err(anyhow!("Archive total extracted size exceeds safety limit"));
                 }
@@ -593,6 +594,38 @@ mod tests {
         let out = tmp.path().join("out");
         extract_archive(&zip_path, &out).unwrap();
         assert_eq!(mtime(&out.join("exact.txt")), at(NOON_2021 + 1));
+    }
+
+    #[test]
+    fn a_zip_entry_listed_twice_ends_as_its_last_copy_with_its_date() {
+        let tmp = tempdir().unwrap();
+        let zip_path = tmp.path().join("twice-dated.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        for (name, body, secs) in [
+            ("dup.txt", "first", NOON_2021),
+            ("dxp.txt", "second", NOON_2021 + 60),
+        ] {
+            let options = SimpleFileOptions::default()
+                .with_ntfs_times(0, 0, 0)
+                .unwrap()
+                .with_extended_timestamp(Some(secs as u32), None, None)
+                .unwrap();
+            writer.start_file(name, options).unwrap();
+            writer.write_all(body.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+        let mut bytes = fs::read(&zip_path).unwrap();
+        for start in 0..=bytes.len() - 7 {
+            if bytes[start..].starts_with(b"dxp.txt") {
+                bytes[start..start + 7].copy_from_slice(b"dup.txt");
+            }
+        }
+        fs::write(&zip_path, bytes).unwrap();
+
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+        assert_eq!(fs::read_to_string(out.join("dup.txt")).unwrap(), "second");
+        assert_eq!(mtime(&out.join("dup.txt")), at(NOON_2021 + 60));
     }
 
     #[test]

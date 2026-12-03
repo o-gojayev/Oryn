@@ -1,7 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, File, OpenOptions};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -37,12 +37,23 @@ impl SafeRoot {
         max_bytes: u64,
         unix_mode: Option<u32>,
     ) -> Result<u64> {
+        self.write_dated(rel, reader, max_bytes, unix_mode, None)
+    }
+
+    pub fn write_dated(
+        &self,
+        rel: &Path,
+        reader: &mut impl Read,
+        max_bytes: u64,
+        unix_mode: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<u64> {
         let safe = sanitize_rel(rel)?;
         let name = safe
             .file_name()
             .ok_or_else(|| anyhow!("Refusing to write an entry with an empty path"))?;
         let part = safe.with_file_name(format!(".{}.oryn-part", name.to_string_lossy()));
-        let mut out = self.create_file(&part, unix_mode)?;
+        let mut out = self.create_file(&part, unix_mode)?.into_std();
 
         let result = (|| -> Result<u64> {
             let mut limited = (&mut *reader).take(max_bytes + 1);
@@ -55,6 +66,9 @@ impl SafeRoot {
             }
             Ok(written)
         })();
+        if let Some(time) = modified {
+            let _ = out.set_times(std::fs::FileTimes::new().set_modified(time));
+        }
         drop(out);
 
         let result = result.and_then(|written| {
@@ -74,21 +88,21 @@ impl SafeRoot {
         if rel.as_os_str().is_empty() {
             return Err(anyhow!("Refusing to write an entry with an empty path"));
         }
-        if let Some(parent) = rel.parent() {
-            if !parent.as_os_str().is_empty() {
-                self.dir.create_dir_all(parent).with_context(|| {
-                    format!("Failed to create parent of {} in sandbox", rel.display())
-                })?;
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        let open = || self.dir.open_with(&rel, &opts);
+        let file = match open().map_err(|e| e.kind()) {
+            Ok(file) => Ok(file),
+            Err(kind) => {
+                if kind == ErrorKind::AlreadyExists {
+                    let _ = self.dir.remove_file(&rel);
+                } else if let Some(parent) = rel.parent() {
+                    self.create_dir_all(parent)?;
+                }
+                open()
             }
         }
-        let _ = self.dir.remove_file(&rel);
-
-        let mut opts = OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        let file = self
-            .dir
-            .open_with(&rel, &opts)
-            .with_context(|| format!("Failed to create {} in sandbox", rel.display()))?;
+        .with_context(|| format!("Failed to create {} in sandbox", rel.display()))?;
 
         #[cfg(unix)]
         if let Some(mode) = unix_mode {
@@ -324,6 +338,73 @@ mod tests {
         let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
         assert!(safe.set_modified(Path::new("link.txt"), when).is_err());
         assert_eq!(fs::metadata(&outside).unwrap().modified().unwrap(), before);
+    }
+
+    #[test]
+    fn write_dated_sets_the_given_date_on_the_written_file() {
+        let (tmp, safe) = root();
+        let when = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_625_134_200);
+
+        safe.write_dated(
+            Path::new("dated.txt"),
+            &mut &b"x"[..],
+            1000,
+            None,
+            Some(when),
+        )
+        .unwrap();
+
+        let modified = fs::metadata(tmp.path().join("root/dated.txt"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(modified, when);
+    }
+
+    #[test]
+    fn write_dated_without_a_date_keeps_the_write_time() {
+        let (tmp, safe) = root();
+        let long_ago = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+
+        safe.write_dated(Path::new("plain.txt"), &mut &b"x"[..], 1000, None, None)
+            .unwrap();
+
+        let modified = fs::metadata(tmp.path().join("root/plain.txt"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert!(modified > long_ago);
+    }
+
+    #[test]
+    fn write_file_replaces_a_temporary_file_left_by_an_earlier_run() {
+        let (tmp, safe) = root();
+        fs::write(tmp.path().join("root/.kept.txt.oryn-part"), "stale").unwrap();
+
+        safe.write_file(Path::new("kept.txt"), &mut &b"fresh"[..], 1000, None)
+            .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("root/kept.txt")).unwrap(),
+            "fresh"
+        );
+        assert_eq!(fs::read_dir(tmp.path().join("root")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn write_file_recreates_a_folder_removed_after_an_earlier_write() {
+        let (tmp, safe) = root();
+        safe.write_file(Path::new("dir/first.txt"), &mut &b"1"[..], 1000, None)
+            .unwrap();
+        fs::remove_dir_all(tmp.path().join("root/dir")).unwrap();
+
+        safe.write_file(Path::new("dir/second.txt"), &mut &b"2"[..], 1000, None)
+            .unwrap();
+
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("root/dir/second.txt")).unwrap(),
+            "2"
+        );
     }
 
     #[test]
