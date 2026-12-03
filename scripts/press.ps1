@@ -28,10 +28,13 @@ public class P {
 $Exe = [IO.Path]::GetFullPath($Exe)
 $Out = [IO.Path]::GetFullPath($Out)
 if (-not (Test-Path $Exe)) { Write-Output "MISSING|exe|$Exe"; exit 1 }
+if ((Test-Path $Out) -and @(Get-ChildItem -Force $Out).Count -gt 0 -and -not (Test-Path (Join-Path $Out "oryn-press.txt"))) { Write-Output "REFUSED|$Out has other files in it, give an empty or a new folder"; exit 1 }
 $files = Join-Path $Out "files"
 $dirs = @((Join-Path $files "left"), (Join-Path $files "right"))
 $data = Join-Path $Out "data"
+$mark = Join-Path $Out "oryn-press.txt"
 $private = @("Home", "Desktop", "Documents", "Downloads", "Trash")
+$never = @("Eject*")
 $all = @("Button", "Hyperlink", "TabItem", "CheckBox")
 $more = @{ click = "More options"; settle = 700 }
 $down = @(@{ key = 40; settle = 150 }, @{ key = 40; settle = 300 })
@@ -148,6 +151,7 @@ function Wanted($name, $list) {
 }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
+New-Item -ItemType File -Force $mark | Out-Null
 try {
     foreach ($name in $starts.Keys) {
         if ($Start.Count -gt 0 -and $Start -notcontains $name) { continue }
@@ -159,6 +163,7 @@ try {
         Write-Output "start|$name"
         Start-App
         $list = @(Nodes | Where-Object { $script:cfg.kinds -contains $_.Kind -and $_.W -gt 0 -and $_.H -gt 0 -and $_.Name -ne "" })
+        $list = @($list | Where-Object { $t = $_.Name; @($never | Where-Object { $t -like $_ }).Count -eq 0 })
         if ($script:cfg.names) { $list = @($list | Where-Object { Wanted $_.Name $script:cfg.names }) }
         if ($Only.Count -gt 0) { $list = @($list | Where-Object { Wanted $_.Name $Only }) }
         Shot "000-start"

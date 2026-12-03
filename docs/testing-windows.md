@@ -23,7 +23,7 @@ powershell -ExecutionPolicy Bypass -File scripts\press.ps1
 | `-Only` | Only elements whose name matches a pattern, for example `Settings*` | all |
 | `-Start` | Which window setups to use: `main`, `file`, `folder`, `empty`, `more`, `settings` | all |
 
-The script uses its own data folder and two test folders under `-Out`. For each element it starts a fresh window, presses it, and ends only the process that it started. Over SSH there is no desktop, so run the script in the signed-in session, for example from a scheduled task.
+The script uses its own data folder and two test folders under `-Out`. `-Out` must be empty, new or a folder from an earlier run, because its content is replaced. Eject is never pressed. For each element it starts a fresh window, presses it, and ends only the process that it started. Over SSH there is no desktop, so run the script in the signed-in session, for example from a scheduled task.
 
 ## Result
 
