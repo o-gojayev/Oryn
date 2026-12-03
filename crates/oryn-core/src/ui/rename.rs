@@ -189,9 +189,35 @@ pub fn numbered_name(base: &str, is_dir: bool, exists: impl Fn(&str) -> bool) ->
 
 const WINDOWS_FORBIDDEN: [char; 9] = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
 
-const WINDOWS_RESERVED: [&str; 22] = [
-    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
-    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+const WINDOWS_RESERVED: [&str; 28] = [
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    "COM1",
+    "COM2",
+    "COM3",
+    "COM4",
+    "COM5",
+    "COM6",
+    "COM7",
+    "COM8",
+    "COM9",
+    "LPT1",
+    "LPT2",
+    "LPT3",
+    "LPT4",
+    "LPT5",
+    "LPT6",
+    "LPT7",
+    "LPT8",
+    "LPT9",
+    "COM\u{b9}",
+    "COM\u{b2}",
+    "COM\u{b3}",
+    "LPT\u{b9}",
+    "LPT\u{b2}",
+    "LPT\u{b3}",
 ];
 
 pub fn validate_name(name: &str) -> Result<&str, String> {
@@ -199,16 +225,23 @@ pub fn validate_name(name: &str) -> Result<&str, String> {
 }
 
 pub fn validate_name_for(name: &str, os: Os) -> Result<&str, String> {
-    let name = name.trim();
-    if name.is_empty() {
+    check_name(name.trim(), os)
+}
+
+pub fn check_name(name: &str, os: Os) -> Result<&str, String> {
+    let bare = name.trim();
+    if bare.is_empty() {
         return Err("Enter a name.".into());
     }
-    if name == "." || name == ".." {
-        return Err(format!("\u{201c}{name}\u{201d} can't be used as a name."));
+    if bare == "." || bare == ".." {
+        return Err(format!("\u{201c}{bare}\u{201d} can't be used as a name."));
     }
     if os != Os::Windows {
         if name.contains('/') {
             return Err("Names can't contain a slash.".into());
+        }
+        if name.contains('\0') {
+            return Err("Names can't contain a control character (U+0000).".into());
         }
         return Ok(name);
     }
@@ -221,7 +254,7 @@ pub fn validate_name_for(name: &str, os: Os) -> Result<&str, String> {
             c as u32
         ));
     }
-    let stem = name.split('.').next().unwrap_or(name);
+    let stem = name.split('.').next().unwrap_or(name).trim();
     if WINDOWS_RESERVED
         .iter()
         .any(|r| r.eq_ignore_ascii_case(stem))
@@ -230,6 +263,9 @@ pub fn validate_name_for(name: &str, os: Os) -> Result<&str, String> {
     }
     if name.ends_with('.') {
         return Err("Names can't end with a dot on Windows.".into());
+    }
+    if name.ends_with(' ') {
+        return Err("Names can't end with a space on Windows.".into());
     }
     Ok(name)
 }
@@ -257,7 +293,7 @@ pub fn plan(names: &[String], opts: &MultiRename, day: Day, others: &[String]) -
         .iter()
         .zip(news)
         .map(|(old, new)| {
-            let problem = if validate_name(&new).is_err() {
+            let problem = if check_name(&new, Os::current()).is_err() {
                 Some("invalid name")
             } else if counts[&new.to_lowercase()] > 1 {
                 Some("duplicate name")
@@ -889,5 +925,82 @@ mod tests {
                 Err("Names can't contain a slash.".into())
             );
         }
+    }
+
+    #[test]
+    fn windows_refuses_the_superscript_device_names() {
+        for name in ["COM¹.txt", "com².log", "LPT³", "LPT¹ .txt", "COM³ .txt"] {
+            let stem = name.split('.').next().unwrap().trim();
+            assert_eq!(
+                validate_name_for(name, Os::Windows),
+                Err(format!("Windows reserves the name \u{201c}{stem}\u{201d}."))
+            );
+        }
+    }
+
+    #[test]
+    fn windows_allows_names_that_look_like_the_superscript_device_names() {
+        for name in ["COM⁴.txt", "COM¹0.txt", "COM¹x", "LPT¹-2.txt"] {
+            assert_eq!(validate_name_for(name, Os::Windows), Ok(name));
+        }
+    }
+
+    #[test]
+    fn check_name_keeps_the_spaces_that_the_dialog_trims() {
+        assert_eq!(
+            check_name("draft ", Os::Windows),
+            Err("Names can't end with a space on Windows.".into())
+        );
+        assert_eq!(check_name(" draft", Os::Windows), Ok(" draft"));
+        assert_eq!(validate_name_for("draft ", Os::Windows), Ok("draft"));
+        assert_eq!(check_name("draft ", Os::Mac), Ok("draft "));
+    }
+
+    #[test]
+    fn a_nul_character_is_refused_on_macos_and_linux() {
+        for os in [Os::Mac, Os::Linux] {
+            assert_eq!(
+                check_name("a\0b.txt", os),
+                Err("Names can't contain a control character (U+0000).".into())
+            );
+            assert_eq!(check_name("tab\there", os), Ok("tab\there"));
+        }
+    }
+
+    #[test]
+    fn spaces_only_and_dots_with_spaces_are_refused_on_every_system() {
+        for os in [Os::Mac, Os::Linux, Os::Windows] {
+            assert_eq!(check_name("   ", os), Err("Enter a name.".into()));
+            assert_eq!(
+                check_name(" .. ", os),
+                Err("\u{201c}..\u{201d} can't be used as a name.".into())
+            );
+        }
+    }
+
+    #[test]
+    fn plan_refuses_a_nul_name_on_every_system() {
+        let names = vec!["notes.txt".to_string()];
+        let opts = MultiRename {
+            find: "notes".into(),
+            replace: "a\0b".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            plan(&names, &opts, DAY, &[])[0].problem,
+            Some("invalid name")
+        );
+    }
+
+    #[test]
+    fn plan_refuses_a_trailing_space_only_where_windows_drops_it() {
+        let names = vec!["plain".to_string()];
+        let opts = MultiRename {
+            find: "plain".into(),
+            replace: "draft ".into(),
+            ..Default::default()
+        };
+        let expected = cfg!(windows).then_some("invalid name");
+        assert_eq!(plan(&names, &opts, DAY, &[])[0].problem, expected);
     }
 }
