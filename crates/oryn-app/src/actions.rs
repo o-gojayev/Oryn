@@ -1,4 +1,8 @@
-use gpui_kit::{App, KeyBinding, actions};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::rc::Rc;
+
+use gpui_kit::{App, KeyBinding, Keystroke, PlatformKeyboardMapper, actions};
 
 actions!(
     oryn,
@@ -120,6 +124,7 @@ actions!(
         FocusSearch,
         CycleTray,
         NewTab,
+        OpenInNewTab,
         ReopenClosedTab,
         CloseTab,
         CloseOtherTabs,
@@ -181,8 +186,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", QuickLook, Some("FilePane")),
         KeyBinding::new("space", TypeSpace, Some("TypeJumping")),
         KeyBinding::new("shift-space", ToggleMark, Some("FilePane")),
-        KeyBinding::new(sec("="), ZoomIn, Some("FilePane")),
-        KeyBinding::new(sec("-"), ZoomOut, Some("FilePane")),
         KeyBinding::new("insert", ToggleMark, Some("FilePane")),
         KeyBinding::new(sec("a"), MarkAll, Some("FilePane")),
         KeyBinding::new("alt-s", SelectByMask, Some("FilePane")),
@@ -232,11 +235,8 @@ pub fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new("tab", SwitchPane, Some("FilePane")),
         KeyBinding::new(sec("f"), FocusSearch, None),
-        KeyBinding::new(sec("\\"), TogglePanes, None),
         KeyBinding::new(sec("b"), ToggleSidebar, None),
-        KeyBinding::new("ctrl-`", ToggleTerminal, None),
         KeyBinding::new("f9", ToggleTerminal, None),
-        KeyBinding::new(sec(","), OpenSettings, None),
         KeyBinding::new(sec("p"), OpenPalette, None),
         KeyBinding::new("f3", QuickLook, Some("FilePane")),
         KeyBinding::new(sec("y"), QuickLook, Some("FilePane")),
@@ -294,6 +294,68 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(sec("shift-e"), ToggleShelf, None),
         KeyBinding::new(sec("j"), JumpToFolder, None),
     ]);
+    cx.bind_keys(PUNCTUATION.map(|(modifier, key, make)| make(join(modifier, key))));
+    let bound = Rc::new(RefCell::new(HashSet::new()));
+    sync_layout_keys(cx, &bound);
+    cx.on_keyboard_layout_change(move |cx| sync_layout_keys(cx, &bound))
+        .detach();
+}
+
+const SECONDARY: &str = if cfg!(target_os = "macos") {
+    "cmd"
+} else {
+    "ctrl"
+};
+
+type MakeBinding = fn(&'static str) -> KeyBinding;
+
+const PUNCTUATION: [(&str, &str, MakeBinding); 5] = [
+    (SECONDARY, ",", |k| KeyBinding::new(k, OpenSettings, None)),
+    (SECONDARY, "\\", |k| KeyBinding::new(k, TogglePanes, None)),
+    ("ctrl", "`", |k| KeyBinding::new(k, ToggleTerminal, None)),
+    (SECONDARY, "=", |k| {
+        KeyBinding::new(k, ZoomIn, Some("FilePane"))
+    }),
+    (SECONDARY, "-", |k| {
+        KeyBinding::new(k, ZoomOut, Some("FilePane"))
+    }),
+];
+
+type Bound = Rc<RefCell<HashSet<String>>>;
+
+fn join(modifier: &str, key: &str) -> &'static str {
+    Box::leak(format!("{modifier}-{key}").into_boxed_str())
+}
+
+fn sync_layout_keys(cx: &mut App, bound: &Bound) {
+    let mapper = cx.keyboard_mapper().clone();
+    let typed = |key| typed_key(mapper.as_ref(), key);
+    add_layout_keys(cx, &typed, bound, cfg!(windows));
+}
+
+pub(crate) fn typed_key(mapper: &dyn PlatformKeyboardMapper, key: &'static str) -> String {
+    mapper
+        .map_key_equivalent(Keystroke::parse(key).unwrap(), true)
+        .inner()
+        .key
+        .clone()
+}
+
+pub(crate) fn add_layout_keys(
+    cx: &mut App,
+    typed_key: &dyn Fn(&'static str) -> String,
+    bound: &Bound,
+    enabled: bool,
+) {
+    let mut bound = bound.borrow_mut();
+    let fresh = PUNCTUATION.map(|(modifier, key, make)| {
+        let typed = typed_key(join(modifier, key));
+        let taken = typed.chars().all(|c| c.is_ascii_alphanumeric())
+            || PUNCTUATION.iter().any(|(_, other, _)| *other == typed);
+        (enabled && !taken && bound.insert(format!("{modifier}-{typed}")))
+            .then(|| make(join(modifier, &typed)))
+    });
+    cx.bind_keys(fresh.into_iter().flatten());
 }
 
 pub(crate) const GROUP_KEY: &str = ["ctrl-alt-n", "cmd-ctrl-n"][cfg!(target_os = "macos") as usize];

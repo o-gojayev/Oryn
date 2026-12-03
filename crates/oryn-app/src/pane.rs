@@ -54,9 +54,20 @@ const FOLDER_COL: f32 = 240.0;
 const NAME_MIN: f32 = 120.0;
 const DIMS_COL: f32 = 100.0;
 const LENGTH_COL: f32 = 70.0;
+const META_MIN: f32 = 48.0;
+
+const DATE_LABEL_MIN: f32 = 100.0;
+
+pub(crate) fn date_head_label(width: f32) -> &'static str {
+    if width >= DATE_LABEL_MIN {
+        "Date modified"
+    } else {
+        "Date"
+    }
+}
 
 fn meta_cell(width: f32) -> Div {
-    div().w(px(width)).min_w_0().overflow_hidden()
+    div().w(px(width)).min_w(px(META_MIN)).overflow_hidden()
 }
 const MEDIA_PARALLEL: usize = 3;
 
@@ -193,6 +204,9 @@ pub enum PaneEvent {
     Drop { paths: Vec<PathBuf>, dir: PathBuf },
     Opened(PathBuf),
     OpenedFile(PathBuf),
+    OpenTab(PathBuf),
+    Back,
+    Forward,
 }
 
 #[derive(Clone)]
@@ -219,6 +233,26 @@ impl DragItem {
     pub(crate) fn paths(&self) -> Vec<PathBuf> {
         self.paths.clone()
     }
+
+    pub(crate) fn offered(&self) -> Option<ExternalDragPayload> {
+        let files = oryn_core::drag_out::offerable(&self.paths);
+        (!files.is_empty()).then(|| {
+            ExternalDragPayload::Files(FileDragPaths::new(files.into_iter().map(|p| {
+                let is_dir = p.is_dir();
+                (p, is_dir)
+            })))
+        })
+    }
+}
+
+pub(crate) struct OutgoingDrag(pub(crate) Vec<PathBuf>);
+
+impl Global for OutgoingDrag {}
+
+pub(crate) fn dropped_files(ext: &ExternalPaths, cx: &App) -> Vec<PathBuf> {
+    cx.try_global::<OutgoingDrag>()
+        .map(|own| own.0.clone())
+        .unwrap_or_else(|| ext.paths().to_vec())
 }
 
 pub struct DragPreview {
@@ -577,6 +611,7 @@ pub struct FilePane {
     pub show_length: bool,
     types: Vec<FileType>,
     grid_width: f32,
+    date_head_w: f32,
     columns: Vec<Column>,
     col_ix: usize,
     col_scroll: ScrollHandle,
@@ -659,6 +694,7 @@ impl FilePane {
             show_length: false,
             types: Vec::new(),
             grid_width: 0.0,
+            date_head_w: DATE_COL,
             columns: Vec::new(),
             col_ix: 0,
             col_scroll: ScrollHandle::new(),
@@ -897,7 +933,8 @@ impl FilePane {
         }
         if matches!(self.order.field, SortField::Dimensions | SortField::Length) {
             let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-            self.apply_filter(current.as_deref(), cx);
+            self.arrange_in_place(current.as_deref());
+            self.reset_columns(cx);
         }
         cx.notify();
     }
@@ -1187,7 +1224,8 @@ impl FilePane {
             }
             if self.order.field == SortField::Size {
                 let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
-                self.apply_filter(current.as_deref(), cx);
+                self.arrange_in_place(current.as_deref());
+                self.reset_columns(cx);
             }
             cx.notify();
         }
@@ -1337,7 +1375,26 @@ impl FilePane {
         self.pending.as_deref().unwrap_or(&self.path)
     }
 
+    fn arrange_in_place(&mut self, keep: Option<&str>) {
+        let anchor = self
+            .marker
+            .anchor()
+            .and_then(|i| self.rows.get(i))
+            .map(|r| r.name.clone());
+        self.arrange_rows(keep);
+        let anchor = anchor.and_then(|n| self.rows.iter().position(|r| r.name == n));
+        self.marker.move_anchor(anchor);
+    }
+
     fn apply_filter(&mut self, focus_name: Option<&str>, cx: &mut Context<Self>) {
+        self.arrange_rows(focus_name);
+        self.marker.reset();
+        self.scroll
+            .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
+        self.reset_columns(cx);
+    }
+
+    fn arrange_rows(&mut self, focus_name: Option<&str>) {
         let order = arrange(
             &self.all_rows,
             &self.filter,
@@ -1352,10 +1409,6 @@ impl FilePane {
         self.cursor = focus_name
             .and_then(|n| self.rows.iter().position(|r| r.name.as_ref() == n))
             .unwrap_or(0);
-        self.marker.reset();
-        self.scroll
-            .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
-        self.reset_columns(cx);
     }
 
     pub fn toggle_type(&mut self, kind: FileType, cx: &mut Context<Self>) {
@@ -1963,11 +2016,13 @@ impl FilePane {
                 }
                 rows.extend(items);
                 self.all_rows = rows;
+                self.error = None;
                 self.apply_cached_sizes(cx);
                 self.apply_cached_media(cx);
                 self.selection.retain(&self.all_rows);
+                self.marker.retain(&self.all_rows);
                 let old = self.cursor;
-                self.apply_filter(keep.as_deref(), cx);
+                self.arrange_in_place(keep.as_deref());
                 let found = keep
                     .as_deref()
                     .is_some_and(|k| self.rows.iter().any(|r| r.name.as_ref() == k));
@@ -1975,7 +2030,11 @@ impl FilePane {
                     self.cursor = old.min(self.rows.len() - 1);
                     self.scroll
                         .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
+                } else if focus.is_some() {
+                    self.scroll
+                        .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
                 }
+                self.reset_columns(cx);
             }
             Err(err) => self.error = Some(format!("Can't open this folder: {err}").into()),
         }
@@ -2084,6 +2143,13 @@ impl FilePane {
             self.forward.clear();
             self.load(path, None, cx);
         }
+    }
+
+    fn drop_files(&mut self, ext: &ExternalPaths, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        let own = cx.has_global::<OutgoingDrag>();
+        let dir = folder.filter(|_| own).unwrap_or_else(|| self.op_dir());
+        let paths = dropped_files(ext, cx);
+        cx.emit(PaneEvent::Drop { paths, dir });
     }
 
     fn drop_into(&mut self, dir: PathBuf, item: &DragItem, cx: &mut Context<Self>) {
@@ -2625,11 +2691,15 @@ impl FilePane {
         }
     }
 
-    pub fn go_parent(&mut self, cx: &mut Context<Self>) {
+    pub fn parent_path(&self) -> Option<PathBuf> {
         if at_server_root(self.destination()) {
-            return;
+            return None;
         }
-        let Some(parent) = self.destination().parent().map(Path::to_path_buf) else {
+        self.destination().parent().map(Path::to_path_buf)
+    }
+
+    pub fn go_parent(&mut self, cx: &mut Context<Self>) {
+        let Some(parent) = self.parent_path() else {
             return;
         };
         let from = self.title().to_string();
@@ -2637,6 +2707,52 @@ impl FilePane {
         self.back.extend(here);
         self.forward.clear();
         self.load(parent, Some(&from), cx);
+    }
+
+    fn open_in_tab(&self, ix: usize, cx: &mut Context<Self>) {
+        self.emit_tab(&self.rows[ix], &self.path, cx);
+    }
+
+    fn open_column_in_tab(&self, ci: usize, ri: usize, cx: &mut Context<Self>) {
+        let col = &self.columns[ci];
+        self.emit_tab(&col.rows[ri], &col.path, cx);
+    }
+
+    fn emit_tab(&self, row: &Row, dir: &Path, cx: &mut Context<Self>) {
+        let target = if row.is_parent {
+            self.parent_path()
+        } else if row.is_dir {
+            Some(dir.join(row.name.as_ref()))
+        } else {
+            None
+        };
+        if let Some(path) = target {
+            cx.emit(PaneEvent::OpenTab(path));
+        }
+    }
+
+    pub fn folder_targets(&self) -> Vec<PathBuf> {
+        let dir = self.op_dir();
+        let (_, selection) = self.marks();
+        if selection.is_empty() {
+            return self
+                .cursor_entry()
+                .filter(|(_, is_dir)| *is_dir)
+                .map(|(name, _)| vec![dir.join(name)])
+                .unwrap_or_default();
+        }
+        self.shown_rows()
+            .iter()
+            .filter(|r| r.is_dir && !r.is_parent && selection.contains(r.name.as_ref()))
+            .map(|r| dir.join(r.name.as_ref()))
+            .collect()
+    }
+
+    fn shown_rows(&self) -> &[Row] {
+        match self.columns.get(self.col_ix) {
+            Some(col) if self.view == ViewMode::Columns && self.col_ix > 0 => &col.rows,
+            _ => &self.rows,
+        }
     }
 
     fn header_cell(
@@ -2661,6 +2777,7 @@ impl FilePane {
             .flex()
             .items_center()
             .gap(px(4.0))
+            .min_w_0()
             .cursor_pointer()
             .when(active, |d| d.text_color(p.text_secondary))
             .hover(|s| s.text_color(p.text_strong))
@@ -2668,11 +2785,26 @@ impl FilePane {
                 this.sort_by(field, cx);
                 window.focus(&this.focus, cx);
             }))
-            .child(label)
-            .when(active, |d| d.child(div().text_size(px(9.0)).child(arrow)))
+            .child(
+                div()
+                    .debug_selector(move || format!("label-{id}"))
+                    .min_w_0()
+                    .truncate()
+                    .child(label),
+            )
+            .when(active, |d| {
+                d.child(
+                    div()
+                        .debug_selector(move || format!("arrow-{id}"))
+                        .flex_none()
+                        .text_size(px(9.0))
+                        .child(arrow),
+                )
+            })
     }
 
     fn render_header(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.entity().downgrade();
         div()
             .flex()
             .flex_none()
@@ -2711,6 +2843,7 @@ impl FilePane {
             .when(self.show_dimensions, |d| {
                 d.child(
                     meta_cell(DIMS_COL)
+                        .debug_selector(|| "head-dims".into())
                         .flex()
                         .justify_end()
                         .child(self.header_cell(
@@ -2725,6 +2858,7 @@ impl FilePane {
             .when(self.show_length, |d| {
                 d.child(
                     meta_cell(LENGTH_COL)
+                        .debug_selector(|| "head-length".into())
                         .flex()
                         .justify_end()
                         .child(self.header_cell("sort-length", "Length", SortField::Length, p, cx)),
@@ -2732,10 +2866,33 @@ impl FilePane {
             })
             .child(
                 meta_cell(DATE_COL)
+                    .relative()
                     .debug_selector(|| "head-date".into())
                     .flex()
                     .justify_end()
-                    .child(self.header_cell("sort-date", "Date modified", SortField::Date, p, cx)),
+                    .child(
+                        canvas(
+                            move |bounds, _, cx| {
+                                let w = crate::scale::logical(bounds.size.width.as_f32());
+                                let _ = this.update(cx, |pane, cx| {
+                                    if (pane.date_head_w - w).abs() > 0.5 {
+                                        pane.date_head_w = w;
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
+                    )
+                    .child(self.header_cell(
+                        "sort-date",
+                        date_head_label(self.date_head_w),
+                        SortField::Date,
+                        p,
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -2874,6 +3031,11 @@ impl FilePane {
                     this.open_at(ix, cx);
                 }
             }))
+            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.is_middle_click() {
+                    this.open_in_tab(ix, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -2883,11 +3045,13 @@ impl FilePane {
             )
             .when(!row.is_parent, |d| {
                 d.on_drag(self.drag_item(self.path.clone(), row), Self::drag_preview)
+                    .external_drag_payload(|item: &DragItem, _, _| item.offered())
             })
             .when(row.is_dir && !row.is_parent, |d| {
                 let dir = self.path.join(row.name.as_ref());
                 let armed = self.spring_target() == Some(dir.as_path());
                 let watch = dir.clone();
+                let into = dir.clone();
                 d.drag_over::<DragItem>(|s, _, _, cx| {
                     let p = palette(cx);
                     s.bg(with_alpha(p.accent, 0.35))
@@ -2901,6 +3065,9 @@ impl FilePane {
                 .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
                     cx.stop_propagation();
                     this.drop_into(dir.clone(), item, cx);
+                }))
+                .on_drop(cx.listener(move |this, ext: &ExternalPaths, _, cx| {
+                    this.drop_files(ext, Some(into.clone()), cx);
                 }))
                 .when(armed, |d| d.child(spring_pulse(&row.name, p.accent)))
             })
@@ -3066,6 +3233,11 @@ impl FilePane {
                     this.col_open(cx);
                 }
             }))
+            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.is_middle_click() {
+                    this.open_column_in_tab(ci, ri, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -3076,6 +3248,7 @@ impl FilePane {
                 }),
             )
             .on_drag(self.drag_item(col.path.clone(), row), Self::drag_preview)
+            .external_drag_payload(|item: &DragItem, _, _| item.offered())
             .child(file_icon(&row.name, row.is_dir, false, p))
             .child(
                 div()
@@ -3331,6 +3504,11 @@ impl FilePane {
                     this.open_at(ix, cx);
                 }
             }))
+            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.is_middle_click() {
+                    this.open_in_tab(ix, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -3340,11 +3518,13 @@ impl FilePane {
             )
             .when(!row.is_parent, |d| {
                 d.on_drag(self.drag_item(self.path.clone(), row), Self::drag_preview)
+                    .external_drag_payload(|item: &DragItem, _, _| item.offered())
             })
             .when(row.is_dir && !row.is_parent, |d| {
                 let dir = self.path.join(row.name.as_ref());
                 let armed = self.spring_target() == Some(dir.as_path());
                 let watch = dir.clone();
+                let into = dir.clone();
                 d.drag_over::<DragItem>(|s, _, _, cx| {
                     let p = palette(cx);
                     s.bg(with_alpha(p.accent, 0.35))
@@ -3358,6 +3538,9 @@ impl FilePane {
                 .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
                     cx.stop_propagation();
                     this.drop_into(dir.clone(), item, cx);
+                }))
+                .on_drop(cx.listener(move |this, ext: &ExternalPaths, _, cx| {
+                    this.drop_files(ext, Some(into.clone()), cx);
                 }))
                 .when(armed, |d| d.child(spring_pulse(&row.name, p.accent)))
             })
@@ -3540,6 +3723,20 @@ impl Render for FilePane {
                     cx.emit(PaneEvent::ContextMenu(ev.position, false));
                 }),
             )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PaneEvent::Back);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|_, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(PaneEvent::Forward);
+                }),
+            )
             .drag_over::<DragItem>(|s, _, _, cx| {
                 let p = palette(cx);
                 s.border_color(p.accent)
@@ -3553,11 +3750,7 @@ impl Render for FilePane {
                 this.drop_into(dir, item, cx);
             }))
             .on_drop(cx.listener(|this, ext: &ExternalPaths, _, cx| {
-                let dir = this.op_dir();
-                let paths: Vec<PathBuf> = ext.paths().to_vec();
-                if !paths.is_empty() {
-                    cx.emit(PaneEvent::Drop { paths, dir });
-                }
+                this.drop_files(ext, None, cx);
             }))
             .on_action(cx.listener(Self::move_up))
             .on_action(cx.listener(Self::move_down))
