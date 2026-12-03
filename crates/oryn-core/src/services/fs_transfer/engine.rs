@@ -353,7 +353,7 @@ impl<'a> CopyEngine<'a> {
         }
         #[cfg(not(unix))]
         {
-            let _ = target;
+            let _ = (target, meta);
             self.stats.symlinks_skipped += 1;
             self.sink
                 .emit(json!({"type": "skip", "path": self.rel_of(src), "reason": "symlink"}));
