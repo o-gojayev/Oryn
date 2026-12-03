@@ -97,6 +97,8 @@ fn the_arrow_keys_do_nothing_while_the_dialog_itself_has_the_focus(cx: &mut Test
     let (window, ws) = open_settings_tall(cx);
     assert_eq!(focused_theme(cx, window, &ws), None);
     visual(cx, window).simulate_keystrokes("left");
+    assert!(is_dark(cx));
+    assert_eq!(saved_settings().theme, ThemeChoice::Dark);
     visual(cx, window).simulate_keystrokes("right");
     assert!(is_dark(cx));
     assert_eq!(saved_settings().theme, ThemeChoice::Dark);
@@ -157,4 +159,22 @@ fn picking_an_accent_saves_it_and_draws_it_in_the_light_theme(cx: &mut TestAppCo
     let p = cx.update(|cx| crate::theme::palette(cx));
     assert_eq!(p.accent, crate::theme::hex(crate::theme::TRAYS[3].accent));
     assert!(!p.dark);
+}
+
+#[gpui_kit::test]
+fn tab_reaches_the_theme_group_and_the_arrows_then_change_the_theme(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (window, ws) = open_settings_tall(cx);
+    let mut presses = 0;
+    while focused_theme(cx, window, &ws).is_none() && presses < 60 {
+        visual(cx, window).simulate_keystrokes("tab");
+        presses += 1;
+    }
+    assert!(
+        focused_theme(cx, window, &ws).is_some(),
+        "tab never reached the theme group"
+    );
+    let at = focused_theme(cx, window, &ws).unwrap();
+    visual(cx, window).simulate_keystrokes(if at == 0 { "right" } else { "left" });
+    assert_ne!(saved_settings().theme, ThemeChoice::Dark);
 }

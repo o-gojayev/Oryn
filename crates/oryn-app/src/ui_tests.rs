@@ -5499,6 +5499,7 @@ mod status_bar;
 mod tab_fields;
 mod terminal;
 mod theme;
+mod theme_review;
 mod theme_surfaces;
 mod trash_error;
 mod type_chips;
