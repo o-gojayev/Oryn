@@ -5479,11 +5479,13 @@ mod quit;
 mod refresh;
 mod rename_case;
 mod rename_stem;
+mod row_height;
 #[cfg(unix)]
 mod safe_replace;
 mod saved_searches;
 mod scale_zoom;
 mod select_visible;
+mod selection_bar;
 mod set_date;
 mod settings_delay;
 mod settings_scroll;

@@ -5,7 +5,7 @@ use gpui_kit::*;
 use crate::scale::px;
 
 use oryn_core::media_columns::MediaColumn;
-use oryn_core::settings::{ThemeChoice, UI_SCALES};
+use oryn_core::settings::{RowHeight, ThemeChoice, UI_SCALES};
 use oryn_core::settings_sections::{Section, matches};
 use oryn_core::spring::Delay;
 use oryn_core::ui::arrange::FoldersOnTop;
@@ -32,6 +32,7 @@ enum Toggle {
     Dimensions,
     Length,
     Preview,
+    SelectionBar,
 }
 
 pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
@@ -42,7 +43,7 @@ pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
     "List files and folders whose names start with a dot."
 };
 
-const TOGGLES: [(Toggle, Section, &str, &str, &str); 14] = [
+const TOGGLES: [(Toggle, Section, &str, &str, &str); 15] = [
     (
         Toggle::ShowHidden,
         Section::Files,
@@ -128,6 +129,13 @@ const TOGGLES: [(Toggle, Section, &str, &str, &str); 14] = [
         "Shows the selected file on the right.",
     ),
     (
+        Toggle::SelectionBar,
+        Section::Look,
+        "settings-selection-bar",
+        "Selection bar",
+        "Shows cut, copy and delete under the files.",
+    ),
+    (
         Toggle::Spring,
         Section::Files,
         "settings-spring",
@@ -142,6 +150,8 @@ const TOGGLES: [(Toggle, Section, &str, &str, &str); 14] = [
         "Look for a newer Oryn release on GitHub when the app starts.",
     ),
 ];
+
+const ROW_HEIGHTS: [RowHeight; 3] = [RowHeight::Compact, RowHeight::Normal, RowHeight::Roomy];
 
 const DELAY_TITLE: &str = "How long to hold a drag over a folder before it opens";
 
@@ -262,6 +272,7 @@ impl Workspace {
             Toggle::Dimensions => self.settings.show_dimensions,
             Toggle::Length => self.settings.show_length,
             Toggle::Preview => self.preview_panel,
+            Toggle::SelectionBar => self.settings.selection_bar,
         }
     }
 
@@ -288,6 +299,7 @@ impl Workspace {
             }
             Toggle::Sidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
             Toggle::Preview => self.toggle_preview_panel(&TogglePreviewPanel, window, cx),
+            Toggle::SelectionBar => self.settings.selection_bar = !self.settings.selection_bar,
             Toggle::StartOnHome => self.settings.start_on_home = !self.settings.start_on_home,
             Toggle::FolderSizes => {
                 let on = !self.settings.auto_folder_sizes;
@@ -376,6 +388,25 @@ impl Workspace {
         self.persist(cx);
     }
 
+    fn step_row_height(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let current = ROW_HEIGHTS
+            .iter()
+            .position(|c| *c == self.settings.row_height)
+            .unwrap_or(1) as isize;
+        let next = (current + step).clamp(0, ROW_HEIGHTS.len() as isize - 1) as usize;
+        window.focus(&self.row_height_focus[next], cx);
+        self.pick_row_height(ROW_HEIGHTS[next], cx);
+    }
+
+    fn pick_row_height(&mut self, height: RowHeight, cx: &mut Context<Self>) {
+        self.settings.row_height = height;
+        for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
+            pane.update(cx, |p, cx| p.set_row_height(height, cx));
+        }
+        self.persist(cx);
+        cx.notify();
+    }
+
     fn pick_view(&mut self, view: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
         self.set_view(view, window, cx);
         if let Some(f) = &self.settings_open {
@@ -461,6 +492,39 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, w, cx| {
                     w.focus(&this.theme_focus[ix], cx);
                     this.pick_theme(choice, cx)
+                }))
+                .child(label)
+        });
+        let row_height = self.settings.row_height;
+        let row_height_modes = [
+            (RowHeight::Compact, "Compact"),
+            (RowHeight::Normal, "Normal"),
+            (RowHeight::Roomy, "Roomy"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(ix, (choice, label))| {
+            let on = row_height == choice;
+            div()
+                .id(("row-height", ix))
+                .debug_selector(move || format!("row-height-{}", label.to_lowercase()))
+                .track_focus(&self.row_height_focus[ix])
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_selected(on)
+                .flex_1()
+                .flex()
+                .justify_center()
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .text_color(if on { p.on_accent } else { p.text })
+                .when(on, |d| d.bg(p.accent))
+                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    w.focus(&this.row_height_focus[ix], cx);
+                    this.pick_row_height(choice, cx)
                 }))
                 .child(label)
         });
@@ -722,6 +786,43 @@ impl Workspace {
                             .flex()
                             .justify_between()
                             .children(swatches),
+                    )
+                    .into_any_element(),
+            },
+            Control {
+                section: Section::Look,
+                title: "Row height",
+                words: "How close the rows of a list are. Compact Normal Roomy",
+                el: div()
+                    .flex()
+                    .flex_col()
+                    .child(section("Row height"))
+                    .child(
+                        div()
+                            .id("row-height-group")
+                            .debug_selector(|| "row-height-group".into())
+                            .key_context("RowHeightGroup")
+                            .on_action(cx.listener(|this, _: &PickRowHeightBefore, w, cx| {
+                                this.step_row_height(-1, w, cx)
+                            }))
+                            .on_action(cx.listener(|this, _: &PickRowHeightAfter, w, cx| {
+                                this.step_row_height(1, w, cx)
+                            }))
+                            .role(Role::RadioGroup)
+                            .aria_label("Row height")
+                            .flex()
+                            .p(px(2.0))
+                            .gap(px(2.0))
+                            .rounded(px(8.0))
+                            .bg(p.ink(0.06))
+                            .children(row_height_modes),
+                    )
+                    .child(
+                        div()
+                            .mt(px(6.0))
+                            .text_size(px(11.5))
+                            .text_color(p.text_muted)
+                            .child("How close the rows of a list are."),
                     )
                     .into_any_element(),
             },

@@ -17,6 +17,25 @@ pub enum ThemeChoice {
     System,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RowHeight {
+    Compact,
+    #[default]
+    Normal,
+    Roomy,
+}
+
+impl RowHeight {
+    pub fn pixels(self) -> f32 {
+        match self {
+            Self::Compact => 24.0,
+            Self::Normal => 30.0,
+            Self::Roomy => 38.0,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowPlace {
     pub x: i32,
@@ -51,10 +70,12 @@ pub struct Settings {
     pub open_with: Vec<String>,
     pub ui_scale: u16,
     pub theme: ThemeChoice,
+    pub row_height: RowHeight,
     pub type_chips: bool,
     pub show_dimensions: bool,
     pub show_length: bool,
     pub preview_panel: bool,
+    pub selection_bar: bool,
     pub window: Option<WindowPlace>,
 }
 
@@ -82,10 +103,12 @@ impl Default for Settings {
             open_with: Vec::new(),
             ui_scale: DEFAULT_UI_SCALE,
             theme: ThemeChoice::Dark,
+            row_height: RowHeight::Normal,
             type_chips: true,
             show_dimensions: false,
             show_length: false,
             preview_panel: false,
+            selection_bar: true,
             window: None,
         }
     }
@@ -440,5 +463,63 @@ mod tests {
         let loaded = Settings::load_from(&path);
         assert_eq!(loaded.theme, ThemeChoice::Dark);
         assert!(loaded.show_length);
+    }
+
+    #[test]
+    fn the_selection_bar_is_on_until_switched_off_and_survives_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        assert!(Settings::default().selection_bar);
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert!(Settings::load_from(&path).selection_bar);
+        fs::write(&path, r#"{"selectionBar": "maybe", "tray": 2}"#).unwrap();
+        let bad = Settings::load_from(&path);
+        assert!(bad.selection_bar);
+        assert_eq!(bad.tray, 2);
+        let off = Settings {
+            selection_bar: false,
+            ..Default::default()
+        };
+        off.save_to(&path).unwrap();
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains(r#""selectionBar": false"#));
+        assert_eq!(Settings::load_from(&path), off);
+    }
+
+    #[test]
+    fn rows_are_normal_until_chosen_and_each_choice_survives_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        assert_eq!(Settings::default().row_height, RowHeight::Normal);
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).row_height, RowHeight::Normal);
+        for choice in [RowHeight::Compact, RowHeight::Normal, RowHeight::Roomy] {
+            let s = Settings {
+                row_height: choice,
+                ..Default::default()
+            };
+            s.save_to(&path).unwrap();
+            assert_eq!(Settings::load_from(&path).row_height, choice);
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""rowHeight": "roomy""#));
+    }
+
+    #[test]
+    fn an_unknown_row_height_resets_only_the_row_height() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, r#"{"rowHeight": "huge", "showLength": true}"#).unwrap();
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.row_height, RowHeight::Normal);
+        assert!(loaded.show_length);
+    }
+
+    #[test]
+    fn the_three_row_heights_are_24_30_and_38_pixels() {
+        assert_eq!(RowHeight::Compact.pixels(), 24.0);
+        assert_eq!(RowHeight::Normal.pixels(), 30.0);
+        assert_eq!(RowHeight::Roomy.pixels(), 38.0);
     }
 }

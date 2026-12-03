@@ -110,6 +110,7 @@ pub struct Workspace {
     settings: Settings,
     settings_open: Option<FocusHandle>,
     pub(crate) theme_focus: [FocusHandle; 3],
+    pub(crate) row_height_focus: [FocusHandle; 3],
     settings_scroll: crate::scrollbar::Scroll,
     settings_section: oryn_core::settings_sections::Section,
     settings_search: Option<Entity<InputState>>,
@@ -303,6 +304,7 @@ impl Workspace {
                 p.auto_sizes = settings.auto_folder_sizes;
                 p.set_spring(settings.spring_loading, settings.spring_delay, cx);
                 p.type_chips = settings.type_chips;
+                p.row_height = settings.row_height;
                 p.show_dimensions = settings.show_dimensions;
                 p.show_length = settings.show_length;
                 p.set_folders_on_top(settings.folders_on_top, cx);
@@ -406,6 +408,7 @@ impl Workspace {
             settings,
             settings_open: None,
             theme_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
+            row_height_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             settings_scroll: Default::default(),
             settings_section: oryn_core::settings_sections::Section::Look,
             settings_search: None,
@@ -537,6 +540,7 @@ impl Workspace {
         let auto_sizes = self.settings.auto_folder_sizes;
         let (spring, delay) = (self.settings.spring_loading, self.settings.spring_delay);
         let chips = self.settings.type_chips;
+        let row_height = self.settings.row_height;
         let (dimensions, length) = (self.settings.show_dimensions, self.settings.show_length);
         let synced = self.sync.is_some().then_some(side);
         pane.update(cx, |p, cx| {
@@ -544,6 +548,7 @@ impl Workspace {
             p.auto_sizes = auto_sizes;
             p.set_spring(spring, delay, cx);
             p.type_chips = chips;
+            p.row_height = row_height;
             p.show_dimensions = dimensions;
             p.show_length = length;
             p.default_view = view;
@@ -2277,6 +2282,12 @@ impl Workspace {
             let pane = self.pane(i).clone();
             let on = show_preview && i == active;
             pane.update(cx, |p, cx| p.set_preview_shown(on, cx));
+        }
+        for i in 0..2 {
+            let bar = self.settings.selection_bar && i == active;
+            self.pane(i)
+                .clone()
+                .update(cx, |p, cx| p.set_selection_bar(bar, cx));
         }
 
         div()
