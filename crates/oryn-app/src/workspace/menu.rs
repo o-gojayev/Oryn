@@ -1035,11 +1035,17 @@ impl Workspace {
                 .inset_0()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, w, cx| this.close_menu(w, cx)),
+                    cx.listener(|this, _, w, cx| {
+                        this.close_menu(w, cx);
+                        w.prevent_default();
+                    }),
                 )
                 .on_mouse_down(
                     MouseButton::Right,
-                    cx.listener(|this, _, w, cx| this.close_menu(w, cx)),
+                    cx.listener(|this, _, w, cx| {
+                        this.close_menu(w, cx);
+                        w.prevent_default();
+                    }),
                 )
                 .child(deferred(
                     anchored()

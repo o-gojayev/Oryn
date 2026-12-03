@@ -224,6 +224,8 @@ gpui_kit::assets::icon_assets!(
         FilePlus,
         ListChecks,
         RefreshCw,
+        RotateCcw,
+        FolderClock,
         Search,
         GitBranch,
         GitCompare,
