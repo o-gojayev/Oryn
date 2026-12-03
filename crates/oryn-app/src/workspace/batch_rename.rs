@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -154,6 +154,27 @@ impl Workspace {
             .map(|e| e.to_string())
     }
 
+    #[cfg(test)]
+    pub fn fail_batch_for_test(
+        &mut self,
+        left: &[(&str, &str)],
+        error: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self
+            .batch
+            .as_ref()
+            .expect("batch rename is open")
+            .dir
+            .clone();
+        let left = left
+            .iter()
+            .map(|(old, now)| (old.to_string(), now.to_string()))
+            .collect();
+        self.finish_batch(&dir, (left, Some(error.into())), None, window, cx);
+    }
+
     fn close_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.batch = None;
         self.focus_pane(self.active, window, cx);
@@ -164,31 +185,38 @@ impl Workspace {
             return;
         };
         let planned = plan(&b.names, &b.options(cx), Day::today(), &b.others);
-        let (renamed, error) = apply_plan(&b.dir, &planned);
-        let moves: Vec<(PathBuf, PathBuf)> = renamed
-            .iter()
-            .map(|(old, new)| (b.dir.join(old), b.dir.join(new)))
-            .collect();
+        let dir = b.dir.clone();
+        let outcome = apply_plan(&dir, &planned);
+        let focus = planned.first().map(|p| p.new.clone());
+        self.finish_batch(&dir, outcome, focus.as_deref(), window, cx);
+    }
+
+    fn finish_batch(
+        &mut self,
+        dir: &Path,
+        (renamed, error): (Vec<(String, String)>, Option<String>),
+        focus: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let n = renamed.len();
+        let change = Change::renamed(dir, &renamed);
+        self.record_changes(
+            format!("Batch Rename of {}", items(n)),
+            change.into_iter().collect(),
+        );
         match error {
             None => {
-                let n = renamed.len();
-                let change = Change::renamed(&b.dir, &renamed);
-                self.record_changes(
-                    format!("Batch Rename of {}", items(n)),
-                    change.into_iter().collect(),
-                );
-                let focus = planned.first().map(|p| p.new.clone());
                 self.close_batch(window, cx);
                 self.active_pane()
                     .clone()
                     .update(cx, |p, _| p.clear_marks());
-                self.refresh_all(focus.as_deref(), cx);
+                self.refresh_all(focus, cx);
                 self.active_pane().clone().update(cx, |p, cx| {
                     p.report(format!("Renamed {}.", plural(n, "item")), cx)
                 });
             }
             Some(e) => {
-                self.tags_follow(&moves);
                 if let Some(b) = &mut self.batch {
                     b.error = Some(plain_error(&e).into());
                 }
