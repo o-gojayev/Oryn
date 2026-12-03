@@ -193,6 +193,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 item("folder-input", "Move to Other Pane", "F6", MoveToOther),
                 item("copy-plus", "Duplicate", "Shift+F5", DuplicateItems),
                 item("link", "Make Link", "", MakeLink),
+                item("clock", "Set Modified Date", "", SetDate),
                 item("pencil", "Rename", "F2", RenameItem),
                 item("text-cursor-input", "Batch Rename\u{2026}", "", MultiRename),
                 item(

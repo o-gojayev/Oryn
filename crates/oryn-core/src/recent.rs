@@ -113,6 +113,7 @@ impl Recent {
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { .. } => {}
             Change::EmptyFolder { .. } => {}
+            Change::Dated { .. } => {}
         }
     }
 
@@ -403,6 +404,14 @@ mod tests {
         let mut recent = Recent::default();
         recent.note_change(&change, 1);
         assert_eq!(names(&recent.files()), ["d", "b"]);
+    }
+
+    #[test]
+    fn a_changed_date_is_not_noted() {
+        let mut recent = Recent::default();
+        let at = std::time::UNIX_EPOCH;
+        recent.note_change(&Change::dated(Path::new("old"), at, at), 1);
+        assert!(recent.is_empty());
     }
 
     #[cfg(not(target_os = "macos"))]

@@ -56,6 +56,7 @@ actions!(
         MoveToOther,
         DuplicateItems,
         MakeLink,
+        SetDate,
         ShowLinkTarget,
         CompressZip,
         ExtractHere,
