@@ -3278,11 +3278,6 @@ impl FilePane {
         let marked = self.column_marked(ci, &row.name);
         let lit = marked || (selected && active && ci == self.col_ix);
         let strong = lit && (marked || !self.has_marks() || ci != self.col_ix);
-        let target = if row.is_dir {
-            col.path.join(row.name.as_ref())
-        } else {
-            col.path.clone()
-        };
         let item = div()
             .id(ri)
             .debug_selector(|| format!("col-{ci}-{}", row.name))
@@ -3361,7 +3356,11 @@ impl FilePane {
                         .child("\u{203a}"),
                 )
             });
-        file_drop_target(item, target, cx, |pane, paths, dir, _, cx| {
+        if !row.is_dir {
+            return item;
+        }
+        let into = col.path.join(row.name.as_ref());
+        file_drop_target(item, into, cx, |pane, paths, dir, _, cx| {
             pane.emit_drop(paths, dir, cx)
         })
     }
