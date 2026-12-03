@@ -421,11 +421,7 @@ impl Render for TagsTool {
                 .justify_center()
                 .cursor_pointer()
                 .border_2()
-                .border_color(if on {
-                    hex(0xffffff)
-                } else {
-                    transparent_black()
-                })
+                .border_color(if on { p.ring() } else { transparent_black() })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.filter = name.clone();
                     cx.notify();

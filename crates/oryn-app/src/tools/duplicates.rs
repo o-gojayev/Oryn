@@ -8,7 +8,7 @@ use oryn_core::services::fs_transfer::OverwritePolicy;
 
 use super::*;
 use crate::icons::file_icon;
-use crate::theme::palette;
+use crate::theme::{DANGER, hex, palette};
 
 pub struct DuplicatesTool {
     root: PathBuf,
@@ -224,8 +224,8 @@ impl DuplicatesTool {
                             .justify_center()
                             .text_size(px(10.0))
                             .when(on, |d| {
-                                d.bg(hex(0xff453a))
-                                    .border_color(hex(0xff453a))
+                                d.bg(hex(DANGER))
+                                    .border_color(hex(DANGER))
                                     .text_color(hex(0xffffff))
                                     .child("\u{2713}")
                             })

@@ -1136,11 +1136,9 @@ impl Workspace {
         Some(
             div()
                 .id("job")
+                .debug_selector(|| "job".into())
                 .role(Role::Status)
                 .aria_label(SharedString::from(summary))
-                .absolute()
-                .right(px(20.0))
-                .bottom(px(40.0))
                 .w(px(340.0))
                 .p(px(14.0))
                 .flex()
@@ -1361,9 +1359,6 @@ impl Workspace {
         }
         Some(
             div()
-                .absolute()
-                .right(px(20.0))
-                .bottom(px(40.0))
                 .w(px(340.0))
                 .flex()
                 .flex_col()

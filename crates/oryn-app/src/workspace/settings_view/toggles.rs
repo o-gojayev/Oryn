@@ -59,7 +59,7 @@ pub(super) fn toggle_control(
                 .rounded_full()
                 .flex()
                 .when(on, |d| d.justify_end().bg(p.accent))
-                .when(!on, |d| d.bg(p.ink(0.16)))
+                .when(!on, |d| d.bg(p.off_track()))
                 .child(div().size(px(16.0)).rounded_full().bg(hex(0xffffff))),
         )
         .into_any_element();

@@ -19,7 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A damaged tags or favorites file is kept with a `.bad` ending. Before, the next save replaced it and everything in it was lost.
 
 ### Fixed
-- The View choice under Settings > Look sets the view for every folder without a saved view, in every tab, and it is kept after a restart. It no longer saves a view for the current folder.
+- The tab stays readable in a small window. The Remote servers and Terminal buttons leave the header there, as both are also in the sidebar and the status bar.
+- The More button no longer looks active while another menu is open.
+- The toolbar moves to a second line in a small window. Before, its last buttons were cut off.
+- The grid fills the window as soon as it opens and when the window changes size. Before, it showed one column until the next click or key.
+- The grid shows the right number of columns at every interface scale, and the arrow keys move by that same count.
+- Text on accent buttons is white or near black, whichever reads better, in normal and hover state for every accent.
+- Danger buttons in dialogs and tools use one darker red with white text that reads clearly, in normal and hover state.
+- The settings dialog keeps the same height in every section at 150% in a 900 by 560 window, and its section list scrolls when needed.
+- Confirm, batch rename and other dialogs fit a 900 by 560 window at 150%, and their buttons stay visible with the body scrolling.
+- The Synced badge no longer covers the Size column header.
+- Folder, drive and file type icons, and the off switch, read clearly on the card in the light theme.
+- The selected accent swatch and the selected tag filter have a visible ring in the light theme.
+- A running job panel and a failure panel no longer overlap.
+- The current folder crumb and the Settings button stay visible in a 900 by 560 window, with the sidebar open and many tabs.
+- The View choice under Settings > Files and folders sets the view for every folder without a saved view, in every tab, and it is kept after a restart. It no longer saves a view for the current folder.
 - Reopen Closed Tab puts the tab after the pinned tabs, and Unpin Tab no longer crashes.
 - Batch Rename says "Select files from one folder." and does not open when the selected files are in different folders.
 - A folder that fails to open no longer changes Back and Forward.

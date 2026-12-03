@@ -8,7 +8,7 @@ use gpui_kit::*;
 use crate::scale::px;
 
 use crate::icons::icon;
-use crate::theme::{Palette, hex, with_alpha};
+use crate::theme::{DANGER, DANGER_HOVER, Palette, hex, with_alpha};
 
 pub mod checksum;
 pub mod compare;
@@ -226,14 +226,14 @@ pub fn button(
             .text_color(p.on_accent)
             .font_weight(FontWeight::SEMIBOLD)
             .hover({
-                let h = p.accent_hover;
-                move |s| s.bg(h)
+                let (h, t) = (p.accent_hover, p.on_accent_hover);
+                move |s| s.bg(h).text_color(t)
             }),
         Tone::Danger => base
-            .bg(hex(0xff453a))
+            .bg(hex(DANGER))
             .text_color(hex(0xffffff))
             .font_weight(FontWeight::SEMIBOLD)
-            .hover(|s| s.bg(hex(0xe0382e))),
+            .hover(|s| s.bg(hex(DANGER_HOVER))),
         Tone::Plain => base
             .bg(p.ink(0.08))
             .border_1()

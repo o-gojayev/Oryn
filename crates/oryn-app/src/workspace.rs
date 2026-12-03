@@ -69,6 +69,7 @@ use jobs::Job;
 pub use jobs::{JobView, after_next_job, hold_next_job};
 use oryn_core::closed_tabs::ClosedTabs;
 
+const NARROW_HEADER: f32 = 700.0;
 const TRAFFIC_LIGHTS: f32 = 78.0;
 
 pub struct Workspace {
@@ -1006,7 +1007,7 @@ impl Workspace {
                 let row = Self::sidebar_row(
                     ("drive", i),
                     volume_label(v, os).into(),
-                    icon(volume_icon(v), 16.0, p.accent).into_any_element(),
+                    icon(volume_icon(v), 16.0, p.accent_text).into_any_element(),
                     drive_text(i, v, os),
                     current == v.mount,
                     p,
@@ -1436,7 +1437,7 @@ impl Workspace {
                                 Self::sidebar_item(
                                     ("drive", 0usize),
                                     drive.label.into(),
-                                    icon(drive.icon, 16.0, p.accent).into_any_element(),
+                                    icon(drive.icon, 16.0, p.accent_text).into_any_element(),
                                     current == drive.path,
                                     p,
                                 )
@@ -1575,6 +1576,7 @@ impl Workspace {
     fn render_header(
         &self,
         title: SharedString,
+        narrow: bool,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1705,26 +1707,31 @@ impl Workspace {
                             ),
                         )
                     })
-                    .when(self.shows_button(ToolbarButton::Remote, false), |d| {
+                    .when(
+                        !narrow && self.shows_button(ToolbarButton::Remote, false),
+                        |d| {
+                            d.child(
+                                Self::icon_button("remote", "remote", "Remote servers", false, p)
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.open_tool(ToolKind::Sftp, w, cx)
+                                    })),
+                            )
+                        },
+                    )
+                    .when(!narrow, |d| {
                         d.child(
-                            Self::icon_button("remote", "remote", "Remote servers", false, p)
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.open_tool(ToolKind::Sftp, w, cx)
-                                })),
+                            Self::icon_button(
+                                "terminal",
+                                "terminal",
+                                "Toggle terminal",
+                                self.show_terminal,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.toggle_terminal(&ToggleTerminal, w, cx)
+                            })),
                         )
                     })
-                    .child(
-                        Self::icon_button(
-                            "terminal",
-                            "terminal",
-                            "Toggle terminal",
-                            self.show_terminal,
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.toggle_terminal(&ToggleTerminal, w, cx)
-                        })),
-                    )
                     .when(
                         self.shows_button(ToolbarButton::Shelf, self.show_shelf),
                         |d| {
@@ -1861,6 +1868,8 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(4.0))
+            .min_w_0()
+            .overflow_hidden()
             .children(tabs)
     }
 
@@ -1916,8 +1925,11 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(10.0))
-            .h(px(46.0))
+            .flex_wrap()
+            .gap_x(px(10.0))
+            .gap_y(px(4.0))
+            .min_h(px(46.0))
+            .py(px(9.0))
             .px(px(18.0))
             .child(
                 Self::group()
@@ -2041,15 +2053,22 @@ impl Workspace {
                         })),
                     ),
             )
-            .child(Self::group().child(
-                Self::tool("more", "more", "More options", self.menu.is_some(), p).on_click(
-                    cx.listener(|this, ev: &ClickEvent, w, cx| {
+            .child(
+                Self::group().child(
+                    Self::tool(
+                        "more",
+                        "more",
+                        "More options",
+                        self.menu.as_ref().is_some_and(|m| m.more),
+                        p,
+                    )
+                    .on_click(cx.listener(|this, ev: &ClickEvent, w, cx| {
                         let at = ev.position();
                         let at = point(at.x - px(200.0), at.y + px(14.0));
                         this.open_more_menu(at, w, cx)
-                    }),
+                    })),
                 ),
-            ))
+            )
     }
 
     fn render_nav_bar(&self, path: &Path, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2112,6 +2131,8 @@ impl Workspace {
                 );
                 out
             });
+        let mut crumb_row: Vec<AnyElement> = children.collect();
+        crumb_row.reverse();
         div()
             .flex()
             .flex_none()
@@ -2123,6 +2144,7 @@ impl Workspace {
             .child(
                 div()
                     .flex()
+                    .flex_row_reverse()
                     .flex_1()
                     .min_w_0()
                     .items_center()
@@ -2133,9 +2155,6 @@ impl Workspace {
                     .border_1()
                     .border_color(p.card_border)
                     .overflow_hidden()
-                    .child(div().mr(px(4.0)).child(icon("folder", 13.0, p.text_muted)))
-                    .children(children)
-                    .child(div().flex_1())
                     .child(
                         div()
                             .id("path-edit")
@@ -2153,7 +2172,10 @@ impl Workspace {
                                 cx.listener(|this, _, w, cx| this.go_to_path(&GoToPath, w, cx)),
                             )
                             .child(oryn_icon("rename", 12.0, p.icon_dim)),
-                    ),
+                    )
+                    .child(div().flex_1())
+                    .children(crumb_row)
+                    .child(div().mr(px(4.0)).child(icon("folder", 13.0, p.text_muted))),
             )
             .child(
                 div()
@@ -2307,6 +2329,7 @@ impl Workspace {
             }
         }
         let p = palette(cx);
+        let narrow = crate::scale::logical(window.viewport_size().width.as_f32()) < NARROW_HEADER;
         let (title, path) = {
             let a = self.active_pane().read(cx);
             (a.title(), a.path.clone())
@@ -2544,7 +2567,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.render_header(title.clone(), &p, cx))
+                    .child(self.render_header(title.clone(), narrow, &p, cx))
                     .child(self.render_toolbar(&p, cx))
                     .child(self.render_nav_bar(&path, &p, cx))
                     .child(
@@ -2578,8 +2601,18 @@ impl Workspace {
                     .child(self.render_status(&p, cx)),
             )
             .children(self.render_shelf(&p, cx))
-            .children(self.render_job(&p, cx))
-            .children(self.render_failed(&p, cx))
+            .child(
+                div()
+                    .absolute()
+                    .right(px(20.0))
+                    .bottom(px(40.0))
+                    .w(px(340.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .children(self.render_failed(&p, cx))
+                    .children(self.render_job(&p, cx)),
+            )
             .children(self.render_batch_rename(&p, cx))
             .children(self.render_palette(&p, cx))
             .children(self.render_settings(&p, cx))

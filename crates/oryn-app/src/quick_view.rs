@@ -82,7 +82,7 @@ fn button(id: &'static str, label: &'static str, primary: bool, p: &Palette) -> 
     if primary {
         base.bg(p.accent)
             .text_color(p.on_accent)
-            .hover(|s| s.bg(p.accent_hover))
+            .hover(|s| s.bg(p.accent_hover).text_color(p.on_accent_hover))
     } else {
         base.bg(p.ink(0.06))
             .text_color(p.text_strong)
@@ -1102,7 +1102,7 @@ impl Render for QuickView {
                             .bg(p.accent)
                             .text_color(p.on_accent)
                             .cursor_pointer()
-                            .hover(|s| s.bg(p.accent_hover))
+                            .hover(|s| s.bg(p.accent_hover).text_color(p.on_accent_hover))
                             .on_click(move |_, _, _| open_default(&path))
                             .child("Open"),
                     )

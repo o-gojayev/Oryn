@@ -258,7 +258,7 @@ impl FilePane {
     }
 
     pub(super) fn grid_cols(&self) -> usize {
-        let inner = (self.grid_width - GRID_PAD * 2.0 + TILE_GAP).max(0.0);
+        let inner = (crate::scale::logical(self.grid_width) - GRID_PAD * 2.0 + TILE_GAP).max(0.0);
         ((inner / (self.tile_min() + TILE_GAP)).floor() as usize).max(1)
     }
 

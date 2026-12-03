@@ -138,11 +138,7 @@ pub(super) fn accent_control(p: &Palette, cx: &mut Context<Workspace>) -> Contro
                     .rounded_full()
                     .bg(c)
                     .border_2()
-                    .border_color(if on {
-                        hex(0xffffff)
-                    } else {
-                        with_alpha(c, 0.4)
-                    })
+                    .border_color(if on { p.ring() } else { with_alpha(c, 0.4) })
                     .shadow(vec![BoxShadow {
                         color: with_alpha(c, if on { 0.55 } else { 0.25 }),
                         offset: point(px(0.0), px(3.0)),
