@@ -85,6 +85,7 @@ struct PreviewLoad {
     mtime_ms: i64,
     media: Option<MediaValue>,
     created: Option<String>,
+    tags: Vec<String>,
 }
 
 pub(crate) fn listing_is_local(path: &Path) -> bool {
@@ -3591,8 +3592,17 @@ impl FilePane {
     }
 
     fn folder_name(&self) -> String {
-        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
+        let dir = self.cursor_dir();
+        let name = dir.file_name().unwrap_or(dir.as_os_str());
         name.to_string_lossy().into_owned()
+    }
+
+    fn folder_totals(&self) -> usize {
+        let rows = match self.columns.get(self.col_ix) {
+            Some(col) if self.view == ViewMode::Columns && self.col_ix > 0 => &col.rows,
+            _ => &self.rows,
+        };
+        rows.iter().filter(|r| !r.is_parent).count()
     }
 
     fn preview_target(&self) -> Target {
@@ -3655,11 +3665,13 @@ impl FilePane {
         Preview::File {
             name: row.name.to_string(),
             facts,
-            tags: self
-                .tags
-                .get(row.name.as_ref())
-                .cloned()
-                .unwrap_or_default(),
+            tags: if dir == self.path {
+                self.tags.get(row.name.as_ref())
+            } else {
+                loaded.map(|l| &l.tags)
+            }
+            .cloned()
+            .unwrap_or_default(),
             picture,
             is_dir: row.is_dir,
         }
@@ -3668,16 +3680,26 @@ impl FilePane {
     fn folder_preview(&self) -> Preview {
         let mut facts = Vec::new();
         if let Some(created) = self
-            .loaded(&self.path, None, 0)
+            .loaded(self.cursor_dir(), None, 0)
             .and_then(|l| l.created.as_deref())
         {
             facts.push(("Created", row_date_text(created)));
         }
         Preview::Folder {
             name: self.folder_name(),
-            summary: oryn_core::format::plural(self.totals().0, "item"),
+            summary: oryn_core::format::plural(self.folder_totals(), "item"),
             facts,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_path(&self) -> Option<PathBuf> {
+        self.preview.as_ref().map(|p| p.path.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_is_idle(&self) -> bool {
+        self.preview.is_none() && self.preview_task.is_none()
     }
 
     pub(crate) fn set_preview_shown(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -3700,15 +3722,16 @@ impl FilePane {
         let (path, size, mtime_ms, row, wants_dims, plain, dir) = match self.preview_target() {
             Target::Several(_) => return,
             Target::Folder => {
-                let path = self.path.clone();
+                let path = self.cursor_dir().to_path_buf();
                 let plain = listing_is_local(&path);
                 (path.clone(), None, 0, None, false, plain, path)
             }
             Target::File(row) => {
                 let dir = self.cursor_dir().to_path_buf();
                 let plain = listing_is_local(&dir);
-                let wants_dims =
-                    plain && MediaColumn::of(&row.name) == Some(MediaColumn::Dimensions);
+                let wants_dims = plain
+                    && row.cloud != CloudState::Placeholder
+                    && MediaColumn::of(&row.name) == Some(MediaColumn::Dimensions);
                 let path = dir.join(row.name.as_ref());
                 (
                     path,
@@ -3734,6 +3757,11 @@ impl FilePane {
             mtime_ms,
             media: cached.flatten(),
             created: None,
+            tags: if row.is_some() && dir != self.path {
+                oryn_core::tools::tags::Tags::load().of(&path).to_vec()
+            } else {
+                Vec::new()
+            },
         });
         self.preview_task = None;
         if let Some(row) = row.as_ref().filter(|_| plain) {
