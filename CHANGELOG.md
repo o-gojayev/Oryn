@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Extract gives a TAR entry the exact date its extended header holds, with its fraction of a second, instead of the whole-second date of the old header. An entry without a date, such as a second copy of a file, leaves the time of extraction, and no longer takes the date of an earlier entry with the same path.
 - Messages about a failed copy, move, rename, new folder or undo no longer show the system's error number, such as `(os error 2)`, in the failure list, the status bar, the dialogs and the folder error. The sentence the system gives stays as it is.
 - A middle click on a row that disappeared at the same moment no longer closes Oryn.
+- In columns view only folders are highlighted when files from another program are dragged over them. A drop on a file still lands in the folder of its column.
 
 ## [0.0.14] - 2026-12-02
 
