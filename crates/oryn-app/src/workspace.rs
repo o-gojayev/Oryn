@@ -619,7 +619,10 @@ impl Workspace {
         let path = ClosedTabs::nearest_existing(&tab.path);
         let pane = self.build_tab(side, path.clone(), window, cx);
         pane.update(cx, |p, cx| p.restore_closed(&tab, path, cx));
-        let at = tab.index.min(self.tabs[side].len());
+        let at = tab
+            .index
+            .min(self.tabs[side].len())
+            .max(self.pinned_count(side, cx));
         self.tabs[side].insert(at, pane);
         self.tab_ix[side] = at;
         self.focus_pane(side, window, cx);

@@ -839,7 +839,7 @@ impl Workspace {
                         });
                 let dest = match &conflicts {
                     Some(found) => found.dir.clone(),
-                    None => PathBuf::from(&value),
+                    None => super::palette::expand(&value).unwrap_or_else(|| PathBuf::from(&value)),
                 };
                 if !dest.is_dir() && oryn_core::services::remote::mount::parse(&dest).is_none() {
                     self.dialog = Some(Dialog::Transfer {

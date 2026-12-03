@@ -476,7 +476,12 @@ impl Workspace {
     }
 
     fn pick_view(&mut self, view: ViewMode, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_view(view, window, cx);
+        self.view = view;
+        for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
+            pane.update(cx, |p, cx| p.set_default_view(view, cx));
+        }
+        self.persist(cx);
+        cx.notify();
         if let Some(f) = &self.settings_open {
             window.focus(f, cx);
         }
