@@ -39,14 +39,6 @@ impl OverwritePolicy {
         }
         !is_newer(src_meta.modified().ok(), dst_meta.modified().ok())
     }
-
-    pub fn parse(raw: Option<&str>) -> Self {
-        match raw {
-            Some("skip") => OverwritePolicy::Skip,
-            Some("replace_if_newer") => OverwritePolicy::ReplaceIfNewer,
-            _ => OverwritePolicy::Overwrite,
-        }
-    }
 }
 
 pub fn is_newer(incoming: Option<SystemTime>, existing: Option<SystemTime>) -> bool {
@@ -909,16 +901,6 @@ mod tests {
         assert!(!is_newer(at(1), at(2)));
         assert!(!is_newer(None, at(1)));
         assert!(!is_newer(at(1), None));
-    }
-
-    #[test]
-    fn parse_knows_the_policy_names() {
-        assert_eq!(OverwritePolicy::parse(Some("skip")), OverwritePolicy::Skip);
-        assert_eq!(
-            OverwritePolicy::parse(Some("replace_if_newer")),
-            OverwritePolicy::ReplaceIfNewer
-        );
-        assert_eq!(OverwritePolicy::parse(None), OverwritePolicy::Overwrite);
     }
 
     #[test]

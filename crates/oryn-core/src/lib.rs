@@ -1,6 +1,5 @@
 #![allow(deprecated, clippy::permissions_set_readonly_false)]
 
-pub mod archive;
 pub mod batch;
 pub mod bookmarks;
 pub mod clash;
@@ -44,7 +43,6 @@ pub mod pinned_tabs;
 pub mod plain_error;
 pub mod preview;
 pub mod recent;
-pub mod replace;
 pub mod saved_searches;
 pub mod search;
 pub mod services;
@@ -61,6 +59,5 @@ pub mod ui;
 pub mod undo;
 pub mod update;
 pub mod vfs;
-pub mod zip_extract;
 
 pub use services::fs_listing::{list_dir, ListItem};

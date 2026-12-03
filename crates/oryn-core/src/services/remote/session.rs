@@ -1,10 +1,7 @@
 use anyhow::{anyhow, Context, Result};
-use parking_lot::Mutex;
 use ssh2::{Session, Sftp};
-use std::collections::HashMap;
 use std::net::TcpStream;
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use super::profile::{AuthMethod, RemoteProfile};
@@ -12,7 +9,7 @@ use super::profile::{AuthMethod, RemoteProfile};
 pub struct RemoteSession {
     #[allow(dead_code)]
     pub profile: RemoteProfile,
-    session: Session,
+    _session: Session,
     sftp: Sftp,
 }
 
@@ -114,41 +111,13 @@ impl RemoteSession {
 
         Ok(Self {
             profile: profile.clone(),
-            session,
+            _session: session,
             sftp,
         })
     }
 
     pub fn sftp(&self) -> &Sftp {
         &self.sftp
-    }
-}
-
-#[derive(Default, Clone)]
-pub struct SessionPool {
-    sessions: Arc<Mutex<HashMap<String, Arc<Mutex<RemoteSession>>>>>,
-}
-
-impl SessionPool {
-    pub fn get_or_connect(&self, profile: &RemoteProfile) -> Result<Arc<Mutex<RemoteSession>>> {
-        let mut pool = self.sessions.lock();
-        if let Some(existing) = pool.get(&profile.id) {
-            let session_guard = existing.lock();
-            if session_guard.session.authenticated() {
-                drop(session_guard);
-                return Ok(Arc::clone(existing));
-            }
-        }
-
-        let session = RemoteSession::connect(profile)?;
-        let arc_session = Arc::new(Mutex::new(session));
-        pool.insert(profile.id.clone(), Arc::clone(&arc_session));
-        Ok(arc_session)
-    }
-
-    pub fn disconnect(&self, profile_id: &str) {
-        let mut pool = self.sessions.lock();
-        pool.remove(profile_id);
     }
 }
 
@@ -334,12 +303,6 @@ mod tests {
             evaluate_unknown_host(Some("abc"), true, "def"),
             HostTrust::PinnedMismatch
         );
-    }
-
-    #[test]
-    fn test_remote_session_pool_lifecycle() {
-        let pool = SessionPool::default();
-        pool.disconnect("nonexistent");
     }
 
     #[test]
