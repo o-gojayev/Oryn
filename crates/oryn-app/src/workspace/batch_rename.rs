@@ -164,6 +164,10 @@ impl Workspace {
         };
         let planned = plan(&b.names, &b.options(cx), Day::today(), &b.others);
         let (renamed, error) = apply_plan(&b.dir, &planned);
+        let moves: Vec<(PathBuf, PathBuf)> = renamed
+            .iter()
+            .map(|(old, new)| (b.dir.join(old), b.dir.join(new)))
+            .collect();
         match error {
             None => {
                 let n = renamed.len();
@@ -183,10 +187,6 @@ impl Workspace {
                 });
             }
             Some(e) => {
-                let moves: Vec<(PathBuf, PathBuf)> = renamed
-                    .iter()
-                    .map(|(old, new)| (b.dir.join(old), b.dir.join(new)))
-                    .collect();
                 self.tags_follow(&moves);
                 if let Some(b) = &mut self.batch {
                     b.error = Some(e.into());
