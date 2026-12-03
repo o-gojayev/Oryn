@@ -684,6 +684,8 @@ pub struct FilePane {
     pub show_dimensions: bool,
     pub show_length: bool,
     preview_shown: bool,
+    selection_bar: bool,
+    bar_was_shown: bool,
     preview: Option<PreviewLoad>,
     preview_task: Option<Task<()>>,
     types: Vec<FileType>,
@@ -772,6 +774,8 @@ impl FilePane {
             show_dimensions: false,
             show_length: false,
             preview_shown: false,
+            selection_bar: false,
+            bar_was_shown: false,
             preview: None,
             preview_task: None,
             types: Vec::new(),
@@ -3692,6 +3696,146 @@ impl FilePane {
         }
     }
 
+    pub(crate) fn set_selection_bar(&mut self, bar: bool, cx: &mut Context<Self>) {
+        if self.selection_bar != bar {
+            self.selection_bar = bar;
+            cx.notify();
+        }
+    }
+
+    fn bar_button(
+        &self,
+        id: &'static str,
+        aria: &'static str,
+        glyph: AnyElement,
+        cx: &mut Context<Self>,
+        act: impl Fn(&mut Self, &ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+    ) -> impl IntoElement {
+        let p = palette(cx);
+        div()
+            .id(id)
+            .debug_selector(|| id.into())
+            .role(Role::Button)
+            .aria_label(aria)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(24.0))
+            .rounded(px(6.0))
+            .tooltip(crate::tooltip::tip(aria))
+            .cursor_pointer()
+            .hover(|s| s.bg(p.ink(0.09)))
+            .on_click(cx.listener(move |this, ev, w, cx| {
+                cx.stop_propagation();
+                act(this, ev, w, cx)
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(glyph)
+    }
+
+    fn render_selection_bar(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let (count, bytes) = self.marked_summary();
+        let tone = p.text_secondary;
+        let run = |action: Box<dyn Action>| {
+            move |this: &mut Self, _: &ClickEvent, w: &mut Window, cx: &mut Context<Self>| {
+                w.focus(&this.focus, cx);
+                w.dispatch_action(action.boxed_clone(), cx);
+            }
+        };
+        div()
+            .flex()
+            .flex_none()
+            .justify_center()
+            .py(px(8.0))
+            .px(px(8.0))
+            .child(
+                div()
+                    .id("selection-bar")
+                    .debug_selector(|| "selection-bar".into())
+                    .role(Role::Toolbar)
+                    .aria_label("Selection actions")
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .min_w_0()
+                    .overflow_hidden()
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded_full()
+                    .bg(p.control)
+                    .border_1()
+                    .border_color(p.control_border)
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.text_strong)
+                            .child(format!("{count} selected")),
+                    )
+                    .when(bytes > 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "selection-size".into())
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_size(px(12.5))
+                                .text_color(p.text_muted)
+                                .child(fmt_size(Some(bytes))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(2.0))
+                            .child(self.bar_button(
+                                "selection-cut",
+                                "Cut",
+                                icon("scissors", 14.0, tone).into_any_element(),
+                                cx,
+                                run(Box::new(CutItems)),
+                            ))
+                            .child(self.bar_button(
+                                "selection-copy",
+                                "Copy",
+                                icon("copy", 14.0, tone).into_any_element(),
+                                cx,
+                                run(Box::new(CopyItems)),
+                            ))
+                            .child(self.bar_button(
+                                "selection-paste",
+                                "Paste",
+                                icon("clipboard-paste", 14.0, tone).into_any_element(),
+                                cx,
+                                run(Box::new(PasteItems)),
+                            ))
+                            .child(self.bar_button(
+                                "selection-delete",
+                                "Delete",
+                                icon("trash", 14.0, tone).into_any_element(),
+                                cx,
+                                run(Box::new(DeleteItems)),
+                            ))
+                            .child(self.bar_button(
+                                "selection-more",
+                                "More options",
+                                crate::icons::oryn_icon("more", 14.0, tone).into_any_element(),
+                                cx,
+                                |this, ev, w, cx| {
+                                    w.focus(&this.focus, cx);
+                                    cx.emit(PaneEvent::ContextMenu(ev.position(), true));
+                                },
+                            )),
+                    ),
+            )
+            .into_any_element()
+    }
+
     #[cfg(test)]
     pub(crate) fn preview_path(&self) -> Option<PathBuf> {
         self.preview.as_ref().map(|p| p.path.clone())
@@ -4180,6 +4324,12 @@ impl Render for FilePane {
         let active = self.focus.contains_focused(window, cx);
         let highlight = active && self.dual;
         let count = self.rows.len();
+        let bar = self.selection_bar && self.marked_summary().0 > 0;
+        if bar && !self.bar_was_shown {
+            self.scroll
+                .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
+        }
+        self.bar_was_shown = bar;
         let message = |text: SharedString| {
             div()
                 .flex_1()
@@ -4320,6 +4470,7 @@ impl Render for FilePane {
                 d.child(self.render_header(&p, cx))
             })
             .child(body)
+            .when(bar, |d| d.child(self.render_selection_bar(&p, cx)))
             .when(!self.type_buf.is_empty(), |d| {
                 d.child(self.render_type_badge(&p))
             })

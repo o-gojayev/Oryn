@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A selection bar under the files shows how many items are selected and their size, with Cut, Copy, Paste, Delete and More buttons that act on the selected items. It sits below the list, so it never covers the last row, and you can turn it off in Settings under Look.
 - A preview panel on the right shows the picture or preview, name, type, size, dimensions, dates and tags of the file under the cursor. Turn it on with the toolbar button or in Settings. With nothing under the cursor it shows the folder and its item count, with several selected items it shows their count, and it hides itself when the window is too narrow for it and the file lists.
 - Settings are split into sections (Look, Files and folders, Deleting, Copy and move, Window, Editor and terminal, Updates) with a search field above them that lists matching settings from every section.
 - A Row height setting under Look chooses Compact (24), Normal (30) or Roomy (38) rows for the list view in both panes and every tab. The change shows at once, Page Up and Page Down follow it, and the choice is kept after a restart.
