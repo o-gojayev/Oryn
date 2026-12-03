@@ -69,6 +69,7 @@ pub enum Preview {
         facts: Vec<(&'static str, String)>,
         tags: Vec<String>,
         picture: bool,
+        is_dir: bool,
     },
 }
 
@@ -3580,16 +3581,6 @@ impl FilePane {
         &self.path
     }
 
-    fn cursor_listing(&self) -> &[Row] {
-        if self.view == ViewMode::Columns {
-            return self
-                .columns
-                .get(self.col_ix)
-                .map_or(&self.rows, |c| &c.rows);
-        }
-        &self.rows
-    }
-
     fn folder_name(&self) -> String {
         self.path.file_name().map_or_else(
             || self.path.display().to_string(),
@@ -3598,24 +3589,16 @@ impl FilePane {
     }
 
     fn preview_target(&self) -> Target {
-        let (_, selection) = self.marks();
-        let marked: Vec<&str> = selection.names().collect();
-        let cursor = self
-            .cursor_row()
-            .filter(|r| !r.is_parent)
-            .map(|r| r.name.as_ref());
-        let folder = self.folder_name();
-        let items = self.totals().0;
-        match oryn_core::ui::preview::subject(cursor, &marked, &folder, items) {
-            oryn_core::ui::preview::Subject::Several(count) => Target::Several(count),
-            oryn_core::ui::preview::Subject::One(name) => self
-                .cursor_listing()
-                .iter()
-                .find(|r| !r.is_parent && r.name.as_ref() == name)
-                .cloned()
-                .map_or(Target::Folder, Target::File),
-            oryn_core::ui::preview::Subject::Folder { .. } => Target::Folder,
-        }
+        let (rows, selection) = self.marks();
+        let cursor = self.cursor_row().filter(|r| !r.is_parent);
+        let row = match selection.len() {
+            0 => cursor,
+            1 => cursor
+                .filter(|r| selection.contains(&r.name))
+                .or_else(|| rows.iter().find(|r| selection.contains(&r.name))),
+            count => return Target::Several(count),
+        };
+        row.cloned().map_or(Target::Folder, Target::File)
     }
 
     pub fn preview_facts(&self) -> Preview {
@@ -3624,7 +3607,7 @@ impl FilePane {
                 count,
                 size: fmt_size(Some(self.marked_summary().1)),
             },
-            Target::File(row) => self.file_preview(&row),
+            Target::File(row) => self.file_preview(row),
             Target::Folder => self.folder_preview(),
         }
     }
@@ -3635,7 +3618,7 @@ impl FilePane {
             .filter(|p| p.path == path && p.size == size && p.mtime_ms == mtime_ms)
     }
 
-    fn file_preview(&self, row: &Row) -> Preview {
+    fn file_preview(&self, row: Row) -> Preview {
         let dir = self.cursor_dir();
         let path = dir.join(row.name.as_ref());
         let loaded = self.loaded(&path, row.size, row.mtime_ms);
@@ -3660,7 +3643,7 @@ impl FilePane {
         }
         let picture = listing_is_local(dir)
             && self
-                .thumb_key(row, dir, crate::thumbs::INSPECTOR_EDGE)
+                .thumb_key(&row, dir, crate::thumbs::INSPECTOR_EDGE)
                 .is_some();
         Preview::File {
             name: row.name.to_string(),
@@ -3671,6 +3654,7 @@ impl FilePane {
                 .cloned()
                 .unwrap_or_default(),
             picture,
+            is_dir: row.is_dir,
         }
     }
 
@@ -3854,25 +3838,14 @@ impl FilePane {
                 facts,
                 tags,
                 picture,
+                is_dir,
             } => {
-                let is_dir = self
-                    .cursor_listing()
-                    .iter()
-                    .any(|r| r.name.as_ref() == name && r.is_dir);
-                let ready = picture
-                    .then(|| {
-                        self.cursor_listing()
-                            .iter()
-                            .find(|r| r.name.as_ref() == name)
-                            .and_then(|row| {
-                                self.ready_thumb(
-                                    row,
-                                    self.cursor_dir(),
-                                    crate::thumbs::INSPECTOR_EDGE,
-                                )
-                            })
-                    })
-                    .flatten();
+                let ready = match self.preview_target() {
+                    Target::File(row) if picture => {
+                        self.ready_thumb(&row, self.cursor_dir(), crate::thumbs::INSPECTOR_EDGE)
+                    }
+                    _ => None,
+                };
                 div()
                     .flex()
                     .flex_col()
