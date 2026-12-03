@@ -282,8 +282,8 @@ impl BatchReport {
         if self.skipped > 0 {
             text.push_str(&format!(" Skipped {} existing.", self.skipped));
         }
-        if let Some((name, err)) = self.failed.first() {
-            text.push_str(&format!(" {} failed: {name}: {err}", self.failed.len()));
+        if !self.failed.is_empty() {
+            text.push_str(&format!(" {} failed.", self.failed.len()));
         }
         text
     }
@@ -812,7 +812,11 @@ mod tests {
         );
         assert_eq!(report.done, 0);
         assert_eq!(report.failed.len(), 1);
-        assert!(report.summary(BatchKind::Copy).contains("1 failed: folder"));
+        assert_eq!(report.summary(BatchKind::Copy), "Copied 0 items. 1 failed.");
+        assert_eq!(
+            report.summary(BatchKind::Trash),
+            "Moved to Trash 0 items. 1 failed."
+        );
         let none = run(
             BatchKind::Move,
             &items,

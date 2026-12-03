@@ -10,7 +10,7 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::disk_space::DiskSpace;
 use oryn_core::eject::ejectable;
-use oryn_core::format::fmt_size;
+use oryn_core::format::{fmt_size, plural};
 use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::Settings;
 use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label, volume_label_parts};
@@ -2031,16 +2031,12 @@ impl Workspace {
             notice.to_string()
         } else if n > 0 {
             format!("{n} of {total} selected ({}){note}", fmt_size(Some(bytes)))
-        } else if let Some(all) = pane.type_filter_total() {
-            format!(
-                "{total} of {all} items \u{2014} {}{note}",
-                fmt_size(Some(total_bytes))
-            )
         } else {
-            format!(
-                "{total} items \u{2014} {}{note}",
-                fmt_size(Some(total_bytes))
-            )
+            let count = match pane.type_filter_total() {
+                Some(all) if all != 1 => format!("{total} of {all} items"),
+                _ => plural(total, "item"),
+            };
+            format!("{count} \u{2014} {}{note}", fmt_size(Some(total_bytes)))
         }
     }
 
@@ -2059,10 +2055,19 @@ impl Workspace {
             .bg(p.bg)
             .text_size(px(11.5))
             .text_color(p.text_muted)
-            .child(div().flex_1().child(left))
+            .child(
+                div().flex_1().min_w_0().child(
+                    div()
+                        .truncate()
+                        .debug_selector(|| "status-left".into())
+                        .child(left),
+                ),
+            )
             .child(
                 div()
                     .id("status-term")
+                    .debug_selector(|| "status-term".into())
+                    .flex_none()
                     .role(Role::Button)
                     .aria_label("Toggle terminal")
                     .flex()
@@ -2092,7 +2097,12 @@ impl Workspace {
                     .justify_end()
                     .min_w_0()
                     .text_color(p.text_dim)
-                    .child(div().truncate().child(path)),
+                    .child(
+                        div()
+                            .truncate()
+                            .debug_selector(|| "status-path".into())
+                            .child(path),
+                    ),
             )
     }
 }

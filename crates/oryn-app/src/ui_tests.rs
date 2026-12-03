@@ -5457,6 +5457,7 @@ mod shelf;
 mod sidebar_rows;
 mod space_check;
 mod spring_folders;
+mod status_bar;
 mod tab_fields;
 mod terminal;
 mod trash_error;
