@@ -282,6 +282,25 @@ fn keep_both_numbers_a_folder_without_an_extension_split() {
 }
 
 #[test]
+fn replace_never_swaps_out_an_item_restored_earlier_in_the_same_call() {
+    let sb = sandbox();
+    let file = sb.dir.join("a.txt");
+    trashed(&file, "one");
+    trashed(&file, "two");
+    let items = list().unwrap();
+    assert_eq!(items.len(), 2);
+    fs::write(&file, "new").unwrap();
+    assert_eq!(restore(&items, OnClash::Replace), Ok(2));
+    let mut texts: Vec<String> = fs::read_dir(&sb.dir)
+        .unwrap()
+        .map(|e| fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    texts.sort();
+    assert_eq!(texts, ["one", "two"]);
+    assert!(list().unwrap().is_empty());
+}
+
+#[test]
 fn purge_removes_an_item_for_good() {
     let sb = sandbox();
     let found = trashed(&sb.dir.join("a.txt"), "x");
