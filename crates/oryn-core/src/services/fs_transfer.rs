@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
 mod clone;
@@ -27,6 +27,8 @@ pub struct TransferOut {
     pub src_kept: Option<bool>,
     #[serde(skip)]
     pub failures: Vec<FileFailure>,
+    #[serde(skip)]
+    pub moved: Vec<(PathBuf, PathBuf)>,
 }
 
 impl TransferOut {
@@ -39,6 +41,7 @@ impl TransferOut {
             skipped: Some(stats.skipped_existing + stats.symlinks_skipped),
             src_kept: None,
             failures: Vec::new(),
+            moved: Vec::new(),
         }
     }
 
@@ -51,6 +54,7 @@ impl TransferOut {
             skipped: None,
             src_kept: None,
             failures: Vec::new(),
+            moved: Vec::new(),
         }
     }
 
@@ -63,6 +67,7 @@ impl TransferOut {
             skipped: None,
             src_kept: None,
             failures: Vec::new(),
+            moved: Vec::new(),
         }
     }
 
@@ -146,8 +151,9 @@ pub fn move_path_then(
     }
 
     before_copy();
-    let (result, failures) = CopyEngine::new(sink, policy, src).run_move(src, dst);
+    let (result, failures, moved) = CopyEngine::new(sink, policy, src).run_move(src, dst);
     let mut out = TransferOut::from_engine(result).with_failures(failures);
+    out.moved = moved;
     if out.ok && fs::symlink_metadata(src).is_ok() {
         out.src_kept = Some(true);
     }
@@ -325,6 +331,13 @@ mod tests {
     fn a_file_with_the_same_size_but_a_new_time_stays_in_the_source() {
         let tmp = tempfile::tempdir().unwrap();
         edit_after_copy(tmp.path(), "new", 2_000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_edited_to_the_same_size_and_time_after_its_copy_stays_in_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        edit_after_copy(tmp.path(), "new", 1_000);
     }
 
     #[cfg(unix)]
