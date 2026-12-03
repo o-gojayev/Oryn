@@ -5438,6 +5438,7 @@ mod inspector_fit;
 mod jump;
 mod links;
 mod media_columns;
+mod mouse_nav;
 mod network_drives;
 mod paste_file;
 mod pinned_tabs;
