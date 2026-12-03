@@ -2148,7 +2148,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_cannot_replace_the_copy_of_a_folder_whose_name_differs_in_case() {
+    fn a_link_cannot_replace_the_copy_of_a_folder_where_the_disk_ignores_case() {
         let tmp = tempfile::tempdir().unwrap();
         let (one, two, dst) = (
             tmp.path().join("one"),
@@ -2165,9 +2165,9 @@ mod tests {
         engine
             .copy_tree(&one.join("Docs"), &dst.join("Docs"))
             .unwrap();
-        engine
-            .copy_tree(&two.join("docs"), &dst.join("DOCS"))
-            .unwrap_err();
+        let ignores_case = dst.join("DOCS").exists();
+        let link = engine.copy_tree(&two.join("docs"), &dst.join("DOCS"));
+        assert_eq!(link.is_err(), ignores_case);
         assert_eq!(fs::read_to_string(dst.join("Docs/a.txt")).unwrap(), "a");
     }
 
