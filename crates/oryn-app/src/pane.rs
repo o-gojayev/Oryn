@@ -1,7 +1,9 @@
 use oryn_core::closed_tabs::ClosedTab;
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -211,7 +213,7 @@ pub enum PaneEvent {
 
 #[derive(Clone)]
 pub struct DragItem {
-    paths: Vec<PathBuf>,
+    paths: Rc<[PathBuf]>,
     name: SharedString,
     is_dir: bool,
 }
@@ -219,7 +221,7 @@ pub struct DragItem {
 impl DragItem {
     pub(crate) fn of(path: &Path, is_dir: bool) -> Self {
         Self {
-            paths: vec![path.to_path_buf()],
+            paths: Rc::from([path.to_path_buf()]),
             name: path
                 .file_name()
                 .unwrap_or(path.as_os_str())
@@ -230,8 +232,13 @@ impl DragItem {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn shares_list_with(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.paths, &other.paths)
+    }
+
     pub(crate) fn paths(&self) -> Vec<PathBuf> {
-        self.paths.clone()
+        self.paths.to_vec()
     }
 
     pub(crate) fn offered(&self) -> Option<ExternalDragPayload> {
@@ -304,6 +311,12 @@ impl Render for DragPreview {
 }
 
 impl EventEmitter<PaneEvent> for FilePane {}
+
+struct SelectedPaths {
+    dir: PathBuf,
+    version: u64,
+    paths: Rc<[PathBuf]>,
+}
 
 struct Column {
     path: PathBuf,
@@ -610,6 +623,7 @@ pub struct FilePane {
     all_rows: Vec<Row>,
     pub cursor: usize,
     pub selection: Selection,
+    selected_cache: RefCell<Option<SelectedPaths>>,
     marker: RangeMarker,
     pub order: SortOrder,
     pub folders_on_top: FoldersOnTop,
@@ -693,6 +707,7 @@ impl FilePane {
             all_rows: Vec::new(),
             cursor: 0,
             selection: Selection::default(),
+            selected_cache: RefCell::new(None),
             marker: RangeMarker::default(),
             order: SortOrder::default(),
             folders_on_top: FoldersOnTop::default(),
@@ -1845,12 +1860,16 @@ impl FilePane {
     }
 
     pub fn op_dir(&self) -> PathBuf {
+        self.op_dir_ref().to_path_buf()
+    }
+
+    fn op_dir_ref(&self) -> &Path {
         if self.view == ViewMode::Columns
             && let Some(col) = self.columns.get(self.col_ix)
         {
-            return col.path.clone();
+            return &col.path;
         }
-        self.path.clone()
+        &self.path
     }
 
     pub fn cursor_entry(&self) -> Option<(String, bool)> {
@@ -1944,7 +1963,7 @@ impl FilePane {
     }
 
     fn marked_in(&self, dir: &Path, name: &str) -> bool {
-        self.op_dir() == dir && self.marks().1.contains(name)
+        self.op_dir_ref() == dir && self.marks().1.contains(name)
     }
 
     fn column_marked(&self, ci: usize, name: &str) -> bool {
@@ -1981,14 +2000,36 @@ impl FilePane {
         self.col_select(ci, ri, cx);
     }
 
-    pub fn targets(&self) -> Vec<PathBuf> {
-        let dir = self.op_dir();
+    fn selected_paths(&self) -> Option<Rc<[PathBuf]>> {
         let (_, selection) = self.marks();
-        if !selection.is_empty() {
-            let mut names: Vec<&str> = selection.names().collect();
-            names.sort_unstable();
-            return names.into_iter().map(|n| dir.join(n)).collect();
+        if selection.is_empty() {
+            return None;
         }
+        let dir = self.op_dir_ref();
+        let version = selection.version();
+        let mut cache = self.selected_cache.borrow_mut();
+        if let Some(hit) = cache.as_ref()
+            && hit.dir == dir
+            && hit.version == version
+        {
+            return Some(hit.paths.clone());
+        }
+        let mut names: Vec<&str> = selection.names().collect();
+        names.sort_unstable();
+        let paths: Rc<[PathBuf]> = names.into_iter().map(|n| dir.join(n)).collect();
+        *cache = Some(SelectedPaths {
+            dir: dir.to_path_buf(),
+            version,
+            paths: paths.clone(),
+        });
+        Some(paths)
+    }
+
+    pub fn targets(&self) -> Vec<PathBuf> {
+        if let Some(paths) = self.selected_paths() {
+            return paths.to_vec();
+        }
+        let dir = self.op_dir();
         self.cursor_entry()
             .map(|(n, _)| vec![dir.join(n)])
             .unwrap_or_default()
@@ -2070,12 +2111,12 @@ impl FilePane {
         }
     }
 
-    fn drag_item(&self, dir: PathBuf, row: &Row) -> DragItem {
-        let paths = if self.marked_in(&dir, &row.name) {
-            self.targets()
-        } else {
-            vec![dir.join(row.name.as_ref())]
-        };
+    pub(crate) fn drag_item(&self, dir: PathBuf, row: &Row) -> DragItem {
+        let paths = self
+            .marked_in(&dir, &row.name)
+            .then(|| self.selected_paths())
+            .flatten()
+            .unwrap_or_else(|| Rc::from([dir.join(row.name.as_ref())]));
         DragItem {
             paths,
             name: row.name.clone(),

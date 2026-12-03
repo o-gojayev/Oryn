@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use regex::Regex;
 
@@ -48,12 +49,24 @@ pub struct SelectionSummary {
     pub total_bytes: u64,
 }
 
+static EDITS: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Clone, Debug, Default)]
 pub struct Selection {
     bases: HashSet<String>,
+    version: u64,
 }
 
 impl Selection {
+    fn edit(&mut self) -> &mut HashSet<String> {
+        self.version = EDITS.fetch_add(1, Ordering::Relaxed) + 1;
+        &mut self.bases
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
     pub fn contains(&self, base: &str) -> bool {
         self.bases.contains(base)
     }
@@ -72,12 +85,12 @@ impl Selection {
 
     pub fn retain<E: Entry>(&mut self, items: &[E]) {
         let present: HashSet<&str> = items.iter().map(|e| e.base()).collect();
-        self.bases.retain(|b| present.contains(b.as_str()));
+        self.edit().retain(|b| present.contains(b.as_str()));
     }
 
     pub fn toggle(&mut self, base: &str) -> bool {
-        if !self.bases.remove(base) {
-            self.bases.insert(base.to_string());
+        if !self.edit().remove(base) {
+            self.edit().insert(base.to_string());
             return true;
         }
         false
@@ -92,9 +105,9 @@ impl Selection {
             }
             hit += 1;
             if selecting {
-                self.bases.insert(item.base().to_string());
+                self.edit().insert(item.base().to_string());
             } else {
-                self.bases.remove(item.base());
+                self.edit().remove(item.base());
             }
         }
         let verb = if selecting { "Selected" } else { "Deselected" };
@@ -113,14 +126,14 @@ impl Selection {
 
     pub fn select_all<E: Entry>(&mut self, items: &[E]) -> String {
         for item in items.iter().filter(|e| selectable(*e)) {
-            self.bases.insert(item.base().to_string());
+            self.edit().insert(item.base().to_string());
         }
         format!("Selected all: {}.", self.bases.len())
     }
 
     pub fn deselect_all<E: Entry>(&mut self, items: &[E]) {
         for item in items.iter().filter(|e| selectable(*e)) {
-            self.bases.remove(item.base());
+            self.edit().remove(item.base());
         }
     }
 
@@ -132,7 +145,7 @@ impl Selection {
             .skip(lo)
             .filter(|e| selectable(*e))
         {
-            self.bases.insert(item.base().to_string());
+            self.edit().insert(item.base().to_string());
         }
     }
 
@@ -147,7 +160,7 @@ impl Selection {
     }
 
     pub fn clear(&mut self) -> String {
-        self.bases.clear();
+        self.edit().clear();
         "Selection cleared.".to_string()
     }
 
@@ -163,7 +176,7 @@ impl Selection {
         let mut hit = 0;
         for item in items.iter().filter(|e| selectable(*e) && !e.is_dir()) {
             if file_extension(item).as_deref() == Some(ext.as_str()) {
-                self.bases.insert(item.base().to_string());
+                self.edit().insert(item.base().to_string());
                 hit += 1;
             }
         }
@@ -290,6 +303,31 @@ mod tests {
         assert!(sel.contains("app.min.js") && sel.contains("bundle.min.js"));
         assert!(!sel.contains("folder.js"));
         assert_eq!(msg, "Selected *.js: 2 files, 2 total.");
+    }
+
+    #[test]
+    fn every_edit_gives_the_selection_a_new_version() {
+        let items = [Item("a", false, 1), Item("b", false, 1)];
+        let mut sel = Selection::default();
+        assert_eq!(sel.version(), 0);
+        let mut seen = vec![sel.version()];
+        let mut step = |sel: &Selection| {
+            assert!(!seen.contains(&sel.version()));
+            seen.push(sel.version());
+        };
+        sel.toggle("a");
+        step(&sel);
+        sel.select_all(&items);
+        step(&sel);
+        sel.deselect_all(&items);
+        step(&sel);
+        sel.insert_at(&items, 1);
+        step(&sel);
+        sel.retain(&items);
+        step(&sel);
+        sel.clear();
+        step(&sel);
+        assert_eq!(sel.clone().version(), sel.version());
     }
 
     #[test]

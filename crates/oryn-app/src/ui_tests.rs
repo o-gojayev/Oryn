@@ -5446,6 +5446,7 @@ mod inspector_fit;
 mod jump;
 mod layout_keys;
 mod links;
+mod many_selected;
 mod media_columns;
 mod mouse_nav;
 mod network_drives;
