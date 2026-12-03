@@ -5448,6 +5448,7 @@ mod saved_searches;
 mod scale_zoom;
 mod select_visible;
 mod shelf;
+mod space_check;
 mod spring_folders;
 mod tab_fields;
 mod terminal;
