@@ -194,9 +194,9 @@ impl Workspace {
     }
 
     fn pick_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(search) = &self.settings_search {
-            search.update(cx, |s, cx| s.set_value("", window, cx));
-        }
+        self.settings_search
+            .iter()
+            .for_each(|search| search.update(cx, |s, cx| s.set_value("", window, cx)));
         self.settings_section = section;
         self.settings_scroll = Default::default();
         cx.notify();
