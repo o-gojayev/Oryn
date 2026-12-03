@@ -1,0 +1,428 @@
+use super::*;
+
+impl FilePane {
+    pub(super) fn reset_columns(&mut self, cx: &mut Context<Self>) {
+        self.column_task = None;
+        self.stop_restore();
+        if self.view != ViewMode::Columns {
+            self.columns.clear();
+            self.col_ix = 0;
+            return;
+        }
+        let same_root = self.columns.first().is_some_and(|c| c.path == self.path);
+        let chain: Vec<SharedString> = if same_root {
+            self.columns
+                .iter()
+                .map_while(|c| c.selected().map(|r| r.name.clone()))
+                .collect()
+        } else {
+            self.rows
+                .get(self.cursor)
+                .filter(|r| !r.is_parent)
+                .map(|r| vec![r.name.clone()])
+                .unwrap_or_default()
+        };
+        let keep_ix = if same_root { self.col_ix } else { 0 };
+        self.column_kept = std::mem::take(&mut self.columns)
+            .into_iter()
+            .filter(|_| same_root)
+            .map(|c| (c.path, c.selection))
+            .collect();
+        let root: Vec<Row> = self.rows.iter().filter(|r| !r.is_parent).cloned().collect();
+        self.columns = vec![Column::new(self.path.clone(), root)];
+        self.column_chain = chain.into();
+        self.column_restore = Some(keep_ix);
+        self.continue_columns(cx);
+    }
+
+    pub(super) fn stop_restore(&mut self) {
+        self.column_restore = None;
+        self.column_chain.clear();
+        self.column_kept.clear();
+    }
+
+    fn continue_columns(&mut self, cx: &mut Context<Self>) {
+        if self.column_restore.is_none() {
+            return;
+        }
+        let ci = self.columns.len() - 1;
+        let found = self
+            .column_chain
+            .pop_front()
+            .and_then(|name| self.columns[ci].rows.iter().position(|r| r.name == name));
+        if let Some(ix) = found {
+            let col = &mut self.columns[ci];
+            col.cursor = Some(ix);
+            col.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+            if self.expand_from(ci, cx) {
+                return;
+            }
+        }
+        self.end_restore();
+    }
+
+    fn end_restore(&mut self) {
+        let want = self.column_restore.unwrap_or(self.col_ix);
+        self.stop_restore();
+        self.col_ix = want.min(self.columns.len() - 1);
+    }
+
+    fn push_column(&mut self, path: PathBuf, mut rows: Vec<Row>, cx: &mut Context<Self>) {
+        if !self.show_hidden {
+            rows.retain(|r| !r.hidden);
+        }
+        let mut col = Column::new(path, self.arranged(rows));
+        if let Some((_, sel)) = self.column_kept.iter().find(|(p, _)| *p == col.path) {
+            col.selection = sel.clone();
+            col.selection.retain(&col.rows);
+        }
+        self.columns.push(col);
+        if self.column_restore.is_none() {
+            self.col_scroll.scroll_to_item(self.columns.len() - 1);
+        }
+        self.continue_columns(cx);
+        cx.notify();
+    }
+
+    fn expand_from(&mut self, ci: usize, cx: &mut Context<Self>) -> bool {
+        self.columns.truncate(ci + 1);
+        self.column_task = None;
+        let col = &self.columns[ci];
+        let Some(row) = col.selected().filter(|r| r.is_dir) else {
+            return false;
+        };
+        let child = col.path.join(row.name.as_ref());
+        let read = read_listing(child.clone(), cx);
+        self.column_task = Some(cx.spawn(async move |this, cx| {
+            let outcome = read.await;
+            let _ = this.update(cx, |p, cx| match outcome {
+                Ok(rows) => p.push_column(child, rows, cx),
+                Err(err) => {
+                    p.end_restore();
+                    p.report(format!("Can't open this folder: {err}"), cx);
+                }
+            });
+        }));
+        true
+    }
+
+    pub(super) fn col_select(&mut self, ci: usize, ri: usize, cx: &mut Context<Self>) {
+        let Some(col) = self.columns.get_mut(ci) else {
+            return;
+        };
+        if col.rows.is_empty() {
+            return;
+        }
+        let ri = ri.min(col.rows.len() - 1);
+        col.cursor = Some(ri);
+        col.scroll.scroll_to_item(ri, ScrollStrategy::Nearest);
+        let name = col.rows[ri].name.clone();
+        self.col_ix = ci;
+        self.stop_restore();
+        self.expand_from(ci, cx);
+        if ci == 0
+            && let Some(ix) = self
+                .rows
+                .iter()
+                .position(|r| !r.is_parent && r.name == name)
+        {
+            self.cursor = ix;
+        }
+        let last = self.columns.len() - 1;
+        let tail = if self.columns[last].selected().is_some_and(|r| !r.is_dir) {
+            last + 1
+        } else {
+            last
+        };
+        self.col_scroll.scroll_to_item(tail);
+        cx.notify();
+    }
+
+    pub(super) fn col_current(&self) -> Option<usize> {
+        self.columns.get(self.col_ix).and_then(|c| c.cursor)
+    }
+
+    pub(super) fn col_len(&self) -> usize {
+        self.columns.get(self.col_ix).map_or(0, |c| c.rows.len())
+    }
+
+    pub(super) fn col_step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let next = match self.col_current() {
+            None => 0,
+            Some(cur) => cur.saturating_add_signed(delta),
+        };
+        self.col_select(self.col_ix, next, cx);
+    }
+
+    pub(super) fn col_left(&mut self, cx: &mut Context<Self>) {
+        if self.col_ix == 0 {
+            self.go_parent(cx);
+            return;
+        }
+        self.col_ix -= 1;
+        self.column_task = None;
+        self.stop_restore();
+        self.columns.truncate(self.col_ix + 2);
+        if let Some(child) = self.columns.get_mut(self.col_ix + 1) {
+            child.cursor = None;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn col_right(&mut self, cx: &mut Context<Self>) {
+        let has_child = self
+            .columns
+            .get(self.col_ix)
+            .and_then(Column::selected)
+            .is_some_and(|r| r.is_dir);
+        if has_child
+            && self
+                .columns
+                .get(self.col_ix + 1)
+                .is_some_and(|c| !c.rows.is_empty())
+        {
+            self.col_select(self.col_ix + 1, 0, cx);
+        }
+    }
+
+    pub(super) fn col_open(&mut self, cx: &mut Context<Self>) {
+        let Some(col) = self.columns.get(self.col_ix) else {
+            return;
+        };
+        let Some(row) = col.selected() else {
+            return;
+        };
+        let target = col.path.join(row.name.as_ref());
+        if row.is_dir {
+            self.navigate(target, cx);
+        } else {
+            self.open_file(target, cx);
+        }
+    }
+
+    fn column_marked(&self, ci: usize, name: &str) -> bool {
+        if ci == 0 {
+            return self.selection.contains(name);
+        }
+        self.columns
+            .get(ci)
+            .is_some_and(|c| c.selection.contains(name))
+    }
+
+    pub fn click_column(
+        &mut self,
+        ci: usize,
+        ri: usize,
+        modifiers: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if ci >= self.columns.len() {
+            return;
+        }
+        if ci != self.col_ix {
+            self.col_ix = ci;
+            self.reset_anchor();
+        }
+        let mode = PickMode::from_keys(&ClickKeys::new(modifiers));
+        self.pick(self.active_cursor(), ri, mode);
+        self.col_select(ci, ri, cx);
+    }
+
+    fn render_column_row(
+        &self,
+        ci: usize,
+        ri: usize,
+        active: bool,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let col = &self.columns[ci];
+        let row = &col.rows[ri];
+        let selected = col.cursor == Some(ri);
+        let marked = self.column_marked(ci, &row.name);
+        let lit = marked || (selected && active && ci == self.col_ix);
+        let strong = lit && (marked || !self.has_marks() || ci != self.col_ix);
+        let item = div()
+            .id(ri)
+            .debug_selector(|| format!("col-{ci}-{}", row.name))
+            .role(Role::ListItem)
+            .aria_label(row.name.clone())
+            .aria_selected(selected || marked)
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .w_full()
+            .h(px(COLUMN_ROW))
+            .mb(px(1.0))
+            .px(px(10.0))
+            .rounded(px(6.0))
+            .when(strong, |d| d.bg(p.accent_soft))
+            .when(lit && !strong, |d| {
+                d.bg(p.ink(0.08))
+                    .border_1()
+                    .border_color(with_alpha(p.accent, 0.6))
+            })
+            .when(selected && !lit, |d| d.bg(p.ink(0.08)))
+            .when(!selected && !lit, |d| d.hover(|s| s.bg(p.ink(0.04))))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.click_column(ci, ri, ev.modifiers(), cx);
+                if ev.click_count() >= 2 {
+                    this.col_open(cx);
+                }
+            }))
+            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                if ev.is_middle_click() {
+                    this.open_column_in_tab(ci, ri, cx);
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.focus(&this.focus, cx);
+                    this.col_select(ci, ri, cx);
+                    cx.emit(PaneEvent::ContextMenu(ev.position, true));
+                }),
+            )
+            .on_drag(self.drag_item(col.path.clone(), row), Self::drag_preview)
+            .external_drag_payload(|item: &DragItem, _, _| item.offered())
+            .child(file_icon(&row.name, row.is_dir, false, p))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(12.5))
+                    .text_color(dimmed(
+                        if strong || selected {
+                            p.text_strong
+                        } else {
+                            p.text
+                        },
+                        row,
+                    ))
+                    .child(row.name.clone()),
+            )
+            .children(cloud_badge(row, p))
+            .children(link_badge(row, p))
+            .when(row.is_dir, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(14.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(if strong {
+                            p.text_secondary
+                        } else {
+                            p.text_muted
+                        })
+                        .child("\u{203a}"),
+                )
+            });
+        if !row.is_dir {
+            return item;
+        }
+        Self::column_drop_target(item, col.path.join(row.name.as_ref()), cx)
+    }
+
+    fn column_drop_target(
+        element: Stateful<Div>,
+        dir: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        file_drop_target(element, dir.clone(), cx, |pane, paths, dir, _, cx| {
+            pane.emit_drop(paths, dir, cx)
+        })
+        .drag_over::<DragItem>(|s, _, _, cx| {
+            let p = palette(cx);
+            s.bg(with_alpha(p.accent, 0.35))
+        })
+        .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
+            cx.stop_propagation();
+            this.drop_into(dir.clone(), item, cx);
+        }))
+    }
+
+    fn render_column(
+        &self,
+        ci: usize,
+        active: bool,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let col = &self.columns[ci];
+        let body: AnyElement = if col.rows.is_empty() {
+            div()
+                .flex()
+                .justify_center()
+                .p(px(8.0))
+                .text_size(px(12.0))
+                .italic()
+                .text_color(p.text_muted)
+                .child("Empty Folder")
+                .into_any_element()
+        } else {
+            uniform_list(
+                ("column", ci),
+                col.rows.len(),
+                cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                    let p = palette(cx);
+                    let active = this.focus.contains_focused(window, cx);
+                    let len = this.columns.get(ci).map_or(0, |c| c.rows.len());
+                    range
+                        .filter(|ri| *ri < len)
+                        .map(|ri| this.render_column_row(ci, ri, active, &p, cx))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .track_scroll(&col.scroll)
+            .size_full()
+            .into_any_element()
+        };
+        let wrap = div()
+            .id(("column-wrap", ci))
+            .debug_selector(|| format!("column-{ci}"))
+            .role(Role::List)
+            .aria_label(SharedString::from(
+                col.path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| col.path.display().to_string()),
+            ))
+            .flex_none()
+            .w(px(COLUMN_WIDTH))
+            .h_full()
+            .p(px(4.0))
+            .border_r_1()
+            .border_color(p.divider)
+            .when(active && ci == self.col_ix, |d| d.bg(p.ink(0.015)))
+            .child(body);
+        Self::column_drop_target(wrap, col.path.clone(), cx).into_any_element()
+    }
+
+    pub(super) fn render_columns(
+        &self,
+        active: bool,
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let inspector = self.columns.last().and_then(|c| {
+            c.selected()
+                .filter(|r| !r.is_dir)
+                .map(|r| self.render_inspector(&c.path, r, p))
+        });
+        div()
+            .id("columns")
+            .debug_selector(|| "columns".into())
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h_0()
+            .overflow_x_scroll()
+            .track_scroll(&self.col_scroll)
+            .children((0..self.columns.len()).map(|ci| self.render_column(ci, active, p, cx)))
+            .children(inspector)
+            .into_any_element()
+    }
+}
