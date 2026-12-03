@@ -334,3 +334,24 @@ fn an_inactive_tab_shows_its_cursor_row_when_it_comes_back(cx: &mut TestAppConte
         }
     }
 }
+
+#[gpui_kit::test]
+fn tab_reaches_the_row_height_group(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::OpenSettings);
+    frame(cx, window);
+    let mut reached = false;
+    for _ in 0..60 {
+        keys(cx, window, "tab");
+        reached = reached
+            || cx
+                .update_window(window, |_, w, cx| {
+                    let ws = ws.read(cx);
+                    ws.row_height_focus.iter().any(|h| h.is_focused(w))
+                })
+                .unwrap();
+    }
+    assert!(reached);
+}
