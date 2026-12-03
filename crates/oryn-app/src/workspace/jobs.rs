@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -217,6 +218,25 @@ async fn hold_job() {
     let gate = HELD.lock().pop_front();
     if let Some(gate) = gate {
         let _ = gate.await;
+    }
+}
+
+#[cfg(test)]
+type AfterJob = Box<dyn FnOnce() + Send>;
+
+#[cfg(test)]
+static AFTER: parking_lot::Mutex<Option<AfterJob>> = parking_lot::Mutex::new(None);
+
+#[cfg(test)]
+pub fn after_next_job(run: impl FnOnce() + Send + 'static) {
+    *AFTER.lock() = Some(Box::new(run));
+}
+
+#[cfg(test)]
+fn job_ended() {
+    let run = AFTER.lock().take();
+    if let Some(run) = run {
+        run();
     }
 }
 
@@ -647,7 +667,10 @@ impl Workspace {
             async move {
                 #[cfg(test)]
                 hold_job().await;
-                work(&progress)
+                let report = work(&progress);
+                #[cfg(test)]
+                job_ended();
+                report
             }
         });
         cx.spawn(async move |this, cx| {
@@ -674,10 +697,16 @@ impl Workspace {
             let moved_over = std::mem::take(&mut report.moved_over);
             let retry = std::mem::take(&mut report.retry);
             let cut = target.cut.clone();
+            let moved: HashSet<PathBuf> = changes
+                .iter()
+                .flat_map(Change::moved_pairs)
+                .chain(moved_over.iter().cloned())
+                .map(|(from, _)| from)
+                .collect();
             let _ = this.update(cx, |ws, cx| {
                 ws.jobs.retain(|j| j.id != id);
                 if let Some(cut) = &cut {
-                    ws.forget_cut(cut, cx);
+                    ws.forget_cut(cut, &moved, cx);
                 }
                 ws.pump(cx);
                 ws.quit_if_idle(cx);
@@ -707,12 +736,16 @@ impl Workspace {
     }
 
     pub(super) fn cut_moving(&self, cut: &[PathBuf]) -> bool {
-        self.jobs.iter().any(|j| j.cut.as_deref() == Some(cut))
+        let holds = |held: &Option<Vec<PathBuf>>| {
+            held.as_ref()
+                .is_some_and(|held| cut.iter().all(|p| held.contains(p)))
+        };
+        self.jobs.iter().any(|j| holds(&j.cut))
             || self
                 .queue
                 .waiting()
                 .into_iter()
-                .any(|(_, q)| q.target.cut.as_deref() == Some(cut))
+                .any(|(_, q)| holds(&q.target.cut))
     }
 
     pub(super) fn start_batch(

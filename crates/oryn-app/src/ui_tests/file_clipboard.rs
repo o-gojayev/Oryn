@@ -325,16 +325,82 @@ fn moving_one_file_of_a_cut_in_another_program_keeps_the_clipboard_for_the_rest(
     cx.run_until_parked();
     settle(cx, &ws, 1);
     assert_eq!(names_in(&b), vec!["notes.txt"]);
-    assert_eq!(clears(), 0);
-    assert_eq!(
-        cut_on_clipboard(),
-        Some(vec![a.join("notes.txt"), a.join("other.txt")])
-    );
-    send(cx, window, SwitchPane);
-    send(cx, window, PasteItems);
+    let rest = vec![a.join("other.txt")];
+    let text = rest[0].to_string_lossy().into_owned();
+    assert_eq!(published(), vec![(rest.clone(), Effect::Move, text)]);
+    assert_eq!(cut_on_clipboard(), Some(rest.clone()));
+    std::fs::write(a.join("notes.txt"), "new").unwrap();
+    files_on_clipboard(cx, None, &rest);
+    paste_on_other_pane(cx, window, &ws);
     settle(cx, &ws, 1);
     assert_eq!(names_in(&b), vec!["notes.txt", "other.txt"]);
+    assert_eq!(std::fs::read_to_string(a.join("notes.txt")).unwrap(), "new");
+    assert_eq!(cut_on_clipboard(), None);
+}
+
+#[gpui_kit::test]
+fn moving_one_file_of_a_cut_in_oryn_leaves_only_the_rest_for_the_next_paste(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.txt"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, MarkAll);
+    send(cx, window, CutItems);
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .clone()
+            .update(cx, |p, _| p.clear_marks())
+    });
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    std::fs::write(a.join("notes.txt"), "new").unwrap();
+    paste_on_other_pane(cx, window, &ws);
+    settle(cx, &ws, 1);
+    assert!(b.join("other.txt").is_file());
+    assert_eq!(std::fs::read_to_string(a.join("notes.txt")).unwrap(), "new");
+}
+
+#[gpui_kit::test]
+fn a_new_file_with_the_name_of_a_moved_one_is_not_moved_by_the_next_paste(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cut_elsewhere(cx, &[a.join("notes.txt")]);
+    let again = a.join("notes.txt");
+    crate::workspace::after_next_job(move || std::fs::write(again, "new").unwrap());
+    paste_on_other_pane(cx, window, &ws);
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt"]);
     assert_eq!(clears(), 1);
+    assert_eq!(cut_on_clipboard(), None);
+    assert_eq!(std::fs::read_to_string(a.join("notes.txt")).unwrap(), "new");
+}
+
+#[gpui_kit::test]
+fn a_cut_in_oryn_is_used_up_when_a_new_file_takes_the_name_of_the_moved_one(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, CutItems);
+    let again = a.join("notes.txt");
+    crate::workspace::after_next_job(move || std::fs::write(again, "new").unwrap());
+    paste_on_other_pane(cx, window, &ws);
+    settle(cx, &ws, 1);
+    std::fs::remove_file(b.join("notes.txt")).unwrap();
+    send(cx, window, PasteItems);
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert!(!b.join("notes.txt").exists());
+    assert_eq!(std::fs::read_to_string(a.join("notes.txt")).unwrap(), "new");
 }
 
 #[gpui_kit::test]
@@ -448,6 +514,33 @@ fn a_paste_of_a_cut_still_moving_from_another_program_starts_nothing(cx: &mut Te
     settle(cx, &ws, 1);
     assert_eq!(names_in(&b), vec!["notes.txt"]);
     assert_eq!(clears(), 1);
+}
+
+#[gpui_kit::test]
+fn a_paste_of_a_part_of_a_cut_still_moving_starts_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.txt"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cut_elsewhere(cx, &[a.join("notes.txt"), a.join("other.txt")]);
+    let first = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "other.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    cut_elsewhere(cx, &[a.join("other.txt")]);
+    paste_on_other_pane(cx, window, &ws);
+    cx.run_until_parked();
+    assert_eq!(queued(cx, &ws), Vec::<String>::new());
+    assert_eq!(
+        notice_at(cx, &ws, 1).as_deref(),
+        Some("These files are already being moved.")
+    );
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["other.txt"]);
+    assert_eq!(cut_on_clipboard(), None);
 }
 
 #[gpui_kit::test]

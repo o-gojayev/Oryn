@@ -65,7 +65,7 @@ pub(crate) fn set_instant_cap(cap: usize) {
 use dialog::Dialog;
 use jobs::Job;
 #[cfg(test)]
-pub use jobs::{JobView, hold_next_job};
+pub use jobs::{JobView, after_next_job, hold_next_job};
 use oryn_core::closed_tabs::ClosedTabs;
 
 const TRAFFIC_LIGHTS: f32 = 78.0;
