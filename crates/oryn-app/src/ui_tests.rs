@@ -5421,6 +5421,7 @@ mod closed_tabs;
 mod cloud;
 mod copy_contents;
 mod copy_path;
+mod drive_letter;
 mod eject;
 mod empty_folders;
 #[cfg(unix)]

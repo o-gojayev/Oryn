@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The rows of the sidebar were squeezed when they did not all fit in the window. They now keep their height and the sidebar scrolls.
 - Long descriptions in Settings were cut off at the right edge. They now wrap to the next line.
 - Disk Space wrote "1 files" for a folder with one file. It now says "1 file".
+- On Windows a long drive name hid the drive letter in the sidebar. The letter is now always visible and the name is cut before it.
 - The first two rows of the grid view sat closer together than the rows below them. All rows now have the same spacing.
 - The context menu and the more menu showed the Mac shift symbol on Windows and Linux (⇧F5). They now read Shift+F5, Shift+Del and Shift+F7 there, and keep the symbol on macOS.
 - In a narrow pane the list view hid the file sizes, and the dates did not line up with their header. The columns now shrink together, long dates are shortened and the size always stays visible.
