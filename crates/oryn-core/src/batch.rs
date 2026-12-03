@@ -1602,10 +1602,8 @@ mod tests {
 
     fn corrupt_after_copy(p: &Progress, name: &'static str) {
         p.on_copied(move |dst| {
-            if dst
-                .file_name()
-                .is_some_and(|n| n.to_string_lossy() == format!(".{name}.oryn-part"))
-            {
+            let landed = name_of(dst);
+            if landed == name || landed == format!(".{name}.oryn-part") {
                 fs::write(dst, "corrupted").unwrap();
             }
         });
