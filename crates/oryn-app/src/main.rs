@@ -33,7 +33,6 @@ use gpui_kit::*;
 
 use crate::theme::{OrynTheme, TagStyles};
 use crate::workspace::Workspace;
-use oryn_core::settings::ThemeChoice;
 
 fn start_dir(arg: Option<String>) -> PathBuf {
     arg.map(PathBuf::from)
@@ -41,9 +40,10 @@ fn start_dir(arg: Option<String>) -> PathBuf {
         .unwrap_or_else(workspace::home_dir)
 }
 
-pub(crate) fn install_globals(cx: &mut App, tray: usize, choice: ThemeChoice) {
+pub(crate) fn install_globals(cx: &mut App, tray: usize) {
     gpui_kit::init(cx);
     let system_dark = crate::theme::is_dark_appearance(cx.window_appearance());
+    let choice = oryn_core::settings::Settings::load().theme;
     cx.set_global(OrynTheme::new(tray, choice, system_dark));
     cx.set_global(TagStyles(oryn_core::tools::tag_defs::TagDefs::load()));
     actions::bind_keys(cx);
@@ -52,7 +52,6 @@ pub(crate) fn install_globals(cx: &mut App, tray: usize, choice: ThemeChoice) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let saved = oryn_core::settings::Settings::load();
-    let saved_theme = saved.theme;
     let left = start_dir(args.next().or(saved.left));
     let right = start_dir(args.next().or(saved.right));
     let tray = std::env::var("ORYN_TRAY")
@@ -65,7 +64,7 @@ fn main() {
     gpui_kit::application()
         .with_assets(icons::AppAssets)
         .run(move |cx| {
-            install_globals(cx, tray, saved_theme);
+            install_globals(cx, tray);
             let options = window_place::window_options(&oryn_core::settings::Settings::load(), cx);
             let (handle, ws) = gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| Workspace::new(left.clone(), right.clone(), window, cx))

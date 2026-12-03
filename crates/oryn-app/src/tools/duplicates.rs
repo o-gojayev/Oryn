@@ -194,6 +194,7 @@ impl DuplicatesTool {
                     .unwrap_or_default();
                 div()
                     .id(("dup-f", ix))
+                    .debug_selector(move || format!("dup-{ix}"))
                     .w_full()
                     .h(px(30.0))
                     .px(px(12.0))
@@ -213,6 +214,7 @@ impl DuplicatesTool {
                     }))
                     .child(
                         div()
+                            .debug_selector(move || format!("dup-box-{ix}"))
                             .size(px(14.0))
                             .flex_none()
                             .rounded(px(3.0))
@@ -309,6 +311,7 @@ impl Render for DuplicatesTool {
                             Tone::Primary,
                             &p,
                         )
+                        .debug_selector(|| "dup-scan".into())
                         .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
                     ),
             )

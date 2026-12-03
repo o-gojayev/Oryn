@@ -621,6 +621,7 @@ impl Workspace {
             let ok = path.is_dir();
             vec![
                 div()
+                    .debug_selector(|| "palette-jump".into())
                     .flex()
                     .items_center()
                     .gap(px(8.0))

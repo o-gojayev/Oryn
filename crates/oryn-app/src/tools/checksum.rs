@@ -291,7 +291,13 @@ impl Render for ChecksumTool {
                 "SHA-256 and SHA-512 for the selected files. Click a value to copy it.",
                 &p,
             ))
-            .child(div().flex().gap(px(8.0)).child(field(&self.expected, &p)))
+            .child(
+                div()
+                    .debug_selector(|| "checksum-field".into())
+                    .flex()
+                    .gap(px(8.0))
+                    .child(field(&self.expected, &p)),
+            )
             .when(self.busy, |d| {
                 d.child(
                     div()
@@ -330,6 +336,7 @@ impl Render for ChecksumTool {
                         false,
                         &p,
                     )
+                    .debug_selector(|| "checksum-verdict".into())
                     .text_color(p.tone(0x34c759)),
                     None if self.busy => status_line("Still hashing\u{2026}", false, &p),
                     None => status_line(

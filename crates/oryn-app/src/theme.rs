@@ -164,15 +164,10 @@ fn mix(v: u32, toward: u32, t: f32) -> u32 {
 }
 
 pub fn readable(v: u32, on: &[u32], min: f64) -> u32 {
-    let toward = if on.iter().all(|bg| luminance(*bg) > 0.18) {
-        0x000000
-    } else {
-        0xffffff
-    };
     (0..=20)
-        .map(|step| mix(v, toward, step as f32 / 20.0))
+        .map(|step| mix(v, 0x000000, step as f32 / 20.0))
         .find(|c| on.iter().all(|bg| contrast(*c, *bg) >= min))
-        .unwrap_or(toward)
+        .unwrap_or(0x000000)
 }
 
 pub fn on_accent_of(accent: Hsla) -> Hsla {

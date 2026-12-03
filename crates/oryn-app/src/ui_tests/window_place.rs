@@ -48,7 +48,7 @@ fn open_from_settings(
         std::env::set_var("ORYN_NO_UPDATE_CHECK", "1");
         std::env::set_var("ORYN_NO_WATCH", "1");
     }
-    cx.update(|cx| crate::install_globals(cx, 0, oryn_core::settings::ThemeChoice::Dark));
+    cx.update(|cx| crate::install_globals(cx, 0));
     let settings = Settings::load();
     let (handle, workspace) = cx.update(|cx| {
         let options = window_options(&settings, cx);

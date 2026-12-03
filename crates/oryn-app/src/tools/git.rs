@@ -382,8 +382,9 @@ impl GitTool {
                 .id("git-log")
                 .size_full()
                 .overflow_y_scroll()
-                .children(log.iter().map(|c| {
+                .children(log.iter().enumerate().map(|(ix, c)| {
                     div()
+                        .debug_selector(move || format!("git-log-{ix}"))
                         .flex()
                         .gap(px(10.0))
                         .px(px(12.0))
@@ -607,6 +608,7 @@ impl Render for GitTool {
                             Tone::Plain,
                             &p,
                         )
+                        .debug_selector(|| "git-history".into())
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx))),
                     ),
             )

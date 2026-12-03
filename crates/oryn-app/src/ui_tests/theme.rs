@@ -143,3 +143,16 @@ fn a_changed_system_appearance_reaches_the_system_theme_only(cx: &mut TestAppCon
     follow(cx);
     assert!(is_dark(cx));
 }
+
+#[gpui_kit::test]
+fn picking_an_accent_saves_it_and_draws_it_in_the_light_theme(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (window, _ws) = open_settings_tall(cx);
+    click(cx, window, "theme-light");
+    click(cx, window, "tray-3");
+    assert_eq!(saved_settings().tray, 3);
+    assert_eq!(saved_settings().theme, ThemeChoice::Light);
+    let p = cx.update(|cx| crate::theme::palette(cx));
+    assert_eq!(p.accent, crate::theme::hex(crate::theme::TRAYS[3].accent));
+    assert!(!p.dark);
+}

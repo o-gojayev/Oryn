@@ -176,6 +176,7 @@ impl CompareTool {
         });
         div()
             .id(("cmp", ix))
+            .debug_selector(move || format!("cmp-{ix}"))
             .w_full()
             .h(px(28.0))
             .px(px(12.0))

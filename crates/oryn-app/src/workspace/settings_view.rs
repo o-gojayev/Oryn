@@ -362,6 +362,7 @@ impl Workspace {
             let c = hex(tray.accent);
             div()
                 .id(("tray", ix))
+                .debug_selector(move || format!("tray-{ix}"))
                 .role(Role::RadioButton)
                 .aria_label(tray.name)
                 .aria_selected(on)

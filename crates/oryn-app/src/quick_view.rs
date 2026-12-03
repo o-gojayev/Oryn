@@ -92,7 +92,15 @@ fn button(id: &'static str, label: &'static str, primary: bool, p: &Palette) -> 
 
 impl EventEmitter<QuickEvent> for QuickView {}
 
-fn tok_color(p: &Palette, t: Tok) -> Option<Hsla> {
+pub(crate) fn code_span_style(p: &Palette) -> HighlightStyle {
+    HighlightStyle {
+        color: Some(p.tone(0xff8170)),
+        background_color: Some(p.ink(0.08)),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn tok_color(p: &Palette, t: Tok) -> Option<Hsla> {
     Some(match t {
         Tok::Keyword => p.tone(0xff7ab2),
         Tok::String => p.tone(0xff8170),
@@ -316,6 +324,7 @@ impl QuickView {
                         .text_color(p.text_muted)
                         .border_t_1()
                         .border_color(p.ink(0.06))
+                        .debug_selector(|| "qv-truncated".into())
                         .child("Showing the first 2 MB."),
                 )
             })
@@ -340,11 +349,7 @@ impl QuickView {
                         font_style: Some(FontStyle::Italic),
                         ..Default::default()
                     },
-                    Span::Code => HighlightStyle {
-                        color: Some(p.tone(0xff8170)),
-                        background_color: Some(p.ink(0.08)),
-                        ..Default::default()
-                    },
+                    Span::Code => code_span_style(p),
                     Span::Link => HighlightStyle {
                         color: Some(p.accent),
                         underline: Some(UnderlineStyle {
@@ -414,6 +419,7 @@ impl QuickView {
                         .child(rich(text, p.text_secondary))
                         .into_any_element(),
                     Block::Code(code) => div()
+                        .debug_selector(|| "md-code".into())
                         .p(px(12.0))
                         .rounded(px(8.0))
                         .bg(black_alpha(0.3))
@@ -426,6 +432,7 @@ impl QuickView {
                         .child(code.clone())
                         .into_any_element(),
                     Block::Rule => div()
+                        .debug_selector(|| "md-rule".into())
                         .h(px(1.0))
                         .my(px(6.0))
                         .bg(p.ink(0.1))
@@ -459,12 +466,14 @@ impl QuickView {
                         )
                         .children(sheet.rows.iter().take(500).enumerate().map(|(ri, row)| {
                             div()
+                                .debug_selector(move || format!("sheet-row-{ri}"))
                                 .flex()
                                 .when(ri == 0, |d| {
                                     d.font_weight(FontWeight::SEMIBOLD).bg(p.ink(0.05))
                                 })
-                                .children(row.iter().map(|cell| {
+                                .children(row.iter().enumerate().map(|(ci, cell)| {
                                     div()
+                                        .debug_selector(move || format!("sheet-cell-{ri}-{ci}"))
                                         .w(px(140.0))
                                         .flex_none()
                                         .px(px(8.0))
