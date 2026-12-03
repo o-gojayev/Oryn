@@ -5,30 +5,66 @@ pub enum Section {
     Deleting,
     CopyMove,
     Window,
+    Sidebar,
+    Toolbar,
     Editor,
     Updates,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 9] = [
         Section::Look,
         Section::Files,
         Section::Deleting,
         Section::CopyMove,
         Section::Window,
+        Section::Sidebar,
+        Section::Toolbar,
         Section::Editor,
         Section::Updates,
     ];
 
     pub fn title(self) -> &'static str {
         match self {
-            Section::Look => "Look",
+            Section::Look => "Appearance",
             Section::Files => "Files and folders",
             Section::Deleting => "Deleting",
             Section::CopyMove => "Copy and move",
-            Section::Window => "Window",
+            Section::Window => "Layout",
+            Section::Sidebar => "Sidebar",
+            Section::Toolbar => "Toolbar",
             Section::Editor => "Editor and terminal",
             Section::Updates => "Updates",
+        }
+    }
+}
+
+impl Section {
+    pub fn summary(self) -> &'static str {
+        match self {
+            Section::Look => "Colours, size of text and how tightly rows sit.",
+            Section::Files => "What the file lists show and how they behave.",
+            Section::Deleting => "What happens when you delete files.",
+            Section::CopyMove => "How files are copied and moved.",
+            Section::Window => "Which panes and bars the window shows.",
+            Section::Sidebar => "Which groups the sidebar on the left shows. Favorites and Locations are always there.",
+            Section::Toolbar => "Extra buttons for the top bar. New tab, dual pane, terminal and Settings are always there.",
+            Section::Editor => "Programs Oryn opens files with.",
+            Section::Updates => "How Oryn keeps itself up to date.",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Section::Look => "palette",
+            Section::Files => "folder",
+            Section::Deleting => "trash",
+            Section::CopyMove => "copy",
+            Section::Window => "app-window",
+            Section::Sidebar => "panel-left",
+            Section::Toolbar => "panel-top",
+            Section::Editor => "square-terminal",
+            Section::Updates => "refresh-cw",
         }
     }
 }
@@ -50,15 +86,28 @@ mod tests {
         assert_eq!(
             titles,
             [
-                "Look",
+                "Appearance",
                 "Files and folders",
                 "Deleting",
                 "Copy and move",
-                "Window",
+                "Layout",
+                "Sidebar",
+                "Toolbar",
                 "Editor and terminal",
                 "Updates",
             ]
         );
+    }
+
+    #[test]
+    fn every_section_has_its_own_summary_and_icon() {
+        let summaries: std::collections::HashSet<&str> =
+            Section::ALL.iter().map(|s| s.summary()).collect();
+        let icons: std::collections::HashSet<&str> =
+            Section::ALL.iter().map(|s| s.icon()).collect();
+        assert_eq!(summaries.len(), Section::ALL.len());
+        assert_eq!(icons.len(), Section::ALL.len());
+        assert!(summaries.iter().all(|s| s.ends_with('.')));
     }
 
     #[test]

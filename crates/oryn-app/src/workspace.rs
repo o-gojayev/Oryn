@@ -14,6 +14,7 @@ use oryn_core::file_types::FileType;
 use oryn_core::format::{fmt_size, plural};
 use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::Settings;
+use oryn_core::shown::{SidebarSection, ToolbarButton};
 use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label, volume_label_parts};
 use oryn_core::tools::launch::Os;
 
@@ -1390,38 +1391,42 @@ impl Workspace {
                             d.child(Self::sidebar_hint("Press + to add this folder", p))
                         })
                     })
-                    .child(self.section_header(
-                        "bookmarks",
-                        "Bookmarks",
-                        Some(("Add a bookmark", |this, w, cx| {
-                            this.add_bookmark(&AddBookmark, w, cx)
-                        })),
-                        p,
-                        cx,
-                    ))
-                    .when(!self.is_collapsed("bookmarks"), |d| {
-                        d.children(bookmarks)
-                            .when(self.bookmarks.list.is_empty(), |d| {
-                                d.child(Self::sidebar_hint(bookmark_hint, p))
-                            })
+                    .when(self.shows_section(SidebarSection::Bookmarks), |d| {
+                        d.child(self.section_header(
+                            "bookmarks",
+                            "Bookmarks",
+                            Some(("Add a bookmark", |this, w, cx| {
+                                this.add_bookmark(&AddBookmark, w, cx)
+                            })),
+                            p,
+                            cx,
+                        ))
+                        .when(!self.is_collapsed("bookmarks"), |d| {
+                            d.children(bookmarks)
+                                .when(self.bookmarks.list.is_empty(), |d| {
+                                    d.child(Self::sidebar_hint(bookmark_hint, p))
+                                })
+                        })
                     })
-                    .child(self.section_header(
-                        "searches",
-                        "Searches",
-                        Some(("Open the search panel", |this, w, cx| {
-                            this.open_tool(ToolKind::Search, w, cx)
-                        })),
-                        p,
-                        cx,
-                    ))
-                    .when(!self.is_collapsed("searches"), |d| {
-                        d.children(searches)
-                            .when(self.saved_searches.list.is_empty(), |d| {
-                                d.child(Self::sidebar_hint(
-                                    "Save a search from the search panel",
-                                    p,
-                                ))
-                            })
+                    .when(self.shows_section(SidebarSection::Searches), |d| {
+                        d.child(self.section_header(
+                            "searches",
+                            "Searches",
+                            Some(("Open the search panel", |this, w, cx| {
+                                this.open_tool(ToolKind::Search, w, cx)
+                            })),
+                            p,
+                            cx,
+                        ))
+                        .when(!self.is_collapsed("searches"), |d| {
+                            d.children(searches)
+                                .when(self.saved_searches.list.is_empty(), |d| {
+                                    d.child(Self::sidebar_hint(
+                                        "Save a search from the search panel",
+                                        p,
+                                    ))
+                                })
+                        })
                     })
                     .child(self.section_header("locations", "Locations", None, p, cx))
                     .when(!self.is_collapsed("locations"), |d| {
@@ -1447,30 +1452,34 @@ impl Workspace {
                             d.children(self.volume_rows(current, p, cx))
                         }
                     })
-                    .child(self.section_header(
-                        "remote",
-                        "Remote (SFTP)",
-                        Some(("Add a server", |this, w, cx| {
-                            this.open_tool(ToolKind::Sftp, w, cx)
-                        })),
-                        p,
-                        cx,
-                    ))
-                    .when(!self.is_collapsed("remote"), |d| {
-                        d.children(servers).when(no_servers, |d| {
-                            d.child(Self::sidebar_hint("No saved servers", p))
+                    .when(self.shows_section(SidebarSection::Remote), |d| {
+                        d.child(self.section_header(
+                            "remote",
+                            "Remote (SFTP)",
+                            Some(("Add a server", |this, w, cx| {
+                                this.open_tool(ToolKind::Sftp, w, cx)
+                            })),
+                            p,
+                            cx,
+                        ))
+                        .when(!self.is_collapsed("remote"), |d| {
+                            d.children(servers).when(no_servers, |d| {
+                                d.child(Self::sidebar_hint("No saved servers", p))
+                            })
                         })
                     })
-                    .child(self.section_header(
-                        "tags",
-                        "Tags",
-                        Some(("Tag the selection", |this, w, cx| {
-                            this.open_tool(ToolKind::Tags, w, cx)
-                        })),
-                        p,
-                        cx,
-                    ))
-                    .when(!self.is_collapsed("tags"), |d| d.children(tags)),
+                    .when(self.shows_section(SidebarSection::Tags), |d| {
+                        d.child(self.section_header(
+                            "tags",
+                            "Tags",
+                            Some(("Tag the selection", |this, w, cx| {
+                                this.open_tool(ToolKind::Tags, w, cx)
+                            })),
+                            p,
+                            cx,
+                        ))
+                        .when(!self.is_collapsed("tags"), |d| d.children(tags))
+                    }),
             )
     }
 
@@ -1529,11 +1538,13 @@ impl Workspace {
         active: bool,
         p: &Palette,
     ) -> Stateful<Div> {
+        let label = label.into();
         div()
             .id(id)
             .debug_selector(|| format!("btn-{id}"))
             .occlude()
             .role(Role::Button)
+            .tooltip(tip(label.clone()))
             .aria_label(label)
             .flex()
             .flex_none()
@@ -1570,6 +1581,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let caption = self.chrome.shows_captions();
+        let flat = self.active_pane().read(cx).is_flat();
         self.drag_region(div().id("header"), cx)
             .flex()
             .flex_none()
@@ -1657,17 +1669,22 @@ impl Workspace {
                         Self::icon_button("add-tab", "add-tab", "New tab", false, p)
                             .on_click(cx.listener(|this, _, w, cx| this.new_tab(&NewTab, w, cx))),
                     )
-                    .child(
-                        Self::icon_button(
-                            "sync-toggle",
-                            "sync-toggle",
-                            "Sync browsing",
-                            self.sync.is_some(),
-                            p,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.toggle_sync(&ToggleSyncBrowsing, w, cx)
-                        })),
+                    .when(
+                        self.shows_button(ToolbarButton::Sync, self.sync.is_some()),
+                        |d| {
+                            d.child(
+                                Self::icon_button(
+                                    "sync-toggle",
+                                    "sync-toggle",
+                                    "Sync browsing",
+                                    self.sync.is_some(),
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, w, cx| this.toggle_sync(&ToggleSyncBrowsing, w, cx),
+                                )),
+                            )
+                        },
                     )
                     .child(
                         Self::icon_button(
@@ -1681,26 +1698,28 @@ impl Workspace {
                             cx.listener(|this, _, w, cx| this.toggle_panes(&TogglePanes, w, cx)),
                         ),
                     )
-                    .child(
-                        Self::icon_button(
-                            "flat",
-                            "flat",
-                            "Flat view",
-                            self.active_pane().read(cx).is_flat(),
-                            p,
+                    .when(self.shows_button(ToolbarButton::Flat, flat), |d| {
+                        d.child(
+                            Self::icon_button("flat", "flat", "Flat view", flat, p).on_click(
+                                cx.listener(|this, _, w, cx| {
+                                    this.toggle_flat_view(&ToggleFlatView, w, cx)
+                                }),
+                            ),
                         )
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.toggle_flat_view(&ToggleFlatView, w, cx)
-                        })),
+                    })
+                    .when(
+                        !narrow && self.shows_button(ToolbarButton::Remote, false),
+                        |d| {
+                            d.child(
+                                Self::icon_button("remote", "remote", "Remote servers", false, p)
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.open_tool(ToolKind::Sftp, w, cx)
+                                    })),
+                            )
+                        },
                     )
                     .when(!narrow, |d| {
                         d.child(
-                            Self::icon_button("remote", "remote", "Remote servers", false, p)
-                                .on_click(cx.listener(|this, _, w, cx| {
-                                    this.open_tool(ToolKind::Sftp, w, cx)
-                                })),
-                        )
-                        .child(
                             Self::icon_button(
                                 "terminal",
                                 "terminal",
@@ -1713,13 +1732,22 @@ impl Workspace {
                             })),
                         )
                     })
-                    .child(
-                        Self::icon_button("shelf", "shelf", "Toggle Shelf", self.show_shelf, p)
-                            .on_click(
-                                cx.listener(|this, _, w, cx| {
-                                    this.toggle_shelf(&ToggleShelf, w, cx)
-                                }),
-                            ),
+                    .when(
+                        self.shows_button(ToolbarButton::Shelf, self.show_shelf),
+                        |d| {
+                            d.child(
+                                Self::icon_button(
+                                    "shelf",
+                                    "shelf",
+                                    "Toggle Shelf",
+                                    self.show_shelf,
+                                    p,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, w, cx| this.toggle_shelf(&ToggleShelf, w, cx),
+                                )),
+                            )
+                        },
                     )
                     .child(
                         Self::icon_button("settings", "settings", "Settings", false, p).on_click(

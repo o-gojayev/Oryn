@@ -261,6 +261,7 @@ fn the_shelf_is_still_there_after_a_restart(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_toolbar_button_and_the_shortcut_toggle_the_shelf(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b, _c) = three_folders();
     let (window, _ws) = open(cx, &a, &b);
     click(cx, window, "btn-shelf");

@@ -101,6 +101,7 @@ fn right_click(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static s
 #[gpui_kit::test]
 fn a_saved_search_comes_back_after_a_restart_and_shows_live_results(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = folder();
     let (window, ws) = open(cx, &a, &b);
     recent_texts(cx, window, &ws);
@@ -137,6 +138,7 @@ fn a_saved_search_comes_back_after_a_restart_and_shows_live_results(cx: &mut Tes
 #[gpui_kit::test]
 fn a_relative_date_filter_follows_the_clock_each_time_it_runs(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = folder();
     let (window, ws) = open(cx, &a, &b);
     recent_texts(cx, window, &ws);
@@ -152,6 +154,7 @@ fn a_relative_date_filter_follows_the_clock_each_time_it_runs(cx: &mut TestAppCo
 #[gpui_kit::test]
 fn a_saved_search_is_renamed_from_its_menu(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = folder();
     let (window, ws) = open(cx, &a, &b);
     recent_texts(cx, window, &ws);
@@ -209,6 +212,7 @@ fn a_name_in_use_is_refused_and_a_missing_row_does_nothing(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn a_saved_search_is_removed_from_its_menu(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = folder();
     let (window, ws) = open(cx, &a, &b);
     recent_texts(cx, window, &ws);
@@ -223,6 +227,7 @@ fn a_saved_search_is_removed_from_its_menu(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn edit_opens_the_panel_filled_in_without_running_it(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = folder();
     let (window, ws) = open(cx, &a, &b);
     recent_texts(cx, window, &ws);
@@ -242,6 +247,7 @@ fn edit_opens_the_panel_filled_in_without_running_it(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_flags_and_the_content_text_are_kept(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = folder();
     std::fs::write(a.join("todo.txt"), "TODO later").unwrap();
     let (window, ws) = open(cx, &a, &b);
@@ -288,6 +294,7 @@ fn an_empty_or_bad_search_is_not_saved(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_searches_section_plus_opens_the_search_panel(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = folder();
     let (window, ws) = open(cx, &a, &b);
     click(cx, window, "searches-add");
@@ -300,6 +307,7 @@ fn the_searches_section_plus_opens_the_search_panel(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_rename_to_a_name_in_use_keeps_the_prompt_and_the_old_name(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = folder();
     let (window, ws) = open(cx, &a, &b);
     recent_texts(cx, window, &ws);

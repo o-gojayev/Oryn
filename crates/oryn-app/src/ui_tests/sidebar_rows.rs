@@ -46,6 +46,7 @@ fn layout(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(f32, f32)> {
 #[gpui_kit::test]
 fn a_small_window_does_not_squeeze_the_sidebar_rows(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
     two_drives(cx, &ws, tmp.path());
@@ -62,6 +63,7 @@ fn a_small_window_does_not_squeeze_the_sidebar_rows(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_small_window_scrolls_the_sidebar_to_its_last_row(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
     two_drives(cx, &ws, tmp.path());

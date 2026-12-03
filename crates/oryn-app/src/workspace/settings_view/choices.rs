@@ -12,13 +12,24 @@ use oryn_core::settings_sections::Section;
 use oryn_core::spring::Delay;
 use oryn_core::ui::arrange::FoldersOnTop;
 
-fn section_label(p: &Palette, label: &'static str) -> Div {
+fn section_label(p: &Palette, label: &'static str, hint: &'static str) -> Div {
     div()
-        .mb(px(8.0))
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.text_muted)
-        .child(label.to_uppercase())
+        .mb(px(10.0))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(p.text_strong)
+                .child(label),
+        )
+        .child(
+            div()
+                .text_size(px(11.5))
+                .text_color(p.text_muted)
+                .child(hint),
+        )
 }
 
 fn choice_button(
@@ -73,7 +84,11 @@ pub(super) fn theme_control(ws: &Workspace, p: &Palette, cx: &mut Context<Worksp
         el: div()
             .flex()
             .flex_col()
-            .child(section_label(p, "Theme"))
+            .child(section_label(
+                p,
+                "Theme",
+                "Light, dark, or follow the computer.",
+            ))
             .child(
                 div()
                     .id("theme-group")
@@ -147,7 +162,11 @@ pub(super) fn accent_control(p: &Palette, cx: &mut Context<Workspace>) -> Contro
         el: div()
             .flex()
             .flex_col()
-            .child(section_label(p, "Accent"))
+            .child(section_label(
+                p,
+                "Accent colour",
+                "The colour of selections, folders and buttons.",
+            ))
             .child(
                 div()
                     .debug_selector(|| "settings-accent".into())
@@ -191,7 +210,11 @@ pub(super) fn row_height_control(
         el: div()
             .flex()
             .flex_col()
-            .child(section_label(p, "Row height"))
+            .child(section_label(
+                p,
+                "Row height",
+                "How close the rows of a list are.",
+            ))
             .child(
                 div()
                     .id("row-height-group")
@@ -211,13 +234,6 @@ pub(super) fn row_height_control(
                     .rounded(px(8.0))
                     .bg(p.ink(0.06))
                     .children(modes),
-            )
-            .child(
-                div()
-                    .mt(px(6.0))
-                    .text_size(px(11.5))
-                    .text_color(p.text_muted)
-                    .child("How close the rows of a list are."),
             )
             .into_any_element(),
     }
@@ -239,15 +255,20 @@ pub(super) fn view_control(ws: &Workspace, p: &Palette, cx: &mut Context<Workspa
             .on_click(cx.listener(move |this, _, w, cx| this.pick_view(mode, w, cx)))
     });
     Control {
-        section: Section::Look,
+        section: Section::Files,
         title: "View",
         words: "List Grid Columns how a folder opens",
         el: div()
             .flex()
             .flex_col()
-            .child(section_label(p, "View"))
+            .child(section_label(
+                p,
+                "View",
+                "How folders open: as a list, as a grid of icons or in columns.",
+            ))
             .child(
                 div()
+                    .debug_selector(|| "settings-view".into())
                     .flex()
                     .p(px(2.0))
                     .gap(px(2.0))
@@ -280,7 +301,11 @@ pub(super) fn scale_control(ws: &Workspace, p: &Palette, cx: &mut Context<Worksp
         el: div()
             .flex()
             .flex_col()
-            .child(section_label(p, "Interface scale"))
+            .child(section_label(
+                p,
+                "Interface scale",
+                "Makes all text and controls larger or smaller.",
+            ))
             .child(
                 div()
                     .flex()
@@ -316,7 +341,11 @@ pub(super) fn folders_control(ws: &Workspace, p: &Palette, cx: &mut Context<Work
         el: div()
             .flex()
             .flex_col()
-            .child(section_label(p, "Folders on top"))
+            .child(section_label(
+                p,
+                "Folders on top",
+                "Keep folders above files when sorting. \"Except by date\" mixes them when sorting by date modified.",
+            ))
             .child(
                 div()
                     .debug_selector(|| "settings-folders".into())
@@ -326,15 +355,6 @@ pub(super) fn folders_control(ws: &Workspace, p: &Palette, cx: &mut Context<Work
                     .rounded(px(8.0))
                     .bg(p.ink(0.06))
                     .children(folder_modes),
-            )
-            .child(
-                div()
-                    .mt(px(6.0))
-                    .text_size(px(11.5))
-                    .text_color(p.text_muted)
-                    .child(
-                        "Keep folders above files when sorting. \"Except by date\" mixes them when sorting by date modified.",
-                    ),
             )
             .into_any_element(),
     }
