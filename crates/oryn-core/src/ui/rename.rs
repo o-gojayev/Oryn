@@ -1000,11 +1000,7 @@ mod tests {
             replace: "draft ".into(),
             ..Default::default()
         };
-        let expected = if cfg!(windows) {
-            Some("invalid name")
-        } else {
-            None
-        };
+        let expected = cfg!(windows).then_some("invalid name");
         assert_eq!(plan(&names, &opts, DAY, &[])[0].problem, expected);
     }
 }
