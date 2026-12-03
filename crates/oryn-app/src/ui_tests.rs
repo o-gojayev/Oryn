@@ -3825,6 +3825,8 @@ mod stats;
 
 mod quick_view;
 
+mod long_menus;
+
 mod sync;
 mod trash;
 fn run_command(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {

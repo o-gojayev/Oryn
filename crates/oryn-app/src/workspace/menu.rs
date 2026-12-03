@@ -22,6 +22,7 @@ pub struct Menu {
     position: Point<Pixels>,
     entries: Vec<Entry>,
     selected: Option<usize>,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     pub(super) drive: Option<PathBuf>,
     pub(super) search: Option<usize>,
@@ -496,6 +497,7 @@ impl Workspace {
             position,
             entries,
             selected: None,
+            scroll: ScrollHandle::new(),
             focus,
             drive: None,
             search: None,
@@ -675,6 +677,7 @@ impl Workspace {
             Some(p) => (p as isize + delta).rem_euclid(items.len() as isize) as usize,
         };
         menu.selected = Some(items[next]);
+        menu.scroll.scroll_to_item(items[next]);
         cx.notify();
     }
 
@@ -875,7 +878,12 @@ impl Workspace {
         })
     }
 
-    pub(super) fn render_menu(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_menu(
+        &self,
+        p: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let rows = menu
             .entries
@@ -1023,12 +1031,16 @@ impl Workspace {
                         .child(
                             div()
                                 .id("menu")
+                                .debug_selector(|| "menu-box".into())
                                 .role(Role::Menu)
                                 .aria_label("Context menu")
                                 .occlude()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .min_w(px(230.0))
                                 .max_w(px(290.0))
+                                .max_h(window.viewport_size().height - px(16.0))
+                                .track_scroll(&menu.scroll)
+                                .overflow_y_scroll()
                                 .p(px(4.0))
                                 .flex()
                                 .flex_col()
