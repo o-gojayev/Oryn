@@ -33,6 +33,7 @@ pub mod media;
 pub mod media_columns;
 pub mod name_index;
 pub mod network_drives;
+pub mod no_replace;
 pub mod office;
 pub mod open_in;
 pub mod paste_file;

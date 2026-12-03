@@ -129,6 +129,25 @@ fn a_change_of_upper_and_lower_case_only_renames_the_file(cx: &mut TestAppContex
     assert!(!on_screen(cx, window, "batch-dialog"));
 }
 
+#[gpui_kit::test]
+fn a_new_name_that_looks_like_a_temporary_name_is_used_as_asked(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::remove_file(a.join("notes.txt")).unwrap();
+    std::fs::write(a.join("plain"), "hello").unwrap();
+    let looks = format!(".oryn-rename-{}-0-0", std::process::id());
+    let (window, ws) = open(cx, &a, &b);
+    mark(cx, window, &ws, &["plain"]);
+    send(cx, window, crate::actions::MultiRename);
+    set_batch_rule(cx, window, &ws, "plain", &looks, false);
+    click(cx, window, "batch-apply");
+    cx.run_until_parked();
+
+    assert_eq!(names_in(&a), std::slice::from_ref(&looks));
+    assert_eq!(std::fs::read_to_string(a.join(&looks)).unwrap(), "hello");
+    assert!(!on_screen(cx, window, "batch-dialog"));
+}
+
 fn long_pair(a: &std::path::Path) -> String {
     let long = format!("a{}.txt", "~".repeat(200));
     std::fs::write(a.join("a.txt"), "first").unwrap();
