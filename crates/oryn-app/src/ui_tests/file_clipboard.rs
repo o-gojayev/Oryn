@@ -1,5 +1,7 @@
 use super::*;
-use crate::actions::{CopyItems, CutItems, MarkAll, PasteItems, SwitchPane};
+use crate::actions::{
+    ConfirmPrompt, CopyItems, CopyToOther, CutItems, MarkAll, MoveToOther, PasteItems, SwitchPane,
+};
 use gpui_kit::{ClipboardEntry, ClipboardItem, ExternalPaths};
 use oryn_core::file_clipboard::{self, BUSY, Backend, Effect};
 use parking_lot::Mutex;
@@ -284,6 +286,284 @@ fn files_that_another_program_already_moved_away_are_not_pasted_again(cx: &mut T
         notice_at(cx, &ws, 1).as_deref(),
         Some("Cut or copy something first.")
     );
+}
+
+#[gpui_kit::test]
+fn moving_one_file_of_a_cut_in_another_program_keeps_the_clipboard_for_the_rest(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.txt"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    *HELD.lock() = Some(Effect::Move);
+    files_on_clipboard(cx, None, &[a.join("notes.txt"), a.join("other.txt")]);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt"]);
+    assert_eq!(clears(), 0);
+    assert_eq!(held(), Some(Effect::Move));
+    send(cx, window, SwitchPane);
+    send(cx, window, PasteItems);
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt", "other.txt"]);
+    assert_eq!(clears(), 1);
+}
+
+#[gpui_kit::test]
+fn a_cut_whose_move_is_cancelled_in_the_queue_stays_on_the_clipboard(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.txt"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    *HELD.lock() = Some(Effect::Move);
+    files_on_clipboard(cx, None, &[a.join("other.txt")]);
+    let first = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, CopyToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cursor_to(cx, &ws, "other.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    frame(cx, window);
+    bounds_of(cx, window, "queue-row-0");
+    click(cx, window, "queue-cancel-0");
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert!(a.join("other.txt").is_file());
+    assert_eq!(clears(), 0);
+    assert_eq!(held(), Some(Effect::Move));
+}
+
+#[gpui_kit::test]
+fn a_cut_that_changed_on_the_clipboard_during_its_move_is_not_cleared(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.txt"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    *HELD.lock() = Some(Effect::Move);
+    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    let first = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    files_on_clipboard(cx, None, &[a.join("other.txt")]);
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt"]);
+    assert_eq!(clears(), 0);
+    assert_eq!(held(), Some(Effect::Move));
+}
+
+#[gpui_kit::test]
+fn a_cut_in_oryn_survives_a_cancelled_move_and_can_still_be_pasted(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.txt"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let first = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, CopyToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cursor_to(cx, &ws, "other.txt");
+    send(cx, window, CutItems);
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    frame(cx, window);
+    bounds_of(cx, window, "queue-row-0");
+    click(cx, window, "queue-cancel-0");
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert!(a.join("other.txt").is_file());
+    assert_eq!(clears(), 0);
+
+    assert_eq!(cx.update(|cx| ws.read(cx).active_for_test()), 1);
+    send(cx, window, PasteItems);
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt", "other.txt"]);
+    assert!(!a.join("other.txt").exists());
+}
+
+fn paste_on_other_pane(cx: &mut TestAppContext, window: AnyWindowHandle, ws: &Entity<Workspace>) {
+    if cx.update(|cx| ws.read(cx).active_for_test()) != 1 {
+        send(cx, window, SwitchPane);
+    }
+    send(cx, window, PasteItems);
+}
+
+fn queued(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    cx.update(|cx| ws.read(cx).waiting_for_test())
+}
+
+#[gpui_kit::test]
+fn a_paste_of_a_cut_still_moving_from_another_program_starts_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    *HELD.lock() = Some(Effect::Move);
+    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    let first = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    paste_on_other_pane(cx, window, &ws);
+    cx.run_until_parked();
+    assert!(dialog_kind_of(cx, &ws).is_none());
+    assert_eq!(queued(cx, &ws), Vec::<String>::new());
+    assert_eq!(
+        notice_at(cx, &ws, 1).as_deref(),
+        Some("These files are already being moved.")
+    );
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt"]);
+    assert_eq!(clears(), 1);
+}
+
+#[gpui_kit::test]
+fn a_paste_of_a_cut_still_moving_from_oryn_starts_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, CutItems);
+    let first = crate::workspace::hold_next_job();
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    paste_on_other_pane(cx, window, &ws);
+    cx.run_until_parked();
+    assert!(dialog_kind_of(cx, &ws).is_none());
+    assert_eq!(queued(cx, &ws), Vec::<String>::new());
+    assert_eq!(
+        notice_at(cx, &ws, 1).as_deref(),
+        Some("These files are already being moved.")
+    );
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_paste_of_a_cut_waiting_in_the_queue_starts_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("second.txt"), "second").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    *HELD.lock() = Some(Effect::Move);
+    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    let first = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "second.txt");
+    send(cx, window, CopyToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    assert_eq!(queued(cx, &ws).len(), 1);
+    paste_on_other_pane(cx, window, &ws);
+    cx.run_until_parked();
+    assert!(dialog_kind_of(cx, &ws).is_none());
+    assert_eq!(queued(cx, &ws).len(), 1);
+    assert_eq!(
+        notice_at(cx, &ws, 1).as_deref(),
+        Some("These files are already being moved.")
+    );
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt", "second.txt"]);
+    assert_eq!(clears(), 1);
+}
+
+#[gpui_kit::test]
+fn a_paste_of_a_cut_whose_queued_move_was_cancelled_works_again(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("second.txt"), "second").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    *HELD.lock() = Some(Effect::Move);
+    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    let first = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "second.txt");
+    send(cx, window, CopyToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    frame(cx, window);
+    bounds_of(cx, window, "queue-row-0");
+    click(cx, window, "queue-cancel-0");
+    assert_eq!(queued(cx, &ws), Vec::<String>::new());
+    paste_on_other_pane(cx, window, &ws);
+    cx.run_until_parked();
+    assert_eq!(queued(cx, &ws).len(), 1);
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt", "second.txt"]);
+    assert_eq!(clears(), 1);
+}
+
+#[gpui_kit::test]
+fn a_paste_of_another_cut_while_a_move_runs_is_not_held_back(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("second.txt"), "second").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    *HELD.lock() = Some(Effect::Move);
+    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    let first = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    files_on_clipboard(cx, None, &[a.join("second.txt")]);
+    paste_on_other_pane(cx, window, &ws);
+    cx.run_until_parked();
+    assert_eq!(queued(cx, &ws).len(), 1);
+    assert_ne!(
+        notice_at(cx, &ws, 1).as_deref(),
+        Some("These files are already being moved.")
+    );
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt", "second.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_copy_of_files_that_are_being_moved_is_not_held_back(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    *HELD.lock() = Some(Effect::Move);
+    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    let first = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    *HELD.lock() = Some(Effect::Copy);
+    paste_on_other_pane(cx, window, &ws);
+    cx.run_until_parked();
+    assert_ne!(
+        notice_at(cx, &ws, 1).as_deref(),
+        Some("These files are already being moved.")
+    );
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
 }
 
 #[gpui_kit::test]

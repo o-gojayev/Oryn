@@ -156,10 +156,12 @@ pub struct Target {
     subject: String,
     destination: String,
     paths: Vec<PathBuf>,
+    cut: Option<Vec<PathBuf>>,
 }
 
 fn target_of(dest: Option<&std::path::Path>, sources: &[PathBuf]) -> Target {
     Target {
+        cut: None,
         key: job_drive(dest, sources),
         subject: match sources {
             [only] => name_of(only),
@@ -192,6 +194,7 @@ pub struct Job {
     label: String,
     text: String,
     paths: Vec<PathBuf>,
+    cut: Option<Vec<PathBuf>>,
     key: DriveKey,
     progress: Arc<Progress>,
 }
@@ -633,6 +636,7 @@ impl Workspace {
             id,
             text: job_text(&label, &target),
             paths: target.paths.clone(),
+            cut: target.cut.clone(),
             label,
             key,
             progress: progress.clone(),
@@ -668,8 +672,12 @@ impl Workspace {
             let changes = std::mem::take(&mut report.changes);
             let moved_over = std::mem::take(&mut report.moved_over);
             let retry = std::mem::take(&mut report.retry);
+            let cut = target.cut.clone();
             let _ = this.update(cx, |ws, cx| {
                 ws.jobs.retain(|j| j.id != id);
+                if let Some(cut) = &cut {
+                    ws.forget_cut(cut, cx);
+                }
                 ws.pump(cx);
                 ws.quit_if_idle(cx);
                 if !report.failed.is_empty() {
@@ -697,6 +705,15 @@ impl Workspace {
         .detach();
     }
 
+    pub(super) fn cut_moving(&self, cut: &[PathBuf]) -> bool {
+        self.jobs.iter().any(|j| j.cut.as_deref() == Some(cut))
+            || self
+                .queue
+                .waiting()
+                .into_iter()
+                .any(|(_, q)| q.target.cut.as_deref() == Some(cut))
+    }
+
     pub(super) fn start_batch(
         &mut self,
         kind: BatchKind,
@@ -717,7 +734,7 @@ impl Workspace {
         renames: Vec<(PathBuf, String)>,
         cx: &mut Context<Self>,
     ) {
-        let target = target_of(dest.as_deref(), &sources);
+        let mut target = target_of(dest.as_deref(), &sources);
         let from_server = sources.iter().any(|s| mount::parse(s).is_some());
         let to_server = dest.as_deref().and_then(mount::parse);
         if from_server && to_server.is_some() {
@@ -728,16 +745,8 @@ impl Workspace {
         {
             return self.notify_active(SERVER_FOLDER_NO_CHANGES.into(), cx);
         }
-        if kind == BatchKind::Move
-            && let Some((BatchKind::Move, cut)) = &self.clipboard
-            && sources.iter().all(|s| cut.contains(s))
-        {
-            self.clipboard = None;
-        }
-        if kind == BatchKind::Move
-            && super::paste_file::cut_elsewhere(cx.read_from_clipboard().as_ref(), &sources)
-        {
-            oryn_core::file_clipboard::clear();
+        if kind == BatchKind::Move {
+            target.cut = self.cut_list_holding(&sources, cx);
         }
         if let Some((id, remote_dir)) = to_server {
             if sources.iter().any(|s| oryn_core::vfs::is_virtual(s)) {
@@ -1649,6 +1658,7 @@ mod tests {
                     subject: String::new(),
                     destination: out.to_string_lossy().into_owned(),
                     paths: Vec::new(),
+                    cut: None,
                 };
                 ws.run_job(
                     "Copying".into(),
