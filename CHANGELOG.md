@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- A File types button in the toolbar, next to the view buttons, opens a menu with All and the seven types (Folders, Images, Videos, Audio, Documents, Archives, Code). A check mark shows the chosen ones, and picking a type works like its chip in the row. The button looks active while the pane has a type filter, so a filter stays visible when the row is hidden. The same types are in the command palette.
+- A File types button in the toolbar, next to the view buttons, opens a menu with All and the seven types (Folders, Images, Videos, Audio, Documents, Archives, Code). A check mark shows the chosen ones, and picking a type works like its chip in the row. The button looks active while the pane has a type filter, so a filter stays visible when the row is hidden.
 
 ### Changed
 - The file type row is hidden by default. Turn it on in Settings under Files and folders with Show type filters. A settings file that already has the row keeps its choice.

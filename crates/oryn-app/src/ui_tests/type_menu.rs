@@ -152,3 +152,25 @@ fn hiding_the_row_keeps_the_chosen_type(cx: &mut TestAppContext) {
     assert_eq!(status(cx, &ws), "2 of 10 items \u{2014} 400 B");
     assert!(button_looks_active(cx, window));
 }
+
+#[gpui_kit::test]
+fn every_menu_item_picks_its_own_kind(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = mixed();
+    std::fs::write(a.join("song.mp3"), "x").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::TogglePanes);
+    for (item, expected) in [
+        ("menu-Folders", vec!["sub"]),
+        ("menu-Images", vec!["cat.png", "dog.jpg"]),
+        ("menu-Videos", vec!["clip.mp4"]),
+        ("menu-Audio", vec!["song.mp3"]),
+        ("menu-Documents", vec!["notes.txt", "paper.pdf"]),
+        ("menu-Archives", vec!["bundle.zip"]),
+        ("menu-Code", vec!["main.rs"]),
+    ] {
+        pick(cx, window, item);
+        assert_eq!(sorted(cx, &ws), expected, "{item}");
+        pick(cx, window, item);
+    }
+}
