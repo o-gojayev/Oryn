@@ -4,6 +4,7 @@ use std::rc::Rc;
 use super::*;
 use crate::pane::OutgoingDrag;
 use gpui_kit::{ExternalPaths, FileDropEvent};
+use oryn_core::drag_out::Outcome;
 
 type Seen = Rc<RefCell<Vec<(Vec<PathBuf>, bool, bool)>>>;
 
@@ -91,10 +92,10 @@ fn set_view(cx: &mut TestAppContext, ws: &Entity<Workspace>, view: ViewMode) {
     cx.run_until_parked();
 }
 
-fn system_loop(
+pub(super) fn system_loop(
     cx: &mut TestAppContext,
     ws: &Entity<Workspace>,
-    started: bool,
+    outcome: Outcome,
     during: impl Fn(&mut TestAppContext) + 'static,
 ) -> Seen {
     let seen: Seen = Rc::default();
@@ -108,7 +109,7 @@ fn system_loop(
                 let held = dragging(&mut cx);
                 record.borrow_mut().push((paths.to_vec(), own, held));
                 during(&mut cx);
-                started
+                outcome
             }));
         })
     });
@@ -136,7 +137,7 @@ fn carried(
     window: AnyWindowHandle,
     sel: &'static str,
 ) -> Vec<PathBuf> {
-    let seen = system_loop(cx, ws, true, |_| {});
+    let seen = system_loop(cx, ws, Outcome::Dropped, |_| {});
     grab_and_leave(cx, window, sel);
     let calls = seen.borrow().clone();
     calls.into_iter().flat_map(|call| call.0).collect()
@@ -322,7 +323,7 @@ fn dropping_back_on_a_grid_folder_during_the_system_drag_copies_into_that_folder
     frame(cx, window);
     let target = bounds_of(cx, window, "row-docs").center();
     let reported = b.join("notes.txt");
-    system_loop(cx, &ws, true, move |cx| {
+    system_loop(cx, &ws, Outcome::Dropped, move |cx| {
         drop_on_own_window(cx, window, target, reported.clone());
     });
     grab_and_leave(cx, window, "row-notes.txt");
@@ -336,7 +337,7 @@ fn a_drag_that_stays_in_the_window_still_copies_onto_a_folder(cx: &mut TestAppCo
     let _serial = serial();
     let (_tmp, a, b) = folder_with_files();
     let (window, ws) = open(cx, &a, &b);
-    let seen = system_loop(cx, &ws, true, |_| {});
+    let seen = system_loop(cx, &ws, Outcome::Dropped, |_| {});
     grab_and_drop_on(cx, window, "row-notes.txt", "row-docs");
     finish_jobs(cx, &ws);
     assert!(seen.borrow().is_empty());
@@ -351,7 +352,7 @@ fn leaving_the_window_runs_the_system_drag_with_the_real_paths_and_frees_the_gpu
     let _serial = serial();
     let (_tmp, a, b) = folder_with_files();
     let (window, ws) = open(cx, &a, &b);
-    let seen = system_loop(cx, &ws, true, |_| {});
+    let seen = system_loop(cx, &ws, Outcome::Dropped, |_| {});
     grab_and_leave(cx, window, "row-notes.txt");
     assert_eq!(*seen.borrow(), [(vec![a.join("notes.txt")], true, false)]);
     assert!(!dragging(cx));
@@ -367,7 +368,7 @@ fn the_system_drag_takes_the_whole_selection(cx: &mut TestAppContext) {
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, crate::actions::ToggleMark);
     send(cx, window, crate::actions::ToggleMark);
-    let seen = system_loop(cx, &ws, true, |_| {});
+    let seen = system_loop(cx, &ws, Outcome::Dropped, |_| {});
     grab_and_leave(cx, window, "row-notes.txt");
     assert_eq!(seen.borrow()[0].0, [a.join("notes.txt"), a.join("x.txt")]);
 }
@@ -377,7 +378,7 @@ fn a_move_that_never_leaves_the_window_does_not_start_the_system_drag(cx: &mut T
     let _serial = serial();
     let (_tmp, a, b) = folder_with_files();
     let (window, ws) = open(cx, &a, &b);
-    let seen = system_loop(cx, &ws, true, |_| {});
+    let seen = system_loop(cx, &ws, Outcome::Dropped, |_| {});
     let from = bounds_of(cx, window, "row-notes.txt").center();
     let mut v = VisualTestContext::from_window(window, cx);
     v.simulate_mouse_move(from, None, Modifiers::none());
@@ -408,7 +409,7 @@ fn nothing_is_offered_from_inside_an_archive_and_the_drag_stays_with_gpui(cx: &m
     send(cx, window, crate::actions::CompressZip);
     finish_jobs(cx, &ws);
     navigate_pane(cx, &ws, 0, a.join("notes.zip"));
-    let seen = system_loop(cx, &ws, true, |_| {});
+    let seen = system_loop(cx, &ws, Outcome::Dropped, |_| {});
     grab_and_leave(cx, window, "row-notes.txt");
     assert!(seen.borrow().is_empty());
     assert!(dragging(cx));
@@ -419,7 +420,7 @@ fn a_system_drag_that_cannot_start_says_so_and_leaves_nothing_dragged(cx: &mut T
     let _serial = serial();
     let (_tmp, a, b) = folder_with_files();
     let (window, ws) = open(cx, &a, &b);
-    let seen = system_loop(cx, &ws, false, |_| {});
+    let seen = system_loop(cx, &ws, Outcome::Refused, |_| {});
     grab_and_leave(cx, window, "row-notes.txt");
     assert_eq!(seen.borrow().len(), 1);
     assert_eq!(pane_notice(cx, &ws).as_deref(), Some(NOT_HANDED));
@@ -436,7 +437,7 @@ fn dropping_back_on_a_folder_row_during_the_system_drag_copies_into_that_folder(
     let (window, ws) = open(cx, &a, &b);
     let target = bounds_of(cx, window, "row-docs").center();
     let elsewhere = b.join("notes.txt");
-    system_loop(cx, &ws, true, move |cx| {
+    system_loop(cx, &ws, Outcome::Dropped, move |cx| {
         let window = window;
         drop_on_own_window(cx, window, target, elsewhere.clone());
     });
@@ -458,7 +459,7 @@ fn dropping_back_in_the_folder_it_came_from_changes_nothing(cx: &mut TestAppCont
     let before = names_in(&a);
     let empty_space = bounds_of(cx, window, "row-y.txt").center() + Point::new(px(0.0), px(300.0));
     let reported = a.join("notes.txt");
-    system_loop(cx, &ws, true, move |cx| {
+    system_loop(cx, &ws, Outcome::Dropped, move |cx| {
         drop_on_own_window(cx, window, empty_space, reported.clone());
     });
     grab_and_leave(cx, window, "row-notes.txt");
@@ -477,7 +478,7 @@ fn dropping_back_on_the_shelf_during_the_system_drag_adds_the_offered_paths(
     let (window, ws) = open(cx, &a, &b);
     run_command(cx, window, "Show or Hide Shelf");
     let shelf = bounds_of(cx, window, "shelf-panel").center();
-    system_loop(cx, &ws, true, move |cx| {
+    system_loop(cx, &ws, Outcome::Dropped, move |cx| {
         drop_on_own_window(cx, window, shelf, PathBuf::from("/nowhere/notes.txt"));
     });
     grab_and_leave(cx, window, "row-notes.txt");
@@ -508,7 +509,7 @@ fn a_shelf_row_leaving_the_window_runs_the_system_drag_too(cx: &mut TestAppConte
     let shelved = b.join("other.txt");
     cx.update(|cx| ws.update(cx, |w, cx| w.shelf_add(vec![shelved.clone()], cx)));
     run_command(cx, window, "Show or Hide Shelf");
-    let seen = system_loop(cx, &ws, true, |_| {});
+    let seen = system_loop(cx, &ws, Outcome::Dropped, |_| {});
     grab_and_leave(cx, window, "shelf-row-0");
     assert_eq!(*seen.borrow(), [(vec![shelved], true, false)]);
 }

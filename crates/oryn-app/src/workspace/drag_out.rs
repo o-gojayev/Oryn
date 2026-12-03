@@ -2,11 +2,12 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::*;
+use oryn_core::drag_out::Outcome;
 
 use super::Workspace;
 use crate::pane::{DragItem, OutgoingDrag};
 
-pub(crate) type SystemDrag = Rc<dyn Fn(&[PathBuf]) -> bool>;
+pub(crate) type SystemDrag = Rc<dyn Fn(&[PathBuf]) -> Outcome>;
 
 const NOT_HANDED_OUT: &str = "Can't hand these files to another program.";
 
@@ -35,14 +36,18 @@ impl Workspace {
             return;
         }
         cx.stop_active_drag(window);
-        self.end_spring(cx);
         cx.set_global(OutgoingDrag(files.clone()));
         cx.spawn(async move |this, cx| {
-            let started = start(&files);
+            let outcome = start(&files);
             this.update(cx, |this, cx| {
                 cx.remove_global::<OutgoingDrag>();
-                if !started {
-                    this.report(NOT_HANDED_OUT.into(), cx);
+                match outcome {
+                    Outcome::Dropped => this.end_spring(cx),
+                    Outcome::Cancelled => this.cancel_spring(cx),
+                    Outcome::Refused => {
+                        this.cancel_spring(cx);
+                        this.report(NOT_HANDED_OUT.into(), cx);
+                    }
                 }
             })
             .ok();
