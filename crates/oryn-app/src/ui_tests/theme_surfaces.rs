@@ -129,6 +129,24 @@ fn light_code_colours_read_on_the_card_and_dark_code_keeps_its_colours(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn an_open_code_preview_takes_the_new_colours_when_the_theme_changes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, window, _ws, view) = quick_file(cx, "code.rs", b"fn main() {}\n");
+    let keyword = |cx: &mut TestAppContext| {
+        let p = current_palette(cx);
+        let styles = cx.update(|cx| view.read(cx).line_styles(0, &p));
+        (styles[0].1.color, tok_color(&p, Tok::Keyword))
+    };
+    go(cx, window, ThemeChoice::Light);
+    let (shown, want) = keyword(cx);
+    assert_eq!(shown, want);
+    go(cx, window, ThemeChoice::Dark);
+    let (shown, want) = keyword(cx);
+    assert_eq!(shown, want);
+    assert_eq!(shown, Some(hex(0xff7ab2)));
+}
+
+#[gpui_kit::test]
 fn a_long_text_file_shows_its_note_with_a_light_rule_in_the_light_theme(cx: &mut TestAppContext) {
     let _serial = serial();
     let body = b"a line of plain text\n".repeat(150_000);
