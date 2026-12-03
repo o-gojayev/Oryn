@@ -93,6 +93,7 @@ pub(crate) fn open_with_watch(
         .expect("open window")
     });
     cx.run_until_parked();
+    cx.update(|cx| handle.1.update(cx, |w, _| w.drag_out = None));
     (handle.0, handle.1)
 }
 
@@ -5425,6 +5426,7 @@ mod cloud;
 mod copy_contents;
 mod copy_path;
 mod dialog_error;
+mod drag_out;
 mod drive_letter;
 mod eject;
 mod empty_folders;

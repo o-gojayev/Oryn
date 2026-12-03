@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Files can be dragged out of the list, the grid and the columns view into other programs, such as the desktop, File Explorer, Finder, a browser or a chat. All selected items go along when you drag one of them, and the other program gets the real files. Items on the Shelf can be dragged out on Windows too.
 - On Windows, files copied or cut in Oryn can be pasted in File Explorer, on the desktop and in an e-mail, and a cut in File Explorer now moves the files when you paste in Oryn. The paths still go to the clipboard as text.
 - A middle click on a folder, the `..` row, a favourite, a folder bookmark or a drive opens it in a new tab beside the current one, and the current tab stays active. A middle click on a tab closes it, and the context menu and the command palette have Open in New Tab for the selected folders.
 - Mapped network drives on Windows (such as Z:) now show in the sidebar and on Home, named like `photos (\\nas) (Z:)` with their size and free space, and can be ejected. A drive that does not answer does not hold up the list.

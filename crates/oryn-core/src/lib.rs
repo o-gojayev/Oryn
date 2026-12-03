@@ -9,6 +9,7 @@ pub mod cloud;
 pub mod compare;
 pub mod copy_contents;
 pub mod disk_space;
+pub mod drag_out;
 pub mod eject;
 pub mod empty_folders;
 pub mod events;
