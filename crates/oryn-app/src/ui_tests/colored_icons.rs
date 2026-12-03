@@ -210,7 +210,12 @@ fn the_letter_band_stays_inside_its_tile_at_every_zoom_and_interface_scale(
     cx: &mut TestAppContext,
 ) {
     let _serial = serial();
-    let (_tmp, window, _ws) = grid(cx);
+    let (_tmp, a, b) = dirs();
+    let solo = a.join("solo");
+    std::fs::create_dir(&solo).unwrap();
+    std::fs::write(solo.join("one.pdf"), "x").unwrap();
+    let (window, _ws) = open(cx, &solo, &b);
+    send(cx, window, crate::actions::ViewGrid);
     let zoom = format!(
         "{}-{}",
         if cfg!(target_os = "macos") {
@@ -223,9 +228,9 @@ fn the_letter_band_stays_inside_its_tile_at_every_zoom_and_interface_scale(
     let mut widths = vec![];
     keys(cx, window, &zoom.replace('=', "-"));
     keys(cx, window, &zoom.replace('=', "-"));
-    for _ in 0..5 {
-        let band = bounds_of(cx, window, "type-letters-a.tar.gz");
-        let tile = bounds_of(cx, window, "row-a.tar.gz");
+    for _ in 0..7 {
+        let band = bounds_of(cx, window, "type-letters-one.pdf");
+        let tile = bounds_of(cx, window, "row-one.pdf");
         assert!(band.left() >= tile.left() && band.right() <= tile.right());
         assert!(band.top() >= tile.top() && band.bottom() <= tile.bottom());
         widths.push(band.size.width);
@@ -236,8 +241,8 @@ fn the_letter_band_stays_inside_its_tile_at_every_zoom_and_interface_scale(
     send(cx, window, crate::actions::OpenSettings);
     click(cx, window, "settings-scale-150");
     click(cx, window, "btn-settings-done");
-    let band = bounds_of(cx, window, "type-letters-a.tar.gz");
-    let tile = bounds_of(cx, window, "row-a.tar.gz");
+    let band = bounds_of(cx, window, "type-letters-one.pdf");
+    let tile = bounds_of(cx, window, "row-one.pdf");
     assert!(band.left() >= tile.left() && band.right() <= tile.right());
     send(cx, window, crate::actions::OpenSettings);
     click(cx, window, "settings-scale-100");
@@ -259,4 +264,35 @@ fn a_picture_with_a_thumbnail_shows_the_picture_and_not_the_letters(cx: &mut Tes
         Some([0, 0, 255, 255])
     );
     assert!(!shown(cx, window, "type-letters-pic.png"));
+}
+
+#[gpui_kit::test]
+fn grid_folders_are_drawn_in_two_tones_and_the_parent_row_keeps_its_icon(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, window, _ws) = grid(cx);
+    assert!(shown(cx, window, "grid-folder-folder"));
+    let folder = bounds_of(cx, window, "grid-folder-folder");
+    let tile = bounds_of(cx, window, "row-folder");
+    assert!(folder.left() >= tile.left() && folder.right() <= tile.right());
+    let drawn = crate::icons::DRAWN.lock().unwrap().clone();
+    for name in [
+        "oryn/folder-back",
+        "oryn/folder-front",
+        "oryn/sheet-body",
+        "oryn/sheet-fold",
+        "oryn/sheet-edge",
+    ] {
+        assert!(drawn.contains(name), "{name}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_parent_row_in_the_grid_is_not_a_two_tone_folder(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let inner = a.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    let (window, _ws) = open(cx, &inner, &b);
+    send(cx, window, crate::actions::ViewGrid);
+    assert!(!shown(cx, window, "grid-folder-.."));
 }

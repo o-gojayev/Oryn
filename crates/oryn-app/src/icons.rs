@@ -92,25 +92,37 @@ pub fn band_text(band: u32) -> u32 {
     }
 }
 
-fn type_sheet(name: &str, letters: String, size: f32, p: &Palette) -> AnyElement {
+const PAPER: u32 = 0xfbfbfd;
+const PAPER_FOLD: u32 = 0xdfe2e8;
+const PAPER_EDGE: u32 = 0x9aa0ac;
+
+fn layer(name: &str, width: f32, height: f32, color: u32) -> Svg {
+    oryn_icon(name, width, hex(color))
+        .w(px(width))
+        .h(px(height))
+        .absolute()
+        .top_0()
+        .left_0()
+}
+
+fn type_sheet(name: &str, letters: String, size: f32) -> AnyElement {
     let band = band_color(name);
     let selector = format!("type-letters-{name}");
+    let width = size * 0.8;
     div()
         .relative()
         .flex_none()
-        .w(px(size * 0.8))
+        .w(px(width))
         .h(px(size))
-        .rounded(px(size * 0.1))
-        .bg(p.ink(0.1))
-        .border_1()
-        .border_color(p.ink(0.3))
-        .overflow_hidden()
+        .child(layer("sheet-body", width, size, PAPER))
+        .child(layer("sheet-fold", width, size, PAPER_FOLD))
+        .child(layer("sheet-edge", width, size, PAPER_EDGE))
         .child(
             div()
                 .debug_selector(move || selector)
                 .absolute()
-                .left_0()
-                .right_0()
+                .left(px(size * 0.03))
+                .right(px(size * 0.03))
                 .top(px(size * 0.42))
                 .h(px(size * 0.3))
                 .flex()
@@ -127,6 +139,37 @@ fn type_sheet(name: &str, letters: String, size: f32, p: &Palette) -> AnyElement
         .into_any_element()
 }
 
+fn two_tone_folder(name: &str, size: f32, p: &Palette) -> AnyElement {
+    let selector = format!("grid-folder-{name}");
+    let height = size * 20.0 / 24.0;
+    let front = Hsla {
+        l: (p.accent.l + 0.12).min(1.0),
+        ..p.accent
+    };
+    div()
+        .debug_selector(move || selector)
+        .relative()
+        .flex_none()
+        .size(px(size))
+        .child(
+            oryn_icon("folder-back", size, p.accent)
+                .w(px(size))
+                .h(px(height))
+                .absolute()
+                .top(px((size - height) / 2.0))
+                .left_0(),
+        )
+        .child(
+            oryn_icon("folder-front", size, front)
+                .w(px(size))
+                .h(px(height))
+                .absolute()
+                .top(px((size - height) / 2.0))
+                .left_0(),
+        )
+        .into_any_element()
+}
+
 pub fn grid_thumbnail(
     name: &str,
     is_dir: bool,
@@ -136,7 +179,8 @@ pub fn grid_thumbnail(
     p: &Palette,
 ) -> AnyElement {
     match type_letters(name) {
-        Some(letters) if !is_dir && ready.is_none() => type_sheet(name, letters, size, p),
+        Some(letters) if !is_dir && ready.is_none() => type_sheet(name, letters, size),
+        _ if is_dir && icon_key(name, true) == "folder" => two_tone_folder(name, size, p),
         _ => thumbnail(name, is_dir, size, image, ready, p),
     }
 }
