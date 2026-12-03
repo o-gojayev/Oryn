@@ -66,6 +66,7 @@ fn a_failed_rename_gives_every_file_its_old_name_back(cx: &mut TestAppContext) {
     assert!(temp_files(&a).is_empty());
     assert!(on_screen(cx, window, "batch-dialog"));
     assert!(batch_error(cx, &ws).unwrap().contains("b.txt"));
+    assert_eq!(label(cx, &ws), None);
 }
 
 #[gpui_kit::test]
@@ -245,4 +246,39 @@ fn a_leftover_with_a_temporary_name_is_kept(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(a.join("xa.txt")).unwrap(), "first");
     assert_eq!(std::fs::read_to_string(a.join("xb.txt")).unwrap(), "second");
     assert!(!on_screen(cx, window, "batch-dialog"));
+}
+
+fn label(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
+    cx.update(|cx| ws.read(cx).undo_label().map(str::to_string))
+}
+
+#[gpui_kit::test]
+fn a_file_left_behind_by_a_failed_rename_gets_its_name_back_with_undo(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("a.txt"), "first").unwrap();
+    std::fs::write(a.join("b.txt"), "second").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    mark(cx, window, &ws, &["a.txt", "b.txt"]);
+    send(cx, window, crate::actions::MultiRename);
+    std::fs::rename(a.join("a.txt"), a.join(".oryn-rename-1-0")).unwrap();
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.fail_batch_for_test(&[("a.txt", ".oryn-rename-1-0")], "b.txt: busy.", w, cx)
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert!(on_screen(cx, window, "batch-dialog"));
+    assert_eq!(batch_error(cx, &ws).as_deref(), Some("b.txt: busy."));
+    assert_eq!(label(cx, &ws).as_deref(), Some("Batch Rename of 1 item"));
+
+    cx.simulate_keystrokes(window, "escape");
+    send(cx, window, crate::actions::Undo);
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(a.join("a.txt")).unwrap(), "first");
+    assert_eq!(std::fs::read_to_string(a.join("b.txt")).unwrap(), "second");
+    assert!(temp_files(&a).is_empty());
+    assert_eq!(label(cx, &ws), None);
 }
