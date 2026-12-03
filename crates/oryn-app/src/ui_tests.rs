@@ -5349,10 +5349,8 @@ fn the_failed_list_shows_fifty_and_counts_the_rest(cx: &mut TestAppContext) {
 
 fn corrupt_next_copy(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &'static str) {
     job_progress(cx, ws).on_copied(move |dst| {
-        if dst
-            .file_name()
-            .is_some_and(|n| n.to_string_lossy() == format!(".{name}.oryn-part"))
-        {
+        let landed = dst.file_name().unwrap().to_string_lossy().into_owned();
+        if landed == name || landed == format!(".{name}.oryn-part") {
             std::fs::write(dst, "corrupted").unwrap();
         }
     });
