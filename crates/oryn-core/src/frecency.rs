@@ -283,7 +283,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Frecency::default();
         store.visit(&folder(dir.path(), "docs"), NOW);
-        assert!(store.query("zzz", NOW, 10).is_empty());
+        assert!(store.query("~~~", NOW, 10).is_empty());
     }
 
     #[test]
