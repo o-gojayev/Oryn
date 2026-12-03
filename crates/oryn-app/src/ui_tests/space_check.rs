@@ -8,21 +8,49 @@ use std::process::Command;
 const GIB: u64 = 1024 * 1024 * 1024;
 
 #[cfg(target_os = "macos")]
-fn hdiutil(args: &[&str], paths: &[&Path]) {
-    let mut last = None;
-    for _ in 0..5 {
-        let out = Command::new("hdiutil")
-            .args(args)
-            .args(paths)
-            .output()
-            .unwrap();
-        if out.status.success() {
-            return;
+fn ends_well(command: &mut Command, limit: Duration) -> bool {
+    let mut child = command.spawn().unwrap();
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.success();
         }
-        last = Some(out);
-        std::thread::sleep(Duration::from_secs(2));
+        std::thread::sleep(Duration::from_millis(50));
     }
-    panic!("hdiutil {args:?} failed 5 times: {last:?}");
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn hdiutil(args: &[&str], paths: &[&Path]) {
+    let done = (0..5).any(|_| {
+        let mut command = Command::new("hdiutil");
+        command.args(args).args(paths);
+        let ok = ends_well(&mut command, Duration::from_secs(60));
+        if !ok {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        ok
+    });
+    assert!(done, "hdiutil {args:?} failed 5 times");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_program_that_never_ends_is_stopped() {
+    let start = std::time::Instant::now();
+    let limit = Duration::from_millis(200);
+    assert!(!ends_well(Command::new("sleep").arg("60"), limit));
+    assert!(start.elapsed() < Duration::from_secs(10));
+    assert!(ends_well(
+        &mut Command::new("true"),
+        Duration::from_secs(10)
+    ));
+    assert!(!ends_well(
+        &mut Command::new("false"),
+        Duration::from_secs(10)
+    ));
 }
 
 #[cfg(target_os = "macos")]
