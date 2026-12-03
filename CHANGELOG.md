@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mapped network drives on Windows (such as Z:) now show in the sidebar and on Home, named like `photos (\\nas) (Z:)` with their size and free space, and can be ejected. A drive that does not answer does not hold up the list.
 
 ### Fixed
+- A file dragged inside Oryn in the Columns view lands in the folder under the pointer, and that folder is highlighted, as in the list and the grid.
 - When Batch Rename stops halfway and a file stays under another name, Undo now gives this file its old name back.
 - Batch Rename and Rename refuse names that Windows cannot store before anything is renamed: `COM¹` to `COM³` and `LPT¹` to `LPT³` (also with an extension or a space before the dot), a name that ends with a space, and on macOS and Linux a name with a NUL character. Names such as `COM10.txt`, names with tabs or backslashes on macOS and Linux, and a leading space stay valid.
 - A cut keeps its place on the clipboard until all of its files have moved, so moving only one of them, or cancelling a move in the queue, no longer empties the clipboard, and a Paste while the same cut is still moving says that the files are already being moved instead of moving them twice. A folder that cannot be read for a moment no longer counts as a missing file, and a Windows file name with a broken character reaches other programs unchanged.

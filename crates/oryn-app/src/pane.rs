@@ -3359,10 +3359,25 @@ impl FilePane {
         if !row.is_dir {
             return item;
         }
-        let into = col.path.join(row.name.as_ref());
-        file_drop_target(item, into, cx, |pane, paths, dir, _, cx| {
+        Self::column_drop_target(item, col.path.join(row.name.as_ref()), cx)
+    }
+
+    fn column_drop_target(
+        element: Stateful<Div>,
+        dir: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        file_drop_target(element, dir.clone(), cx, |pane, paths, dir, _, cx| {
             pane.emit_drop(paths, dir, cx)
         })
+        .drag_over::<DragItem>(|s, _, _, cx| {
+            let p = palette(cx);
+            s.bg(with_alpha(p.accent, 0.35))
+        })
+        .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
+            cx.stop_propagation();
+            this.drop_into(dir.clone(), item, cx);
+        }))
     }
 
     fn render_column(
@@ -3419,10 +3434,7 @@ impl FilePane {
             .border_color(p.divider)
             .when(active && ci == self.col_ix, |d| d.bg(white_alpha(0.015)))
             .child(body);
-        file_drop_target(wrap, col.path.clone(), cx, |pane, paths, dir, _, cx| {
-            pane.emit_drop(paths, dir, cx)
-        })
-        .into_any_element()
+        Self::column_drop_target(wrap, col.path.clone(), cx).into_any_element()
     }
 
     fn render_inspector(&self, dir: &Path, row: &Row, p: &Palette) -> AnyElement {
