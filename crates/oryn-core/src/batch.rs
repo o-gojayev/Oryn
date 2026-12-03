@@ -715,7 +715,6 @@ fn compress(sources: &[PathBuf], dest_dir: Option<&Path>, progress: &Progress) -
     match crate::services::fs_archive::compress_zip(sources, &target) {
         Ok(()) => report.done = sources.len(),
         Err(e) => {
-            let _ = std::fs::remove_file(&target);
             report.failed.push((name_of(&target), e.to_string()));
         }
     }
@@ -1924,5 +1923,24 @@ mod tests {
             &Progress::default(),
         );
         assert!(report.moved_over.is_empty());
+    }
+
+    #[test]
+    fn a_failed_compress_names_the_item_and_leaves_no_zip() {
+        let (_tmp, src, dst) = tree();
+        let p = Progress::default();
+        let sources = vec![src.join("a.txt"), src.join("gone.txt")];
+        let r = run(
+            BatchKind::Compress,
+            &sources,
+            Some(&dst),
+            OverwritePolicy::Skip,
+            &p,
+        );
+        assert_eq!(r.done, 0);
+        assert_eq!(r.failed.len(), 1);
+        assert_eq!(r.failed[0].0, "Archive.zip");
+        assert!(r.failed[0].1.contains("gone.txt"), "{:?}", r.failed);
+        assert!(!dst.join("Archive.zip").exists());
     }
 }
