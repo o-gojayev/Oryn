@@ -104,6 +104,21 @@ fn a_file_from_another_program_dropped_on_a_list_folder_lands_in_that_folder(
 }
 
 #[gpui_kit::test]
+fn a_file_dropped_on_a_folder_with_shift_held_is_moved_there(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b, _c) = setup();
+    let (window, ws) = open(cx, &a, &b);
+    VisualTestContext::from_window(window, cx).simulate_modifiers_change(gpui_kit::Modifiers {
+        shift: true,
+        ..Default::default()
+    });
+    drop_on(cx, window, "row-docs", &[b.join("other.txt")]);
+    finish(cx, &ws);
+    assert_eq!(names_in(&a.join("docs")), ["other.txt"]);
+    assert_eq!(names_in(&b), ["second.txt"]);
+}
+
+#[gpui_kit::test]
 fn several_files_dropped_on_a_folder_all_land_in_it(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b, _c) = setup();
