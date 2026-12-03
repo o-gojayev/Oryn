@@ -1,34 +1,13 @@
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 
-pub mod conflicts;
 mod engine;
 pub mod sink;
 
 pub use engine::{is_newer, CopyError, CopyStats, FileFailure, OverwritePolicy, MISMATCH};
 use engine::{should_copy_instead_of_rename, CopyEngine};
 use sink::ProgressSink;
-
-#[derive(Default)]
-pub struct TransferControl {
-    abort: AtomicBool,
-}
-
-impl TransferControl {
-    pub fn request_abort(&self) {
-        self.abort.store(true, Ordering::SeqCst);
-    }
-
-    pub fn reset(&self) {
-        self.abort.store(false, Ordering::SeqCst);
-    }
-
-    pub fn is_aborted(&self) -> bool {
-        self.abort.load(Ordering::SeqCst)
-    }
-}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,16 +128,6 @@ pub fn move_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_transfer_control_lifecycle() {
-        let control = TransferControl::default();
-        assert!(!control.is_aborted());
-        control.request_abort();
-        assert!(control.is_aborted());
-        control.reset();
-        assert!(!control.is_aborted());
-    }
 
     #[test]
     fn a_move_onto_a_filled_folder_copies_then_removes_the_source() {

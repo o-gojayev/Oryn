@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -93,62 +93,11 @@ pub fn list_dir(session: &RemoteSession, remote_path: &str) -> Result<DirListing
     Ok(DirListing { ok: true, items })
 }
 
-pub fn read_file_text(
-    session: &RemoteSession,
-    remote_path: &str,
-    max_bytes: usize,
-) -> Result<String> {
-    let sftp = session.sftp();
-    let path = Path::new(remote_path);
-    let mut file = sftp
-        .open(path)
-        .with_context(|| format!("Failed to open remote file: {}", remote_path))?;
-
-    let mut buf = Vec::new();
-    let mut take = (&mut file).take(max_bytes as u64);
-    take.read_to_end(&mut buf)
-        .with_context(|| format!("Failed to read remote file content: {}", remote_path))?;
-
-    String::from_utf8(buf).map_err(|_| anyhow!("File is not valid UTF-8 text"))
-}
-
-pub fn write_file_text(session: &RemoteSession, remote_path: &str, content: &str) -> Result<()> {
-    let sftp = session.sftp();
-    let path = Path::new(remote_path);
-    let mut file = sftp
-        .create(path)
-        .with_context(|| format!("Failed to create remote file: {}", remote_path))?;
-    file.write_all(content.as_bytes())
-        .with_context(|| format!("Failed to write to remote file: {}", remote_path))?;
-    Ok(())
-}
-
 pub fn mkdir(session: &RemoteSession, remote_path: &str) -> Result<()> {
     let sftp = session.sftp();
     let path = Path::new(remote_path);
     sftp.mkdir(path, 0o755)
         .with_context(|| format!("Failed to create remote directory: {}", remote_path))?;
-    Ok(())
-}
-
-pub fn create_file(session: &RemoteSession, remote_path: &str) -> Result<()> {
-    let sftp = session.sftp();
-    let path = Path::new(remote_path);
-    let _ = sftp
-        .create(path)
-        .with_context(|| format!("Failed to create remote file: {}", remote_path))?;
-    Ok(())
-}
-
-pub fn rename(session: &RemoteSession, src_path: &str, dst_path: &str) -> Result<()> {
-    let sftp = session.sftp();
-    sftp.rename(Path::new(src_path), Path::new(dst_path), None)
-        .with_context(|| {
-            format!(
-                "Failed to rename remote path from {} to {}",
-                src_path, dst_path
-            )
-        })?;
     Ok(())
 }
 

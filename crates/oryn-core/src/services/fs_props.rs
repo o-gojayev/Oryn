@@ -1,4 +1,3 @@
-use serde::Serialize;
 use std::fs;
 use std::path::Path;
 
@@ -39,38 +38,6 @@ pub fn stat_props(path: &Path) -> ServiceResult<FsProps> {
     })
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PropsPayload {
-    pub path: String,
-    pub size: u64,
-    pub mode: String,
-    pub mode_string: String,
-    pub is_dir: bool,
-    pub mtime: String,
-}
-
-#[derive(Serialize)]
-pub struct StatPropsOut {
-    pub ok: bool,
-    pub props: PropsPayload,
-}
-
-pub fn stat_props_response(path: &str) -> ServiceResult<StatPropsOut> {
-    let props = stat_props(Path::new(path))?;
-    Ok(StatPropsOut {
-        ok: true,
-        props: PropsPayload {
-            path: path.to_string(),
-            size: props.size,
-            mode: props.mode_oct,
-            mode_string: props.mode_string,
-            is_dir: props.is_dir,
-            mtime: props.mtime,
-        },
-    })
-}
-
 fn filetime_to_iso(metadata: &fs::Metadata) -> String {
     use std::time::UNIX_EPOCH;
     let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
@@ -85,7 +52,7 @@ fn filetime_to_iso(metadata: &fs::Metadata) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{stat_props, stat_props_response};
+    use super::stat_props;
     use std::fs;
 
     #[test]
@@ -108,20 +75,6 @@ mod tests {
         let props = stat_props(tmp.path()).unwrap();
         assert!(props.is_dir);
         assert_eq!(props.size, 0, "dir content size is computed separately");
-    }
-
-    #[test]
-    fn response_keeps_wire_shape() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("x.txt");
-        fs::write(&file, b"hi").unwrap();
-
-        let out = stat_props_response(file.to_str().unwrap()).unwrap();
-        let json = serde_json::to_value(&out).unwrap();
-        assert_eq!(json["ok"], true);
-        assert_eq!(json["props"]["size"], 2);
-        assert_eq!(json["props"]["isDir"], false);
-        assert!(json["props"]["modeString"].is_string());
     }
 
     #[test]
