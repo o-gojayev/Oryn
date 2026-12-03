@@ -3655,14 +3655,13 @@ impl FilePane {
         Preview::File {
             name: row.name.to_string(),
             facts,
-            tags: match loaded {
-                Some(load) if dir != self.path => load.tags.clone(),
-                _ => self
-                    .tags
-                    .get(row.name.as_ref())
-                    .cloned()
-                    .unwrap_or_default(),
-            },
+            tags: if dir == self.path {
+                self.tags.get(row.name.as_ref())
+            } else {
+                loaded.map(|l| &l.tags)
+            }
+            .cloned()
+            .unwrap_or_default(),
             picture,
             is_dir: row.is_dir,
         }
@@ -3686,13 +3685,6 @@ impl FilePane {
     #[cfg(test)]
     pub(crate) fn preview_path(&self) -> Option<PathBuf> {
         self.preview.as_ref().map(|p| p.path.clone())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn leave_nested_cursor_empty(&mut self, cx: &mut Context<Self>) {
-        self.col_ix = 1;
-        self.columns[1].cursor = None;
-        cx.notify();
     }
 
     #[cfg(test)]

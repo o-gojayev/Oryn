@@ -450,12 +450,16 @@ fn a_folder_target_in_a_nested_column_shows_that_columns_folder(cx: &mut TestApp
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::create_dir(a.join("album")).unwrap();
-    for name in ["one.txt", "two.txt", "three.txt"] {
+    for name in ["one.txt", "two.txt", "three.txt", "gone.txt"] {
         std::fs::write(a.join("album").join(name), "x").unwrap();
     }
     let (window, ws) = open(cx, &a, &b);
     open_columns_in_album(cx, window, "");
-    pane_do(cx, &ws, 0, |p, cx| p.leave_nested_cursor_empty(cx));
+    click(cx, window, "col-1-gone.txt");
+    cx.run_until_parked();
+    std::fs::remove_file(a.join("album/gone.txt")).unwrap();
+    pane_do(cx, &ws, 0, |p, cx| p.refresh(None, cx));
+    cx.run_until_parked();
     frame(cx, window);
     cx.run_until_parked();
     assert!(matches!(
