@@ -5429,6 +5429,7 @@ mod date_header;
 mod dialog_error;
 mod drag_out;
 mod drive_letter;
+mod drop_on_folder;
 mod eject;
 mod empty_folders;
 #[cfg(unix)]

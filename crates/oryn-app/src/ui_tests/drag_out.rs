@@ -486,9 +486,7 @@ fn dropping_back_on_the_shelf_during_the_system_drag_adds_the_offered_paths(
 }
 
 #[gpui_kit::test]
-fn files_from_another_program_dropped_on_a_folder_row_still_land_in_the_pane_folder(
-    cx: &mut TestAppContext,
-) {
+fn files_from_another_program_dropped_on_a_folder_row_land_in_that_folder(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = folder_with_files();
     let (window, ws) = open(cx, &a, &b);
@@ -496,10 +494,10 @@ fn files_from_another_program_dropped_on_a_folder_row_still_land_in_the_pane_fol
     drop_on_own_window(cx, window, folder_row, b.join("other.txt"));
     finish_jobs(cx, &ws);
     assert_eq!(
-        std::fs::read_to_string(a.join("other.txt")).unwrap(),
+        std::fs::read_to_string(a.join("docs/other.txt")).unwrap(),
         "other"
     );
-    assert!(!a.join("docs/other.txt").exists());
+    assert!(!a.join("other.txt").exists());
 }
 
 #[gpui_kit::test]

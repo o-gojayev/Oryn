@@ -18,7 +18,7 @@ use oryn_core::tools::launch::Os;
 
 use crate::actions::*;
 use crate::icons::{file_icon, icon, oryn_icon};
-use crate::pane::{DragItem, FilePane, ViewMode, spring_pulse};
+use crate::pane::{DragItem, FilePane, ViewMode, file_drop_target, spring_pulse};
 use crate::terminal::TerminalView;
 use crate::theme::{
     OrynTheme, Palette, TRAYS, black_alpha, hex, palette, tag_list, ui_font, white_alpha,
@@ -885,6 +885,18 @@ impl Workspace {
             })
     }
 
+    fn drop_in_folder(
+        &mut self,
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if dir.is_dir() {
+            self.drop_paths(paths, dir, window, cx);
+        }
+    }
+
     fn sidebar_item(
         id: impl Into<ElementId>,
         label: SharedString,
@@ -980,6 +992,7 @@ impl Workspace {
                             .child(icon("eject", 13.0, p.text_muted)),
                     )
                 });
+                let row = file_drop_target(row, v.mount.clone(), cx, Self::drop_in_folder);
                 let space = DiskSpace {
                     total: v.total,
                     free: v.free,
@@ -1036,7 +1049,7 @@ impl Workspace {
                 let gone = path.clone();
                 let middle = path.clone();
                 let group = SharedString::from(format!("fav-group-{i}"));
-                Self::sidebar_item(
+                let item = Self::sidebar_item(
                     ("fav", i),
                     label.into(),
                     icon(icon_name, 16.0, p.text_sidebar).into_any_element(),
@@ -1074,8 +1087,8 @@ impl Workspace {
                             this.remove_favorite(&gone, cx);
                         }))
                         .child("\u{00d7}"),
-                )
-                .into_any_element()
+                );
+                file_drop_target(item, path.clone(), cx, Self::drop_in_folder).into_any_element()
             })
             .collect();
         let bookmark_hint = if cfg!(target_os = "macos") {
@@ -1093,7 +1106,7 @@ impl Workspace {
                 let rename_group = group.clone();
                 let remove_group = group.clone();
                 let exists = b.dir.is_dir();
-                Self::sidebar_item(
+                let item = Self::sidebar_item(
                     ("bookmark", i),
                     b.name.clone().into(),
                     icon("bookmark", 16.0, p.text_sidebar).into_any_element(),
@@ -1151,7 +1164,12 @@ impl Workspace {
                             this.remove_bookmark(i, cx);
                         }))
                         .child("\u{00d7}"),
-                )
+                );
+                if b.item.is_none() || b.target().is_dir() {
+                    file_drop_target(item, b.target(), cx, Self::drop_in_folder)
+                } else {
+                    item
+                }
                 .into_any_element()
             })
             .collect();

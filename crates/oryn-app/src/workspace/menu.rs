@@ -437,23 +437,33 @@ impl Workspace {
                 self.show_menu(*position, column_entries(dimensions, length), window, cx);
             }
             PaneEvent::Drop { paths, dir } => {
-                let sources: Vec<_> = paths
-                    .iter()
-                    .filter(|p| p.parent() != Some(dir.as_path()))
-                    .cloned()
-                    .collect();
-                if sources.is_empty() {
-                    return;
-                }
-                let kind = if window.modifiers().shift {
-                    BatchKind::Move
-                } else {
-                    BatchKind::Copy
-                };
-                let value = dir.to_string_lossy().into_owned();
-                self.begin_transfer(kind, sources, value, true, window, cx);
+                self.drop_paths(paths.clone(), dir.clone(), window, cx)
             }
         }
+    }
+
+    pub(super) fn drop_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sources: Vec<_> = paths
+            .iter()
+            .filter(|p| p.parent() != Some(dir.as_path()) && **p != dir)
+            .cloned()
+            .collect();
+        if sources.is_empty() {
+            return;
+        }
+        let kind = if window.modifiers().shift {
+            BatchKind::Move
+        } else {
+            BatchKind::Copy
+        };
+        let value = dir.to_string_lossy().into_owned();
+        self.begin_transfer(kind, sources, value, true, window, cx);
     }
 
     fn menu_ctx(&self, pane: &Entity<FilePane>, on_item: bool, cx: &App) -> MenuCtx {
