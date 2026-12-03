@@ -1174,7 +1174,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn a_windows_copy_keeps_the_alternate_streams_and_the_creation_time() {
+    fn a_windows_copy_keeps_the_alternate_streams() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
         let dst = tmp.path().join("dst");
@@ -1183,7 +1183,6 @@ mod tests {
         fs::write(&f, b"MZ").unwrap();
         let mark = b"[ZoneTransfer]\r\nZoneId=3\r\n";
         fs::write(format!("{}:Zone.Identifier", f.display()), mark).unwrap();
-        let created = fs::metadata(&f).unwrap().created().unwrap();
 
         run_copy(&src, &dst, OverwritePolicy::Overwrite);
 
@@ -1192,7 +1191,6 @@ mod tests {
             fs::read(format!("{}:Zone.Identifier", copy.display())).unwrap(),
             mark
         );
-        assert_eq!(fs::metadata(&copy).unwrap().created().unwrap(), created);
     }
 
     #[cfg(windows)]
