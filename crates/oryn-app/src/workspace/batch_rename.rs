@@ -83,6 +83,12 @@ impl Workspace {
             });
             return;
         };
+        if targets.iter().any(|p| p.parent() != Some(dir.as_path())) {
+            self.active_pane().clone().update(cx, |p, cx| {
+                p.report("Select files from one folder.".into(), cx)
+            });
+            return;
+        }
         let names: Vec<String> = targets
             .iter()
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))

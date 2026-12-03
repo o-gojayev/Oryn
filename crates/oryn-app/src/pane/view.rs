@@ -57,6 +57,17 @@ impl FilePane {
         self.remember_folder_view(cx);
     }
 
+    pub fn set_default_view(&mut self, view: ViewMode, cx: &mut Context<Self>) {
+        self.default_view = view;
+        if ViewStore::saved(cx, &self.path).is_some() {
+            return;
+        }
+        match self.flat.current.as_mut() {
+            Some(flat) => flat.prior_view = view,
+            None => self.set_view(view, cx),
+        }
+    }
+
     pub fn zoom(&mut self, steps: i32, cx: &mut Context<Self>) {
         let icon = step_icon(self.icon, steps);
         if self.view != ViewMode::Grid || icon == self.icon {
