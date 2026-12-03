@@ -99,15 +99,24 @@ impl Recent {
     }
 
     pub fn note_change(&mut self, change: &Change, at: i64) {
-        let (path, folder) = match change {
-            Change::Moved { to, .. } => (to, to.is_dir()),
-            Change::Copied { dst, .. } => (dst, dst.is_dir()),
-            Change::Created { path, folder, .. } => (path, *folder),
-            Change::Linked { link, .. } => (link, link.is_dir()),
+        match change {
+            Change::Moved { to, .. } => self.note(to, to.is_dir(), at),
+            Change::Copied { dst, .. } => self.note(dst, dst.is_dir(), at),
+            Change::Created { path, folder, .. } => self.note(path, *folder, at),
+            Change::Linked { link, .. } => self.note(link, link.is_dir(), at),
+            Change::Renamed { dir, files } => {
+                for (_, new, _) in files {
+                    let path = dir.join(new);
+                    self.note(&path, path.is_dir(), at);
+                }
+            }
             #[cfg(not(target_os = "macos"))]
-            Change::Trashed { .. } => return,
-            Change::EmptyFolder { .. } => return,
-        };
+            Change::Trashed { .. } => {}
+            Change::EmptyFolder { .. } => {}
+        }
+    }
+
+    fn note(&mut self, path: &Path, folder: bool, at: i64) {
         let kind = if folder {
             RecentKind::Folder
         } else {
@@ -380,6 +389,20 @@ mod tests {
         assert_eq!(names(&recent.files()), ["made", "copied", "moved"]);
         assert_eq!(names(&recent.folders()), ["folder"]);
         assert!(recent.files().iter().all(|e| e.reason == Reason::Changed));
+    }
+
+    #[test]
+    fn a_batch_rename_notes_every_new_name() {
+        let dir = tempfile::tempdir().unwrap();
+        touch(dir.path(), "b");
+        touch(dir.path(), "d");
+        let change = Change::Renamed {
+            dir: dir.path().to_path_buf(),
+            files: vec![("a".into(), "b".into(), 0), ("c".into(), "d".into(), 0)],
+        };
+        let mut recent = Recent::default();
+        recent.note_change(&change, 1);
+        assert_eq!(names(&recent.files()), ["d", "b"]);
     }
 
     #[cfg(not(target_os = "macos"))]

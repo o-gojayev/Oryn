@@ -1,10 +1,14 @@
 use anyhow::{anyhow, Result};
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
+use zip::extra_fields::ExtraField;
+use zip::read::ZipFile;
 use zip::write::SimpleFileOptions;
-use zip::CompressionMethod;
+use zip::{CompressionMethod, DateTime as ZipDate};
 
 pub fn compress_zip(sources: &[PathBuf], destination_zip: &Path) -> Result<()> {
     if sources.is_empty() {
@@ -34,7 +38,7 @@ pub fn compress_zip(sources: &[PathBuf], destination_zip: &Path) -> Result<()> {
             .unwrap_or_else(|| "item".to_string());
 
         if src.is_file() {
-            zip_writer.start_file(&base_name, options)?;
+            zip_writer.start_file(&base_name, dated(options, src))?;
             let mut f = File::open(src)?;
             loop {
                 let count = f.read(&mut buffer)?;
@@ -62,9 +66,9 @@ pub fn compress_zip(sources: &[PathBuf], destination_zip: &Path) -> Result<()> {
                     } else {
                         format!("{rel_str}/")
                     };
-                    zip_writer.add_directory(&dir_entry, options)?;
+                    zip_writer.add_directory(&dir_entry, dated(options, path))?;
                 } else if entry.file_type().is_file() {
-                    zip_writer.start_file(&rel_str, options)?;
+                    zip_writer.start_file(&rel_str, dated(options, path))?;
                     let mut f = File::open(path)?;
                     loop {
                         let count = f.read(&mut buffer)?;
@@ -107,12 +111,14 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
         }
 
         let mut total: u64 = 0;
+        let mut dates = Vec::new();
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
             let rel = match file.enclosed_name() {
                 Some(p) => p.to_owned(),
                 None => continue,
             };
+            dates.extend(zip_modified(&file).map(|time| (rel.clone(), time)));
 
             if file.is_dir() || file.name().is_ok_and(|n| n.ends_with('/')) {
                 root.create_dir_all(&rel)?;
@@ -128,6 +134,7 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
                 }
             }
         }
+        apply_dates(&root, &dates);
         Ok(())
     } else if path_str.ends_with(".tar.gz") || path_str.ends_with(".tgz") {
         let tar_gz = File::open(archive_path)?;
@@ -148,6 +155,7 @@ fn extract_tar_entries<R: Read>(
 ) -> Result<()> {
     let mut entry_count = 0usize;
     let mut total: u64 = 0;
+    let mut dates = Vec::new();
 
     for entry_res in archive.entries()? {
         let mut entry = entry_res?;
@@ -164,6 +172,7 @@ fn extract_tar_entries<R: Read>(
 
         if entry_type.is_dir() {
             root.create_dir_all(&rel)?;
+            dates.extend(tar_modified(entry.header()).map(|time| (rel.clone(), time)));
         } else if entry_type.is_file() {
             #[cfg(unix)]
             let mode = entry.header().mode().ok().map(|m| m & 0o7777);
@@ -171,6 +180,7 @@ fn extract_tar_entries<R: Read>(
             let mode: Option<u32> = None;
 
             total += root.write_file(&rel, &mut entry, MAX_SINGLE_ENTRY_BYTES, mode)?;
+            dates.extend(tar_modified(entry.header()).map(|time| (rel.clone(), time)));
             if total > MAX_TOTAL_EXTRACT_BYTES {
                 return Err(anyhow!(
                     "Tar archive total extracted size exceeds safety limit"
@@ -178,12 +188,101 @@ fn extract_tar_entries<R: Read>(
             }
         }
     }
+    apply_dates(root, &dates);
     Ok(())
+}
+
+fn apply_dates(root: &crate::fs_safe::SafeRoot, dates: &[(PathBuf, SystemTime)]) {
+    for (rel, time) in dates {
+        let _ = root.set_modified(rel, *time);
+    }
+}
+
+fn dated(options: SimpleFileOptions, path: &Path) -> SimpleFileOptions {
+    zip_time(path).map_or(options, |date| options.last_modified_time(date))
+}
+
+fn zip_time(path: &Path) -> Option<ZipDate> {
+    let modified = fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    Some(zip_date(modified, &Local))
+}
+
+fn zip_date<Tz: TimeZone>(time: SystemTime, zone: &Tz) -> ZipDate {
+    let utc: chrono::DateTime<Utc> = time.into();
+    let local = utc
+        .with_timezone(zone)
+        .naive_local()
+        .clamp(first_zip_moment(), last_zip_moment());
+    ZipDate::from_date_and_time(
+        local.year() as u16,
+        local.month() as u8,
+        local.day() as u8,
+        local.hour() as u8,
+        local.minute() as u8,
+        local.second() as u8,
+    )
+    .unwrap_or_default()
+}
+
+fn first_zip_moment() -> NaiveDateTime {
+    NaiveDate::from_ymd_opt(1980, 1, 1)
+        .and_then(|day| day.and_hms_opt(0, 0, 0))
+        .expect("1980-01-01 00:00:00 is a valid moment")
+}
+
+fn last_zip_moment() -> NaiveDateTime {
+    NaiveDate::from_ymd_opt(2107, 12, 31)
+        .and_then(|day| day.and_hms_opt(23, 59, 58))
+        .expect("2107-12-31 23:59:58 is a valid moment")
+}
+
+fn zip_modified<R: Read>(file: &ZipFile<'_, R>) -> Option<SystemTime> {
+    let exact = file.extra_data_fields().find_map(|field| match field {
+        ExtraField::ExtendedTimestamp(ts) => ts.mod_time(),
+        _ => None,
+    });
+    exact.map(exact_time).or_else(|| {
+        file.last_modified()
+            .filter(|date| *date != ZipDate::default())
+            .and_then(|date| dos_modified(date, &Local))
+    })
+}
+
+fn exact_time(secs: u32) -> SystemTime {
+    let signed = secs as i32;
+    let delta = Duration::from_secs(u64::from(signed.unsigned_abs()));
+    if signed < 0 {
+        UNIX_EPOCH - delta
+    } else {
+        UNIX_EPOCH + delta
+    }
+}
+
+fn dos_modified<Tz: TimeZone>(date: ZipDate, zone: &Tz) -> Option<SystemTime> {
+    let day = NaiveDate::from_ymd_opt(
+        i32::from(date.year()),
+        u32::from(date.month()),
+        u32::from(date.day()),
+    )?;
+    let moment = day.and_hms_opt(
+        u32::from(date.hour()),
+        u32::from(date.minute()),
+        u32::from(date.second()),
+    )?;
+    let local = zone.from_local_datetime(&moment).earliest()?;
+    Some(local.with_timezone(&Utc).into())
+}
+
+fn tar_modified(header: &tar::Header) -> Option<SystemTime> {
+    let secs = header.mtime().ok().filter(|secs| *secs != 0)?;
+    UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::FixedOffset;
+    use filetime::FileTime;
     use tempfile::tempdir;
 
     #[test]
@@ -251,5 +350,308 @@ mod tests {
         let tar_out = tmp.path().join("tar_out");
         extract_archive(&tar_path, &tar_out).unwrap();
         assert_eq!(fs::read(tar_out.join("test.txt")).unwrap(), b"tar dir");
+    }
+
+    const NOON_2021: u64 = 1_625_134_200;
+
+    fn at(secs: u64) -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(secs)
+    }
+
+    fn stamp(path: &Path, secs: u64) {
+        filetime::set_file_mtime(path, FileTime::from_system_time(at(secs))).unwrap();
+    }
+
+    fn mtime(path: &Path) -> SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    fn stored(zip_path: &Path, name: &str) -> ZipDate {
+        let mut archive = zip::ZipArchive::new(File::open(zip_path).unwrap()).unwrap();
+        let date = archive.by_name(name).unwrap().last_modified();
+        date.unwrap()
+    }
+
+    fn local_dos(secs: i64) -> ZipDate {
+        let t = Local.timestamp_opt(secs, 0).single().unwrap().naive_local();
+        ZipDate::from_date_and_time(
+            t.year() as u16,
+            t.month() as u8,
+            t.day() as u8,
+            t.hour() as u8,
+            t.minute() as u8,
+            t.second() as u8,
+        )
+        .unwrap()
+    }
+
+    fn photos_tree(root: &Path) -> PathBuf {
+        let photos = root.join("photos");
+        fs::create_dir_all(photos.join("inner")).unwrap();
+        fs::write(photos.join("a.txt"), b"a").unwrap();
+        fs::write(photos.join("inner").join("b.txt"), b"b").unwrap();
+        stamp(&photos.join("a.txt"), NOON_2021 + 1);
+        stamp(&photos.join("inner").join("b.txt"), NOON_2021 - 600);
+        stamp(&photos.join("inner"), NOON_2021 - 1200);
+        stamp(&photos, NOON_2021 - 3600);
+        photos
+    }
+
+    fn tar_entry<W: Write>(
+        builder: &mut tar::Builder<W>,
+        path: &str,
+        kind: tar::EntryType,
+        secs: u64,
+        body: &[u8],
+    ) {
+        let mut header = tar::Header::new_gnu();
+        header.set_entry_type(kind);
+        header.set_mode(0o644);
+        header.set_size(body.len() as u64);
+        header.set_mtime(secs);
+        header.set_cksum();
+        builder.append_data(&mut header, path, body).unwrap();
+    }
+
+    fn tar_photos<W: Write>(sink: W, folder_secs: u64, file_secs: u64) -> W {
+        let mut builder = tar::Builder::new(sink);
+        tar_entry(
+            &mut builder,
+            "photos/",
+            tar::EntryType::Directory,
+            folder_secs,
+            b"",
+        );
+        tar_entry(
+            &mut builder,
+            "photos/a.txt",
+            tar::EntryType::Regular,
+            file_secs,
+            b"a",
+        );
+        builder.into_inner().unwrap()
+    }
+
+    #[test]
+    fn compress_stores_the_modified_date_of_each_file_and_folder() {
+        let tmp = tempdir().unwrap();
+        let photos = photos_tree(tmp.path());
+        let zip_path = tmp.path().join("photos.zip");
+        compress_zip(&[photos], &zip_path).unwrap();
+
+        assert_eq!(
+            stored(&zip_path, "photos/a.txt"),
+            local_dos(NOON_2021 as i64)
+        );
+        assert_eq!(
+            stored(&zip_path, "photos/inner/b.txt"),
+            local_dos(NOON_2021 as i64 - 600)
+        );
+        assert_eq!(
+            stored(&zip_path, "photos/inner/"),
+            local_dos(NOON_2021 as i64 - 1200)
+        );
+        assert_eq!(
+            stored(&zip_path, "photos/"),
+            local_dos(NOON_2021 as i64 - 3600)
+        );
+    }
+
+    #[test]
+    fn extract_gives_zip_files_and_nested_folders_their_stored_dates() {
+        let tmp = tempdir().unwrap();
+        let photos = photos_tree(tmp.path());
+        let zip_path = tmp.path().join("photos.zip");
+        compress_zip(&[photos], &zip_path).unwrap();
+
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+
+        assert_eq!(mtime(&out.join("photos/a.txt")), at(NOON_2021));
+        assert_eq!(mtime(&out.join("photos/inner/b.txt")), at(NOON_2021 - 600));
+        assert_eq!(mtime(&out.join("photos/inner")), at(NOON_2021 - 1200));
+        assert_eq!(mtime(&out.join("photos")), at(NOON_2021 - 3600));
+    }
+
+    #[test]
+    fn extract_uses_the_exact_utc_time_of_a_zip_entry() {
+        let tmp = tempdir().unwrap();
+        let zip_path = tmp.path().join("exact.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        let options = SimpleFileOptions::default()
+            .last_modified_time(ZipDate::from_date_and_time(2000, 1, 1, 0, 0, 0).unwrap())
+            .with_ntfs_times(0, 0, 0)
+            .unwrap()
+            .with_extended_timestamp(Some(NOON_2021 as u32 + 1), None, None)
+            .unwrap();
+        writer.start_file("exact.txt", options).unwrap();
+        writer.write_all(b"x").unwrap();
+        writer.finish().unwrap();
+
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+        assert_eq!(mtime(&out.join("exact.txt")), at(NOON_2021 + 1));
+    }
+
+    #[test]
+    fn extract_reads_an_exact_time_before_1970_as_signed() {
+        let tmp = tempdir().unwrap();
+        let zip_path = tmp.path().join("old.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        let options = SimpleFileOptions::default()
+            .with_extended_timestamp(Some((-31_536_000i32) as u32), None, None)
+            .unwrap();
+        writer.start_file("old.txt", options).unwrap();
+        writer.write_all(b"x").unwrap();
+        writer.finish().unwrap();
+
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+        assert_eq!(
+            mtime(&out.join("old.txt")),
+            UNIX_EPOCH - Duration::from_secs(31_536_000)
+        );
+    }
+
+    #[test]
+    fn extract_gives_tar_and_tar_gz_entries_their_dates() {
+        let tmp = tempdir().unwrap();
+        let tar_path = tmp.path().join("photos.tar");
+        let tar_bytes = tar_photos(Vec::new(), NOON_2021 - 3600, NOON_2021);
+        fs::write(&tar_path, tar_bytes).unwrap();
+        let tgz_path = tmp.path().join("photos.tar.gz");
+        let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let gz_bytes = tar_photos(gz, NOON_2021 - 3600, NOON_2021)
+            .finish()
+            .unwrap();
+        fs::write(&tgz_path, gz_bytes).unwrap();
+
+        let out_tar = tmp.path().join("out_tar");
+        extract_archive(&tar_path, &out_tar).unwrap();
+        assert_eq!(mtime(&out_tar.join("photos/a.txt")), at(NOON_2021));
+        assert_eq!(mtime(&out_tar.join("photos")), at(NOON_2021 - 3600));
+
+        let out_tgz = tmp.path().join("out_tgz");
+        extract_archive(&tgz_path, &out_tgz).unwrap();
+        assert_eq!(mtime(&out_tgz.join("photos/a.txt")), at(NOON_2021));
+        assert_eq!(mtime(&out_tgz.join("photos")), at(NOON_2021 - 3600));
+    }
+
+    #[test]
+    fn zip_dates_before_1980_and_after_2107_are_stored_at_the_nearest_date() {
+        let tmp = tempdir().unwrap();
+        let old = tmp.path().join("old.txt");
+        let new = tmp.path().join("new.txt");
+        fs::write(&old, b"o").unwrap();
+        fs::write(&new, b"n").unwrap();
+        stamp(&old, 1_000_000);
+        stamp(&new, 4_500_000_000);
+        let zip_path = tmp.path().join("range.zip");
+        compress_zip(&[old, new], &zip_path).unwrap();
+
+        assert_eq!(
+            stored(&zip_path, "old.txt"),
+            ZipDate::from_date_and_time(1980, 1, 1, 0, 0, 0).unwrap()
+        );
+        assert_eq!(
+            stored(&zip_path, "new.txt"),
+            ZipDate::from_date_and_time(2107, 12, 31, 23, 59, 58).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_zip_entry_dated_1980_and_a_tar_entry_dated_1970_get_the_extraction_time() {
+        let tmp = tempdir().unwrap();
+        let zip_path = tmp.path().join("nodate.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        writer
+            .start_file("zip.txt", SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"z").unwrap();
+        writer.finish().unwrap();
+        let tar_path = tmp.path().join("nodate.tar");
+        fs::write(&tar_path, tar_photos(Vec::new(), 0, 0)).unwrap();
+
+        let before = SystemTime::now() - Duration::from_secs(2);
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+        extract_archive(&tar_path, &out).unwrap();
+        assert!(mtime(&out.join("zip.txt")) >= before);
+        assert!(mtime(&out.join("photos/a.txt")) >= before);
+        assert!(mtime(&out.join("photos")) >= before);
+    }
+
+    #[test]
+    fn an_impossible_zip_date_extracts_without_a_date() {
+        let tmp = tempdir().unwrap();
+        let zip_path = tmp.path().join("bad.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        let options = SimpleFileOptions::default()
+            .last_modified_time(ZipDate::from_date_and_time(2021, 1, 15, 0, 0, 0).unwrap());
+        writer.start_file("bad.txt", options).unwrap();
+        writer.write_all(b"x").unwrap();
+        writer.finish().unwrap();
+
+        let mut bytes = fs::read(&zip_path).unwrap();
+        let central = bytes
+            .windows(4)
+            .rposition(|w| w == [0x50, 0x4b, 0x01, 0x02])
+            .unwrap();
+        let feb_31_2021 = 31u16 | (2 << 5) | ((2021 - 1980) << 9);
+        bytes[central + 14..central + 16].copy_from_slice(&feb_31_2021.to_le_bytes());
+        fs::write(&zip_path, bytes).unwrap();
+
+        let before = SystemTime::now() - Duration::from_secs(2);
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+        assert_eq!(fs::read(out.join("bad.txt")).unwrap(), b"x");
+        assert!(mtime(&out.join("bad.txt")) >= before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_date_that_cannot_be_set_does_not_stop_the_extraction() {
+        let tmp = tempdir().unwrap();
+        let zip_path = tmp.path().join("locked.zip");
+        let mut writer = zip::ZipWriter::new(File::create(&zip_path).unwrap());
+        let options = SimpleFileOptions::default().unix_permissions(0o000);
+        writer.start_file("locked.txt", options).unwrap();
+        writer.write_all(b"x").unwrap();
+        writer.finish().unwrap();
+
+        let out = tmp.path().join("out");
+        extract_archive(&zip_path, &out).unwrap();
+        assert!(out.join("locked.txt").exists());
+    }
+
+    #[test]
+    fn zip_dates_follow_the_zone_they_are_written_in() {
+        let east = FixedOffset::east_opt(5 * 3600).unwrap();
+        assert_eq!(
+            zip_date(at(NOON_2021), &east),
+            ZipDate::from_date_and_time(2021, 7, 1, 15, 10, 0).unwrap()
+        );
+        assert_eq!(
+            zip_date(at(NOON_2021), &Utc),
+            ZipDate::from_date_and_time(2021, 7, 1, 10, 10, 0).unwrap()
+        );
+    }
+
+    #[test]
+    fn zip_date_clamps_to_the_range_a_zip_can_store() {
+        assert_eq!(
+            zip_date(at(0), &Utc),
+            ZipDate::from_date_and_time(1980, 1, 1, 0, 0, 0).unwrap()
+        );
+        assert_eq!(
+            zip_date(at(4_500_000_000), &Utc),
+            ZipDate::from_date_and_time(2107, 12, 31, 23, 59, 58).unwrap()
+        );
+    }
+
+    #[test]
+    fn zip_time_is_none_for_a_path_without_a_date() {
+        assert_eq!(zip_time(Path::new("/no/such/oryn/file")), None);
+        assert!(zip_time(Path::new("/")).is_some());
     }
 }

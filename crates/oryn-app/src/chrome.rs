@@ -53,8 +53,8 @@ impl WindowChrome for NativeChrome {
         window.zoom_window();
     }
 
-    fn close(&self, _window: &mut Window, cx: &mut App) {
-        cx.quit();
+    fn close(&self, window: &mut Window, cx: &mut App) {
+        window.dispatch_action(Box::new(crate::actions::Quit), cx);
     }
 }
 
