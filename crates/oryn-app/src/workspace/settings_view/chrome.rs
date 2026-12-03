@@ -3,6 +3,7 @@ use gpui_kit::*;
 
 use super::super::Workspace;
 use crate::actions::*;
+use crate::icons::icon;
 use crate::scale::px;
 use crate::scrollbar::{Scroll, Scrollbar, Step};
 use crate::theme::{Palette, black_alpha};
@@ -68,6 +69,7 @@ fn dialog(
     } else {
         ws.settings_section.title()
     };
+    let summary = (!searching).then(|| ws.settings_section.summary());
     div()
         .id("settings")
         .tab_group()
@@ -75,9 +77,9 @@ fn dialog(
         .role(Role::Dialog)
         .aria_label("Settings")
         .on_click(|_, _, cx| cx.stop_propagation())
-        .w(px(720.0))
+        .w(px(780.0))
         .max_w(relative(0.95))
-        .h(px(840.0))
+        .h(px(1120.0))
         .max_h(relative(0.9))
         .flex()
         .flex_col()
@@ -110,7 +112,7 @@ fn dialog(
                 .flex_1()
                 .min_h_0()
                 .child(sidebar(ws, p, cx, searching))
-                .child(section_pane(p, heading, scroll, body)),
+                .child(section_pane(p, heading, summary, scroll, body)),
         )
         .child(rule(p, "settings-rule-bottom"))
         .child(footer(p, cx))
@@ -149,6 +151,7 @@ fn sidebar(
             .tab_stop(true)
             .flex()
             .items_center()
+            .gap(px(9.0))
             .px(px(10.0))
             .py(px(6.0))
             .rounded(px(7.0))
@@ -163,19 +166,27 @@ fn sidebar(
                     this.pick_section(s, w, cx);
                 }
             }))
+            .child(icon(
+                s.icon(),
+                15.0,
+                if on { p.on_accent } else { p.text_muted },
+            ))
             .child(s.title())
     });
     div()
         .id("settings-sidebar")
         .debug_selector(|| "settings-sidebar".into())
         .flex_none()
-        .w(px(180.0))
+        .w(px(190.0))
         .min_h_0()
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .pt(px(8.0))
-        .pr(px(12.0))
+        .pt(px(10.0))
+        .pr(px(14.0))
+        .mr(px(18.0))
+        .border_r_1()
+        .border_color(p.ink(0.08))
         .overflow_y_scroll()
         .children(search_box)
         .child(
@@ -194,7 +205,13 @@ fn sidebar(
         )
 }
 
-fn section_pane(p: &Palette, heading: &'static str, scroll: &Scroll, body: Vec<AnyElement>) -> Div {
+fn section_pane(
+    p: &Palette,
+    heading: &'static str,
+    summary: Option<&'static str>,
+    scroll: &Scroll,
+    body: Vec<AnyElement>,
+) -> Div {
     div()
         .flex_1()
         .min_w_0()
@@ -204,12 +221,26 @@ fn section_pane(p: &Palette, heading: &'static str, scroll: &Scroll, body: Vec<A
         .child(
             div()
                 .debug_selector(|| "settings-section-title".into())
-                .pt(px(8.0))
-                .pb(px(8.0))
-                .text_size(px(14.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text_strong)
-                .child(heading),
+                .pt(px(10.0))
+                .pb(px(12.0))
+                .flex()
+                .flex_col()
+                .gap(px(3.0))
+                .child(
+                    div()
+                        .text_size(px(17.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_strong)
+                        .child(heading),
+                )
+                .when_some(summary, |d, text| {
+                    d.child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(p.text_muted)
+                            .child(text),
+                    )
+                }),
         )
         .child(
             div()

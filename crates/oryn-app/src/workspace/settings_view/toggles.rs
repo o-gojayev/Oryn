@@ -26,7 +26,7 @@ pub(super) fn toggle_control(
         .flex()
         .items_center()
         .gap(px(12.0))
-        .py(px(8.0))
+        .py(px(2.0))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, w, cx| this.flip(t, w, cx)))
         .child(

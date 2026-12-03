@@ -128,6 +128,7 @@ fn leaving_the_shared_root_turns_sync_off_on_both_sides(cx: &mut TestAppContext)
 #[gpui_kit::test]
 fn the_badges_follow_the_toolbar_toggle_and_the_pane_mode(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = trees();
     let (window, ws) = open(cx, &a, &b);
     assert!(!badge(cx, window, 0) && !badge(cx, window, 1));

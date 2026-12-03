@@ -1,12 +1,14 @@
 use super::*;
 use gpui_kit::{ScrollDelta, ScrollEvent, point};
 
-const SECTIONS: [&str; 7] = [
+const SECTIONS: [&str; 9] = [
     "section-look",
     "section-files",
     "section-deleting",
     "section-copy-move",
     "section-window",
+    "section-sidebar",
+    "section-toolbar",
     "section-editor",
     "section-updates",
 ];
@@ -35,7 +37,10 @@ fn the_settings_dialog_keeps_its_height_in_every_section_at_150_percent(cx: &mut
     send(cx, window, crate::actions::OpenSettings);
     let mut heights = Vec::new();
     for sel in SECTIONS {
-        if sel == "section-updates" {
+        if matches!(
+            sel,
+            "section-toolbar" | "section-editor" | "section-updates"
+        ) {
             scroll_down(cx, window, "settings-sidebar");
         }
         click(cx, window, sel);
@@ -48,11 +53,11 @@ fn the_settings_dialog_keeps_its_height_in_every_section_at_150_percent(cx: &mut
 }
 
 #[gpui_kit::test]
-fn the_settings_dialog_is_840_tall_at_100_percent_in_a_large_window(cx: &mut TestAppContext) {
+fn the_settings_dialog_is_1120_tall_at_100_percent_in_a_large_window(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, _ws) = open(cx, &a, &b);
-    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1100.0)));
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1500.0)));
     send(cx, window, crate::actions::OpenSettings);
     let mut heights = Vec::new();
     for sel in SECTIONS {
@@ -61,5 +66,5 @@ fn the_settings_dialog_is_840_tall_at_100_percent_in_a_large_window(cx: &mut Tes
         heights.push(dialog.size.height.as_f32());
     }
     assert!(heights.iter().all(|h| *h == heights[0]), "{heights:?}");
-    assert!(heights[0] == 840.0, "{heights:?}");
+    assert!(heights[0] == 1120.0, "{heights:?}");
 }

@@ -251,7 +251,7 @@ fn the_cursor_row_stays_on_screen_through_every_height_from_any_place(cx: &mut T
         }
         let (window, ws) = open(cx, &a, &b);
         tall_window(cx, window);
-        VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(700.0)));
+        VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(860.0)));
         frame(cx, window);
         for _ in 0..down {
             send(cx, window, crate::actions::MoveDown);

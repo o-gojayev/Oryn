@@ -216,6 +216,7 @@ pub(crate) fn middle_click_on_a_favourite_opens_a_background_tab(cx: &mut TestAp
 #[gpui_kit::test]
 pub(crate) fn middle_click_on_a_folder_bookmark_opens_a_background_tab(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, root) = tree();
     let other = tempfile::tempdir().unwrap();
     Bookmarks {
@@ -345,6 +346,7 @@ pub(crate) fn middle_click_on_a_bookmark_made_from_a_folder_row_opens_a_backgrou
     cx: &mut TestAppContext,
 ) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, root) = tree();
     let other = tempfile::tempdir().unwrap();
     let (window, ws) = open(cx, &root, other.path());
@@ -362,6 +364,7 @@ pub(crate) fn middle_click_on_a_bookmark_of_a_file_or_a_gone_folder_opens_nothin
     cx: &mut TestAppContext,
 ) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, root) = tree();
     let other = tempfile::tempdir().unwrap();
     Bookmarks {
@@ -388,6 +391,7 @@ pub(crate) fn middle_click_on_a_bookmark_of_a_file_or_a_gone_folder_opens_nothin
 #[gpui_kit::test]
 pub(crate) fn a_side_button_opens_and_closes_no_tab(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, root) = tree();
     let other = tempfile::tempdir().unwrap();
     Bookmarks {

@@ -437,6 +437,7 @@ fn save_bookmarks(list: &[(&str, &Path, Option<&str>)]) {
 #[gpui_kit::test]
 fn a_file_dropped_on_a_folder_bookmark_lands_in_that_folder(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b, c) = setup();
     save_bookmarks(&[("Place", &c, None)]);
     let (window, ws) = open(cx, &a, &b);
@@ -449,6 +450,7 @@ fn a_file_dropped_on_a_folder_bookmark_lands_in_that_folder(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn a_file_dropped_on_a_bookmark_of_a_file_goes_nowhere(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b, c) = setup();
     save_bookmarks(&[("Notes", &a, Some("notes.txt"))]);
     let (window, ws) = open(cx, &a, &b);
@@ -469,6 +471,7 @@ fn a_file_dropped_on_a_bookmark_of_a_folder_made_from_a_row_lands_in_that_folder
     cx: &mut TestAppContext,
 ) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b, _c) = setup();
     save_bookmarks(&[("Docs", &a, Some("docs"))]);
     let (window, ws) = open(cx, &a, &b);

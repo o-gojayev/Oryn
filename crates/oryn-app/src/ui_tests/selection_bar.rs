@@ -101,12 +101,14 @@ fn the_bar_can_be_switched_off_in_settings_and_stays_off(cx: &mut TestAppContext
     send(cx, window, MarkAll);
     assert!(bar_on(cx, window));
     send(cx, window, OpenSettings);
+    click(cx, window, "section-window");
     click(cx, window, "settings-selection-bar");
     send(cx, window, crate::actions::CancelPrompt);
     assert!(!bar_on(cx, window));
     let saved = oryn_core::settings::Settings::load_from(&data_dir().join("settings.json"));
     assert!(!saved.selection_bar);
     send(cx, window, OpenSettings);
+    click(cx, window, "section-window");
     click(cx, window, "settings-selection-bar");
     send(cx, window, crate::actions::CancelPrompt);
     assert!(bar_on(cx, window));

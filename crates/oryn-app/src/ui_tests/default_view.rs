@@ -4,7 +4,7 @@ use oryn_core::ui::arrange::ViewMode;
 fn look_view(cx: &mut TestAppContext, window: AnyWindowHandle, view: &'static str) {
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
-    click(cx, window, "section-look");
+    click(cx, window, "section-files");
     click(cx, window, view);
 }
 

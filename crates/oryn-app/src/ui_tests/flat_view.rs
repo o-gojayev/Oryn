@@ -383,6 +383,7 @@ fn the_flag_belongs_to_one_pane(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_toolbar_button_and_the_view_menu_toggle_it(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = tree();
     let (window, ws) = open(cx, &a, &b);
     click(cx, window, "btn-flat");

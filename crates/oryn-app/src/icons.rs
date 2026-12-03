@@ -280,7 +280,9 @@ gpui_kit::assets::icon_assets!(
         FileDown,
         FilePen,
         FileCog,
-        Usb
+        Usb,
+        PanelLeft,
+        PanelTop
     ]
 );
 
