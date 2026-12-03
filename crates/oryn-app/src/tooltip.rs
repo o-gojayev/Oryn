@@ -10,6 +10,7 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         div()
+            .debug_selector(|| "tooltip".into())
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(6.0))
@@ -22,6 +23,7 @@ impl Render for Tip {
     }
 }
 
-pub fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    move |_, cx| cx.new(|_| Tip(text.into())).into()
+pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Tip(text.clone())).into()
 }

@@ -12,6 +12,7 @@ fn drawn() -> Vec<String> {
 #[gpui_kit::test]
 fn the_sync_browsing_button_draws_its_icon(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = dirs();
     let (window, _ws) = open(cx, &a, &b);
     frame(cx, window);

@@ -6,6 +6,7 @@ use oryn_core::file_clipboard::{self, Effect};
 use oryn_core::format::{fmt_size, row_date_text};
 use oryn_core::plain_error::plain_error;
 use oryn_core::services::remote::mount;
+use oryn_core::shown::{SidebarSection, ToolbarButton, Visibility};
 use oryn_core::tools::launch::{Os, editor_command};
 use oryn_core::ui::arrange::SortField;
 
@@ -21,6 +22,14 @@ pub(super) const SERVER_FOLDER_NO_CHANGES: &str =
 const SAVE_FIRST: &str = "Copy the file to your computer first to open it in another app.";
 
 impl Workspace {
+    pub(super) fn shows_section(&self, section: SidebarSection) -> bool {
+        self.settings.sidebar_sections.shows(section)
+    }
+
+    pub(super) fn shows_button(&self, button: ToolbarButton, active: bool) -> bool {
+        active || self.settings.toolbar_buttons.shows(button)
+    }
+
     pub(super) fn is_collapsed(&self, key: &str) -> bool {
         self.settings.collapsed.iter().any(|k| k == key)
     }
