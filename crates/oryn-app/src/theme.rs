@@ -333,11 +333,7 @@ fn palette_of(s: &Scheme, tray: Tray) -> Palette {
     let on_accent = on_accent_of(accent);
     Palette {
         dark: s.dark,
-        surfaces: [
-            s.bg,
-            s.card,
-            mix(mix(s.card, 0x000000, 0.15), 0x000000, 0.025),
-        ],
+        surfaces: surfaces_of(s),
         bg: hex(s.bg),
         card: hex(s.card),
         divider: ink(s.dark, 0.06),
