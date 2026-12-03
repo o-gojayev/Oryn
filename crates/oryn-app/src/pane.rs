@@ -2794,14 +2794,12 @@ impl FilePane {
                         canvas(
                             move |bounds, _, cx| {
                                 let w = crate::scale::logical(bounds.size.width.as_f32());
-                                if let Some(this) = this.upgrade() {
-                                    this.update(cx, |pane, cx| {
-                                        if (pane.date_head_w - w).abs() > 0.5 {
-                                            pane.date_head_w = w;
-                                            cx.notify();
-                                        }
-                                    });
-                                }
+                                let _ = this.update(cx, |pane, cx| {
+                                    if (pane.date_head_w - w).abs() > 0.5 {
+                                        pane.date_head_w = w;
+                                        cx.notify();
+                                    }
+                                });
                             },
                             |_, _, _, _| {},
                         )
