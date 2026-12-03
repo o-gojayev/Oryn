@@ -499,6 +499,11 @@ impl QuickView {
             .into_any_element()
     }
 
+    #[cfg(test)]
+    pub fn is_hex(&self) -> bool {
+        self.hex
+    }
+
     fn render_hex(&self, cx: &mut Context<Self>) -> AnyElement {
         let rows = (self.size.min(256 * 1024 * 1024)).div_ceil(16) as usize;
         let path = self.path.clone();
