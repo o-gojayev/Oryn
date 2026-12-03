@@ -254,7 +254,10 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
 
 pub(super) fn expand(raw: &str) -> Option<PathBuf> {
     let raw = raw.trim();
-    if let Some(rest) = raw.strip_prefix('~') {
+    if let Some(rest) = raw
+        .strip_prefix('~')
+        .filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+    {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
         return Some(PathBuf::from(home).join(rest.trim_start_matches(['/', '\\'])));
     }
@@ -818,6 +821,9 @@ mod tests {
         assert!(expand("relative/path").is_none());
         if std::env::var_os("HOME").is_some() {
             assert!(expand("~/x").unwrap().ends_with("x"));
+            assert!(expand("~").is_some());
+            assert!(expand("~backup").is_none());
+            assert!(expand("~backup/x").is_none());
         }
     }
 }
