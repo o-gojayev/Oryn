@@ -1,4 +1,4 @@
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -169,12 +169,8 @@ impl Workspace {
         self.settings_scroll = Default::default();
         self.settings_section = Section::Look;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
-        cx.subscribe_in(&search, window, |_, _, ev: &InputEvent, _, cx| {
-            if let InputEvent::Change = ev {
-                cx.notify();
-            }
-        })
-        .detach();
+        cx.subscribe_in(&search, window, |_, _, _: &InputEvent, _, cx| cx.notify())
+            .detach();
         let focus_search = search.clone();
         cx.defer_in(window, move |_, window, cx| {
             focus_search.update(cx, |s, cx| s.focus(window, cx));
@@ -189,7 +185,10 @@ impl Workspace {
         cx.notify();
     }
 
-    fn pick_section(&mut self, section: Section, cx: &mut Context<Self>) {
+    fn pick_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(search) = &self.settings_search {
+            search.update(cx, |s, cx| s.set_value("", window, cx));
+        }
         self.settings_section = section;
         self.settings_scroll = Default::default();
         cx.notify();
@@ -203,7 +202,7 @@ impl Workspace {
         let next = current
             .saturating_add_signed(step)
             .min(Section::ALL.len() - 1);
-        self.pick_section(Section::ALL[next], cx);
+        self.pick_section(Section::ALL[next], window, cx);
         window.focus(&self.settings_rows[next], cx);
     }
 
@@ -916,10 +915,10 @@ impl Workspace {
                 .text_color(if on { p.on_accent } else { p.text })
                 .when(on, |d| d.bg(p.accent))
                 .when(!on, |d| d.hover(|h| h.bg(p.ink(0.08))))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_section(s, cx)))
-                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                .on_click(cx.listener(move |this, _, w, cx| this.pick_section(s, w, cx)))
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, w, cx| {
                     if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                        this.pick_section(s, cx);
+                        this.pick_section(s, w, cx);
                     }
                 }))
                 .child(s.title())
@@ -927,8 +926,9 @@ impl Workspace {
         let search_box = self.settings_search.as_ref().map(|search| {
             div()
                 .debug_selector(|| "settings-search".into())
+                .flex()
                 .pb(px(8.0))
-                .child(Input::new(search))
+                .child(crate::tools::field(search, p))
         });
         Some(
             div()
@@ -970,8 +970,9 @@ impl Workspace {
                 .absolute()
                 .inset_0()
                 .flex()
-                .items_center()
+                .items_start()
                 .justify_center()
+                .pt(relative(0.05))
                 .bg(black_alpha(0.55))
                 .on_click(cx.listener(|this, _, w, cx| this.close_settings(w, cx)))
                 .child(

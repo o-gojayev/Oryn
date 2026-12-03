@@ -204,3 +204,56 @@ fn tab_stays_inside_the_dialog(cx: &mut TestAppContext) {
     assert!(overlays(cx, &ws).is_empty());
     drop(tmp);
 }
+
+#[gpui_kit::test]
+fn shift_tab_goes_back_to_the_search_field_and_wraps_round(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, window) = open_settings(cx, 1440.0, 900.0);
+    press(cx, window, "tab");
+    press(cx, window, "tab");
+    press(cx, window, "shift-tab");
+    press(cx, window, "enter");
+    assert!(shown(cx, window, "settings-accent"));
+    press(cx, window, "shift-tab");
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_input("trash");
+    v.run_until_parked();
+    assert!(shown(cx, window, "settings-trash"));
+    press(cx, window, "shift-tab");
+    assert!(shown(cx, window, "settings-dialog"));
+}
+
+#[gpui_kit::test]
+fn other_keys_on_a_section_row_pick_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, window) = open_settings(cx, 1440.0, 900.0);
+    press(cx, window, "tab");
+    press(cx, window, "tab");
+    press(cx, window, "x");
+    assert!(shown(cx, window, "settings-accent"));
+}
+
+#[gpui_kit::test]
+fn picking_a_section_ends_the_search(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, window) = open_settings(cx, 1440.0, 900.0);
+    type_text(cx, window, "trash");
+    assert!(shown(cx, window, "settings-trash"));
+    click(cx, window, "section-files");
+    assert!(shown(cx, window, "settings-hidden"));
+    assert!(!shown(cx, window, "settings-trash"));
+}
+
+#[gpui_kit::test]
+fn the_dialog_keeps_its_place_when_the_section_changes(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, window) = open_settings(cx, 1440.0, 900.0);
+    let top = bounds_of(cx, window, "settings-dialog").origin;
+    let row = bounds_of(cx, window, "section-updates");
+    for sel in SECTIONS {
+        click(cx, window, sel);
+        let dialog = bounds_of(cx, window, "settings-dialog");
+        assert_eq!(dialog.origin, top, "{sel}");
+        assert_eq!(bounds_of(cx, window, "section-updates"), row, "{sel}");
+    }
+}
