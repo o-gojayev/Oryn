@@ -106,7 +106,7 @@ fn touched(meta: &fs::Metadata) -> Touched {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Some((meta.ino(), meta.ctime(), meta.ctime_nsec()))
+        (meta.nlink() == 1).then(|| (meta.ino(), meta.ctime(), meta.ctime_nsec()))
     }
     #[cfg(not(unix))]
     {
@@ -138,7 +138,7 @@ impl Copied {
         fs::symlink_metadata(&self.path).is_ok_and(|now| {
             now.len() == self.len
                 && now.modified().ok() == self.modified
-                && touched(&now) == self.touched
+                && (self.touched.is_none() || touched(&now) == self.touched)
         })
     }
 }

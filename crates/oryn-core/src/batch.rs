@@ -1834,6 +1834,25 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn two_names_of_one_file_both_leave_the_source_of_a_move_to_another_disk() {
+        let (_tmp, src, dst) = folder_with_three_files();
+        fs::hard_link(src.join("folder/a.txt"), src.join("folder/a-link.txt")).unwrap();
+        let _refused = refuse_renames();
+        let report = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert!(report.failed.is_empty());
+        assert!(!src.join("folder").exists());
+        assert!(dst.join("folder/a.txt").exists());
+        assert!(dst.join("folder/a-link.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_partial_move_to_a_new_folder_leaves_undo_a_step_for_the_files_that_moved() {
         use std::os::unix::fs::PermissionsExt;
         let (_tmp, src, dst) = folder_with_three_files();
