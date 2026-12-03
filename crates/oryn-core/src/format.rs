@@ -18,6 +18,11 @@ pub fn fmt_size(bytes: Option<u64>) -> String {
     }
 }
 
+pub fn plural(n: usize, noun: &str) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} {noun}{s}")
+}
+
 pub fn fmt_count(n: usize) -> String {
     let digits = n.to_string();
     let mut out = String::new();
@@ -99,6 +104,13 @@ pub fn time_text(t: std::time::SystemTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_thing_is_singular() {
+        assert_eq!(plural(0, "item"), "0 items");
+        assert_eq!(plural(1, "item"), "1 item");
+        assert_eq!(plural(2, "item"), "2 items");
+    }
 
     #[test]
     fn counts_group_thousands_with_commas() {

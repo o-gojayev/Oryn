@@ -10,15 +10,15 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::disk_space::DiskSpace;
 use oryn_core::eject::ejectable;
-use oryn_core::format::fmt_size;
+use oryn_core::format::{fmt_size, plural};
 use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::Settings;
-use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label};
+use oryn_core::stats::{Volume, list_volumes, volume_icon, volume_label, volume_label_parts};
 use oryn_core::tools::launch::Os;
 
 use crate::actions::*;
 use crate::icons::{file_icon, icon, oryn_icon};
-use crate::pane::{DragItem, FilePane, ViewMode, spring_pulse};
+use crate::pane::{DragItem, FilePane, ViewMode, file_drop_target, spring_pulse};
 use crate::terminal::TerminalView;
 use crate::theme::{
     OrynTheme, Palette, TRAYS, black_alpha, hex, palette, tag_list, ui_font, white_alpha,
@@ -28,6 +28,7 @@ use crate::tooltip::tip;
 
 mod batch_rename;
 mod dialog;
+mod drag_out;
 mod eject;
 mod extras;
 mod history_list;
@@ -40,7 +41,7 @@ pub(crate) mod palette;
 mod paste_file;
 mod pinned;
 mod quick;
-mod settings_view;
+pub(crate) mod settings_view;
 mod shelf;
 mod spring;
 mod sync;
@@ -65,8 +66,6 @@ use jobs::Job;
 #[cfg(test)]
 pub use jobs::{JobView, hold_next_job};
 use oryn_core::closed_tabs::ClosedTabs;
-#[cfg(test)]
-pub(crate) use shelf::offered_files;
 
 const TRAFFIC_LIGHTS: f32 = 78.0;
 
@@ -77,8 +76,11 @@ pub struct Workspace {
     picked_search: Option<usize>,
     profiles: Vec<oryn_core::services::remote::profile::RemoteProfile>,
     clipboard: Option<(oryn_core::batch::BatchKind, Vec<PathBuf>)>,
+    pub(crate) drag_out: Option<drag_out::SystemDrag>,
     journal: oryn_core::undo::Journal,
     info_task: Option<Task<()>>,
+    save_timer: Option<Task<()>>,
+    unsaved_window_place: bool,
     tabs: [Vec<Entity<FilePane>>; 2],
     tab_ix: [usize; 2],
     view: ViewMode,
@@ -106,6 +108,7 @@ pub struct Workspace {
     palette: Option<palette::CommandPalette>,
     settings: Settings,
     settings_open: Option<FocusHandle>,
+    settings_scroll: crate::scrollbar::Scroll,
     tool: Option<tool_sheet::ToolHost>,
     quick: Option<(Entity<crate::quick_view::QuickView>, Subscription)>,
     placeholder_for: SharedString,
@@ -126,6 +129,9 @@ pub struct Workspace {
     chrome: std::rc::Rc<dyn crate::chrome::WindowChrome>,
     drag_armed: bool,
     hold: Option<Task<()>>,
+    quitting: bool,
+    #[cfg(test)]
+    quit_asked: bool,
 }
 
 struct Place {
@@ -175,6 +181,23 @@ fn system_drive() -> Place {
     }
 }
 
+fn folder_title(title: SharedString) -> Stateful<Div> {
+    div()
+        .id("folder-title")
+        .debug_selector(|| "folder-title".into())
+        .role(Role::Heading)
+        .aria_label(title.clone())
+        .child(title)
+}
+
+fn crumb_link(i: usize, label: &str) -> Stateful<Div> {
+    div()
+        .id(("crumb", i))
+        .debug_selector(move || format!("crumb-{i}"))
+        .role(Role::Link)
+        .aria_label(label.to_string())
+}
+
 fn crumbs(path: &Path, home: &Path, root_label: &str) -> Vec<(String, PathBuf)> {
     use std::path::Component;
     let mut out = Vec::new();
@@ -200,6 +223,29 @@ fn crumbs(path: &Path, home: &Path, root_label: &str) -> Vec<(String, PathBuf)> 
         }
     }
     out
+}
+
+pub(crate) fn drive_text(i: usize, v: &Volume, os: Os) -> Div {
+    let (name, letter) = volume_label_parts(v, os);
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .debug_selector(move || format!("drive-name-{i}"))
+                .child(name),
+        )
+        .when(!letter.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .debug_selector(move || format!("drive-letter-{i}"))
+                    .child(letter),
+            )
+        })
 }
 
 fn disk_usage(space: DiskSpace, p: &Palette) -> Div {
@@ -291,6 +337,24 @@ impl Workspace {
         let focus = l.read(cx).focus.clone();
         window.focus(&focus, cx);
         let check = settings.check_updates;
+        cx.observe_window_bounds(window, |this, window, cx| {
+            let last = this.settings.window.clone();
+            this.settings.window = crate::window_place::place_of(window, cx).or(last);
+            this.unsaved_window_place = true;
+            this.save_timer = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(500))
+                    .await;
+                this.update(cx, |this, _| this.flush_window_place()).ok();
+            }));
+        })
+        .detach();
+        cx.on_app_quit(|this, _| {
+            this.flush_window_place();
+            async {}
+        })
+        .detach();
+        cx.on_release(|this, _| this.flush_window_place()).detach();
         let mut this = Self {
             favorites: oryn_core::favorites::Favorites::load(&home_dir()),
             bookmarks: oryn_core::bookmarks::Bookmarks::load(),
@@ -298,8 +362,11 @@ impl Workspace {
             picked_search: None,
             profiles: oryn_core::services::remote::profile::load_profiles().unwrap_or_default(),
             clipboard: None,
+            drag_out: drag_out::system_drag(),
             journal: Default::default(),
             info_task: None,
+            save_timer: None,
+            unsaved_window_place: false,
             tabs: [vec![l], vec![r]],
             tab_ix: [0, 0],
             view,
@@ -327,6 +394,7 @@ impl Workspace {
             palette: None,
             settings,
             settings_open: None,
+            settings_scroll: Default::default(),
             tool: None,
             quick: None,
             placeholder_for: SharedString::default(),
@@ -347,11 +415,20 @@ impl Workspace {
             chrome: std::rc::Rc::new(crate::chrome::NativeChrome::for_platform()),
             drag_armed: false,
             hold: None,
+            quitting: false,
+            #[cfg(test)]
+            quit_asked: false,
         };
         if std::env::var_os("ORYN_NO_WATCH").is_none() {
             this.watch = Some(Self::start_watch(cx));
             this._volumes_task = Some(Self::start_volumes(cx));
         }
+        let closing = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            closing
+                .update(cx, |ws, cx| ws.close_requested(window, cx))
+                .unwrap_or(true)
+        });
         this.restore_pinned(window, cx);
         if this.settings.start_on_home {
             this.open_tool(ToolKind::Home, window, cx);
@@ -422,6 +499,11 @@ impl Workspace {
         &self.tabs[side][self.tab_ix[side]]
     }
 
+    #[cfg(test)]
+    pub fn active_for_test(&self) -> usize {
+        self.active
+    }
+
     fn active_pane(&self) -> &Entity<FilePane> {
         self.pane(self.active)
     }
@@ -466,6 +548,39 @@ impl Workspace {
         self.tabs[side].push(pane);
         self.tab_ix[side] = self.tabs[side].len() - 1;
         self.focus_pane(side, window, cx);
+    }
+
+    fn open_beside(
+        &mut self,
+        side: usize,
+        paths: Vec<PathBuf>,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let first = (self.tab_ix[side] + 1).max(self.pinned_count(side, cx));
+        for (n, path) in paths.into_iter().enumerate() {
+            let pane = self.build_tab(side, path, window, cx);
+            self.tabs[side].insert(first + n, pane);
+        }
+        if activate {
+            self.tab_ix[side] = first;
+            self.focus_pane(side, window, cx);
+        }
+    }
+
+    fn open_in_new_tab(&mut self, _: &OpenInNewTab, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.active;
+        let paths = self.active_pane().read(cx).folder_targets();
+        self.open_beside(side, paths, true, window, cx);
+    }
+
+    fn open_background_tab(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let side = self.active;
+        self.open_beside(side, vec![path], false, window, cx);
     }
 
     fn reopen_closed_tab(
@@ -694,6 +809,16 @@ impl Workspace {
         self.focus_pane(self.active, window, cx);
     }
 
+    fn navigate_history(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_pane(window, cx, |p, cx| {
+            if forward {
+                p.go_forward(cx)
+            } else {
+                p.go_back(cx)
+            }
+        });
+    }
+
     fn section_header(
         &self,
         key: &'static str,
@@ -760,6 +885,18 @@ impl Workspace {
             })
     }
 
+    fn drop_in_folder(
+        &mut self,
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if dir.is_dir() {
+            self.drop_paths(paths, dir, window, cx);
+        }
+    }
+
     fn sidebar_item(
         id: impl Into<ElementId>,
         label: SharedString,
@@ -767,10 +904,22 @@ impl Workspace {
         selected: bool,
         p: &Palette,
     ) -> Stateful<Div> {
+        let text = div().flex_1().min_w_0().truncate().child(label.clone());
+        Self::sidebar_row(id, label, lead, text, selected, p)
+    }
+
+    fn sidebar_row(
+        id: impl Into<ElementId>,
+        label: SharedString,
+        lead: AnyElement,
+        text: Div,
+        selected: bool,
+        p: &Palette,
+    ) -> Stateful<Div> {
         div()
             .id(id)
             .role(Role::Link)
-            .aria_label(label.clone())
+            .aria_label(label)
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -787,7 +936,7 @@ impl Workspace {
             .when(!selected, |d| d.hover(|s| s.bg(white_alpha(0.05))))
             .cursor_pointer()
             .child(lead)
-            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(text)
     }
 
     fn volume_rows(&self, current: &Path, p: &Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -797,12 +946,14 @@ impl Workspace {
             .enumerate()
             .flat_map(|(i, v)| {
                 let target = v.mount.clone();
+                let middle = v.mount.clone();
                 let menu_for = v.mount.clone();
                 let eject_for = v.mount.clone();
-                let row = Self::sidebar_item(
+                let row = Self::sidebar_row(
                     ("drive", i),
                     volume_label(v, os).into(),
                     icon(volume_icon(v), 16.0, p.accent).into_any_element(),
+                    drive_text(i, v, os),
                     current == v.mount,
                     p,
                 )
@@ -810,6 +961,11 @@ impl Workspace {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.go_to(target.clone(), window, cx)),
                 )
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.is_middle_click() {
+                        this.open_background_tab(middle.clone(), window, cx);
+                    }
+                }))
                 .when(ejectable(v), |row| {
                     row.on_mouse_down(
                         MouseButton::Right,
@@ -836,6 +992,7 @@ impl Workspace {
                             .child(icon("eject", 13.0, p.text_muted)),
                     )
                 });
+                let row = file_drop_target(row, v.mount.clone(), cx, Self::drop_in_folder);
                 let space = DiskSpace {
                     total: v.total,
                     free: v.free,
@@ -846,6 +1003,12 @@ impl Workspace {
                 ]
             })
             .collect()
+    }
+
+    fn flush_window_place(&mut self) {
+        if std::mem::take(&mut self.unsaved_window_place) {
+            self.settings.save();
+        }
     }
 
     fn start_volumes(cx: &mut Context<Self>) -> Task<()> {
@@ -884,8 +1047,9 @@ impl Workspace {
                 let (label, icon_name) = fav_look(path, &home);
                 let target = path.clone();
                 let gone = path.clone();
+                let middle = path.clone();
                 let group = SharedString::from(format!("fav-group-{i}"));
-                Self::sidebar_item(
+                let item = Self::sidebar_item(
                     ("fav", i),
                     label.into(),
                     icon(icon_name, 16.0, p.text_sidebar).into_any_element(),
@@ -897,6 +1061,11 @@ impl Workspace {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.go_to(target.clone(), window, cx)),
                 )
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.is_middle_click() {
+                        this.open_background_tab(middle.clone(), window, cx);
+                    }
+                }))
                 .child(
                     div()
                         .id(("fav-remove", i))
@@ -918,8 +1087,8 @@ impl Workspace {
                             this.remove_favorite(&gone, cx);
                         }))
                         .child("\u{00d7}"),
-                )
-                .into_any_element()
+                );
+                file_drop_target(item, path.clone(), cx, Self::drop_in_folder).into_any_element()
             })
             .collect();
         let bookmark_hint = if cfg!(target_os = "macos") {
@@ -937,7 +1106,7 @@ impl Workspace {
                 let rename_group = group.clone();
                 let remove_group = group.clone();
                 let exists = b.dir.is_dir();
-                Self::sidebar_item(
+                let item = Self::sidebar_item(
                     ("bookmark", i),
                     b.name.clone().into(),
                     icon("bookmark", 16.0, p.text_sidebar).into_any_element(),
@@ -948,6 +1117,11 @@ impl Workspace {
                 .group(group)
                 .when(!exists, |d| d.opacity(0.45))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_bookmark(i, window, cx)))
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                    if ev.is_middle_click() {
+                        this.open_bookmark_in_tab(i, window, cx);
+                    }
+                }))
                 .child(
                     div()
                         .id(("bookmark-rename", i))
@@ -990,7 +1164,12 @@ impl Workspace {
                             this.remove_bookmark(i, cx);
                         }))
                         .child("\u{00d7}"),
-                )
+                );
+                if b.item.is_none() || b.target().is_dir() {
+                    file_drop_target(item, b.target(), cx, Self::drop_in_folder)
+                } else {
+                    item
+                }
                 .into_any_element()
             })
             .collect();
@@ -1113,8 +1292,6 @@ impl Workspace {
             .child(
                 div()
                     .id("sidebar-scroll")
-                    .flex()
-                    .flex_col()
                     .flex_1()
                     .overflow_y_scroll()
                     .px(px(8.0))
@@ -1380,17 +1557,13 @@ impl Workspace {
                 )
             })
             .child(
-                div()
-                    .id("folder-title")
-                    .debug_selector(|| "folder-title".into())
-                    .role(Role::Heading)
+                folder_title(title.clone())
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_size(px(18.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(p.text_strong)
-                    .child(title.clone()),
+                    .text_color(p.text_strong),
             )
             .child(self.render_tabs(p, cx))
             .when_some(self.update.clone(), |d, rel| {
@@ -1566,6 +1739,11 @@ impl Workspace {
                         .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
                 })
                 .on_click(cx.listener(move |this, _, w, cx| this.select_tab(side, ix, w, cx)))
+                .on_aux_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
+                    if ev.is_middle_click() {
+                        this.close_tab_at(side, ix, w, cx);
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, e: &MouseDownEvent, w, cx| {
@@ -1801,10 +1979,7 @@ impl Workspace {
                 let armed = armed_target.as_deref() == Some(target.as_path());
                 let watch = target.clone();
                 out.push(
-                    div()
-                        .id(("crumb", i))
-                        .debug_selector(move || format!("crumb-{i}"))
-                        .role(Role::Link)
+                    crumb_link(i, &label)
                         .relative()
                         .px(px(6.0))
                         .py(px(2.0))
@@ -1942,16 +2117,12 @@ impl Workspace {
             notice.to_string()
         } else if n > 0 {
             format!("{n} of {total} selected ({}){note}", fmt_size(Some(bytes)))
-        } else if let Some(all) = pane.type_filter_total() {
-            format!(
-                "{total} of {all} items \u{2014} {}{note}",
-                fmt_size(Some(total_bytes))
-            )
         } else {
-            format!(
-                "{total} items \u{2014} {}{note}",
-                fmt_size(Some(total_bytes))
-            )
+            let count = match pane.type_filter_total() {
+                Some(all) if all != 1 => format!("{total} of {all} items"),
+                _ => plural(total, "item"),
+            };
+            format!("{count} \u{2014} {}{note}", fmt_size(Some(total_bytes)))
         }
     }
 
@@ -1970,10 +2141,19 @@ impl Workspace {
             .bg(p.bg)
             .text_size(px(11.5))
             .text_color(p.text_muted)
-            .child(div().flex_1().child(left))
+            .child(
+                div().flex_1().min_w_0().child(
+                    div()
+                        .truncate()
+                        .debug_selector(|| "status-left".into())
+                        .child(left),
+                ),
+            )
             .child(
                 div()
                     .id("status-term")
+                    .debug_selector(|| "status-term".into())
+                    .flex_none()
                     .role(Role::Button)
                     .aria_label("Toggle terminal")
                     .flex()
@@ -2003,7 +2183,12 @@ impl Workspace {
                     .justify_end()
                     .min_w_0()
                     .text_color(p.text_dim)
-                    .child(div().truncate().child(path)),
+                    .child(
+                        div()
+                            .truncate()
+                            .debug_selector(|| "status-path".into())
+                            .child(path),
+                    ),
             )
     }
 }
@@ -2040,6 +2225,15 @@ impl Workspace {
             .role(Role::Application)
             .aria_label("Oryn")
             .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.end_spring(cx)))
+            .on_drag_move::<DragItem>(cx.listener(Self::drag_left_window))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _: &MouseDownEvent, w, cx| this.navigate_history(false, w, cx)),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _: &MouseDownEvent, w, cx| this.navigate_history(true, w, cx)),
+            )
             .on_action(cx.listener(Self::switch_pane))
             .on_action(cx.listener(Self::toggle_panes))
             .on_action(
@@ -2061,6 +2255,7 @@ impl Workspace {
                 cx.listener(|this, _: &ViewColumns, w, cx| this.set_view(ViewMode::Columns, w, cx)),
             )
             .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::open_in_new_tab))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::close_other_tabs))
             .on_action(cx.listener(Self::close_tabs_to_the_right))
@@ -2158,7 +2353,7 @@ impl Workspace {
             .on_action(
                 cx.listener(|this, _: &ShowSftp, w, cx| this.open_tool(ToolKind::Sftp, w, cx)),
             )
-            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.quit()))
+            .on_action(cx.listener(|this, _: &Quit, w, cx| this.request_quit(w, cx)))
             .on_action(cx.listener(Self::add_favorite))
             .on_action(cx.listener(Self::add_bookmark))
             .on_action(cx.listener(Self::rename_saved_search))
@@ -2244,8 +2439,32 @@ impl Workspace {
             .children(self.render_settings(&p, cx))
             .children(self.render_tool(&p, cx))
             .children(self.render_quick(cx))
-            .children(self.render_menu(&p, cx))
+            .children(self.render_menu(&p, window, cx))
             .children(self.render_dialog(&p, cx))
+    }
+}
+
+#[cfg(test)]
+mod spoken_name_tests {
+    use super::{crumb_link, folder_title};
+    use gpui_kit::{Div, Element, Role, Stateful};
+
+    fn spoken(element: Stateful<Div>) -> Option<String> {
+        let mut node = accesskit::Node::new(element.a11y_role().unwrap_or(Role::Unknown));
+        element.write_a11y_info(&mut node);
+        node.label().map(str::to_string)
+    }
+
+    #[test]
+    fn a_path_part_is_read_by_its_text() {
+        let name = spoken(crumb_link(2, "Documents"));
+        assert_eq!(name.as_deref(), Some("Documents"));
+    }
+
+    #[test]
+    fn the_folder_title_is_read_by_the_folder_name() {
+        let name = spoken(folder_title("Projects".into()));
+        assert_eq!(name.as_deref(), Some("Projects"));
     }
 }
 

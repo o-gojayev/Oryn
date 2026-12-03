@@ -19,10 +19,6 @@ fn name_label(path: &Path) -> String {
         .into_owned()
 }
 
-pub(crate) fn offered_files(path: &Path) -> ExternalDragPayload {
-    ExternalDragPayload::Files(FileDragPaths::new([(path.to_path_buf(), path.is_dir())]))
-}
-
 fn count_text(n: usize) -> String {
     if n == 1 {
         "1 item".into()
@@ -167,7 +163,7 @@ impl Workspace {
                     this.shelf_add(item.paths(), cx);
                 }))
                 .on_drop(cx.listener(|this, ext: &ExternalPaths, _, cx| {
-                    this.shelf_add(ext.paths().to_vec(), cx);
+                    this.shelf_add(crate::pane::dropped_files(ext, cx), cx);
                 }))
                 .child(
                     div()
@@ -256,7 +252,6 @@ impl Workspace {
         let drag = DragItem::of(path, is_dir);
         let remove_path = path.to_path_buf();
         let reveal_path = path.to_path_buf();
-        let out_dragged = path.to_path_buf();
         div()
             .id(("shelf-row", i))
             .debug_selector(move || format!("shelf-row-{i}"))
@@ -269,7 +264,7 @@ impl Workspace {
             .hover(|s| s.bg(white_alpha(0.05)))
             .when(missing, |d| d.opacity(0.7))
             .on_drag(drag, crate::pane::FilePane::drag_preview)
-            .external_drag_payload(move |_: &DragItem, _, _| Some(offered_files(&out_dragged)))
+            .external_drag_payload(|item: &DragItem, _, _| item.offered())
             .child(file_icon(&name, is_dir, false, p))
             .child(
                 div()

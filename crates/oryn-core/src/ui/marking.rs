@@ -35,6 +35,14 @@ impl RangeMarker {
         self.anchor
     }
 
+    pub fn move_anchor(&mut self, anchor: Option<usize>) {
+        self.anchor = anchor;
+    }
+
+    pub fn retain<E: Entry>(&mut self, items: &[E]) {
+        self.base.retain(items);
+    }
+
     pub fn reset(&mut self) {
         self.anchor = None;
         self.base = Selection::default();
