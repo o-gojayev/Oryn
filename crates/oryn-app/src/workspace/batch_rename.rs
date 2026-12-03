@@ -10,8 +10,10 @@ use oryn_core::format::plural;
 use oryn_core::ui::rename::{
     CaseTransform, Day, MultiRename as Options, NumberPosition, apply_plan, plan,
 };
+use oryn_core::undo::Change;
 
 use super::Workspace;
+use super::jobs::items;
 use crate::actions::*;
 use crate::theme::{Palette, black_alpha, hex, white_alpha, with_alpha};
 
@@ -127,6 +129,30 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub fn set_batch_rule_for_test(
+        &mut self,
+        find: &str,
+        replace: &str,
+        regex: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let b = self.batch.as_mut().expect("batch rename is open");
+        b.regex = regex;
+        let (f, r) = (b.find.clone(), b.replace.clone());
+        f.update(cx, |s, cx| s.set_value(find.to_string(), window, cx));
+        r.update(cx, |s, cx| s.set_value(replace.to_string(), window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn batch_error_for_test(&self) -> Option<String> {
+        self.batch
+            .as_ref()
+            .and_then(|b| b.error.as_ref())
+            .map(|e| e.to_string())
+    }
+
     fn close_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.batch = None;
         self.focus_pane(self.active, window, cx);
@@ -137,8 +163,15 @@ impl Workspace {
             return;
         };
         let planned = plan(&b.names, &b.options(cx), Day::today(), &b.others);
-        match apply_plan(&b.dir, &planned) {
-            Ok(n) => {
+        let (renamed, error) = apply_plan(&b.dir, &planned);
+        match error {
+            None => {
+                let n = renamed.len();
+                let change = Change::renamed(&b.dir, &renamed);
+                self.record_changes(
+                    format!("Batch Rename of {}", items(n)),
+                    change.into_iter().collect(),
+                );
                 let focus = planned.first().map(|p| p.new.clone());
                 self.close_batch(window, cx);
                 self.active_pane()
@@ -149,7 +182,12 @@ impl Workspace {
                     p.report(format!("Renamed {}.", plural(n, "item")), cx)
                 });
             }
-            Err(e) => {
+            Some(e) => {
+                let moves: Vec<(PathBuf, PathBuf)> = renamed
+                    .iter()
+                    .map(|(old, new)| (b.dir.join(old), b.dir.join(new)))
+                    .collect();
+                self.tags_follow(&moves);
                 if let Some(b) = &mut self.batch {
                     b.error = Some(e.into());
                 }
@@ -355,6 +393,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("batch-dialog")
+                        .debug_selector(|| "batch-dialog".to_string())
                         .role(Role::Dialog)
                         .aria_label("Batch rename")
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -472,21 +511,29 @@ impl Workspace {
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
+                                        .whitespace_normal()
+                                        .debug_selector(|| "batch-status".to_string())
                                         .text_size(px(12.0))
                                         .text_color(if problems > 0 || b.error.is_some() {
                                             hex(0xff6961)
                                         } else {
                                             p.text_muted
                                         })
-                                        .debug_selector({
-                                            let status = status.clone();
-                                            move || format!("batch-status-{status}")
-                                        })
-                                        .child(status),
+                                        .child(
+                                            div()
+                                                .debug_selector({
+                                                    let status = status.clone();
+                                                    move || format!("batch-status-{status}")
+                                                })
+                                                .child(status),
+                                        ),
                                 )
                                 .child(
                                     div()
                                         .id("batch-cancel")
+                                        .debug_selector(|| "batch-cancel".to_string())
+                                        .flex_none()
                                         .role(Role::Button)
                                         .aria_label("Cancel")
                                         .px(px(16.0))
@@ -509,7 +556,8 @@ impl Workspace {
                                 .child(
                                     div()
                                         .id("batch-apply")
-                                        .debug_selector(|| "batch-apply".into())
+                                        .debug_selector(|| "batch-apply".to_string())
+                                        .flex_none()
                                         .role(Role::Button)
                                         .aria_label("Rename")
                                         .px(px(16.0))
@@ -542,5 +590,28 @@ impl Workspace {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+impl Workspace {
+    pub fn batch_is_open(&self) -> bool {
+        self.batch.is_some()
+    }
+
+    pub fn batch_new_names_for_test(&self, cx: &App) -> Vec<String> {
+        let b = self.batch.as_ref().expect("batch rename is open");
+        plan(&b.names, &b.options(cx), Day::today(), &b.others)
+            .into_iter()
+            .map(|p| p.new)
+            .collect()
+    }
+
+    pub fn batch_problems_for_test(&self, cx: &App) -> Vec<&'static str> {
+        let b = self.batch.as_ref().expect("batch rename is open");
+        plan(&b.names, &b.options(cx), Day::today(), &b.others)
+            .iter()
+            .filter_map(|p| p.problem)
+            .collect()
     }
 }
