@@ -52,7 +52,7 @@ fn the_settings_dialog_is_780_tall_at_100_percent_in_a_large_window(cx: &mut Tes
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, _ws) = open(cx, &a, &b);
-    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(900.0)));
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1100.0)));
     send(cx, window, crate::actions::OpenSettings);
     let mut heights = Vec::new();
     for sel in SECTIONS {
