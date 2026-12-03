@@ -30,12 +30,20 @@ enum Toggle {
     Length,
 }
 
+pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
+    "List files and folders whose names start with a dot, and those with the Windows Hidden attribute."
+} else if cfg!(target_os = "macos") {
+    "List files and folders whose names start with a dot, and those with the macOS hidden flag."
+} else {
+    "List files and folders whose names start with a dot."
+};
+
 const TOGGLES: [(Toggle, &str, &str, &str); 13] = [
     (
         Toggle::ShowHidden,
         "settings-hidden",
         "Show hidden files",
-        "List files and folders whose names start with a dot.",
+        HIDDEN_HELP,
     ),
     (
         Toggle::TypeChips,
@@ -439,6 +447,7 @@ impl Workspace {
                     .child(
                         div()
                             .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
@@ -450,6 +459,7 @@ impl Workspace {
                             )
                             .child(
                                 div()
+                                    .debug_selector(|| format!("{sel}-hint"))
                                     .text_size(px(11.5))
                                     .text_color(p.text_muted)
                                     .child(*hint),
@@ -457,6 +467,7 @@ impl Workspace {
                     )
                     .child(
                         div()
+                            .flex_none()
                             .w(px(36.0))
                             .h(px(20.0))
                             .p(px(2.0))

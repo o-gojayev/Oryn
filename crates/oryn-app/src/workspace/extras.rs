@@ -702,6 +702,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn dialog_input_for_test(&self) -> Entity<gpui_kit::component::input::InputState> {
+        self.dialog_input.clone()
+    }
+
+    #[cfg(test)]
     pub fn dialog_input_value(&self, cx: &App) -> String {
         self.dialog_input.read(cx).value().to_string()
     }
@@ -756,6 +761,14 @@ impl Workspace {
     #[cfg(test)]
     pub fn stats_tool(&self) -> Option<Entity<crate::tools::stats::StatsTool>> {
         self.tool.as_ref()?.stats()
+    }
+
+    #[cfg(test)]
+    pub fn terminal_text(&self, cx: &gpui_kit::App) -> String {
+        self.terminal
+            .as_ref()
+            .map(|t| t.read(cx).text())
+            .unwrap_or_default()
     }
 
     #[cfg(test)]
