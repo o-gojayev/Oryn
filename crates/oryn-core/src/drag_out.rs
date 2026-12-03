@@ -3,7 +3,23 @@ use std::path::PathBuf;
 #[cfg(windows)]
 mod shell;
 
-pub type Launcher = fn(&[PathBuf]) -> bool;
+pub type Launcher = fn(&[PathBuf]) -> Outcome;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Refused,
+    Cancelled,
+    Dropped,
+}
+
+#[cfg(any(windows, test))]
+fn from_drop_effect(effect: u32) -> Outcome {
+    if effect == 0 {
+        Outcome::Cancelled
+    } else {
+        Outcome::Dropped
+    }
+}
 
 pub fn offerable(paths: &[PathBuf]) -> Vec<PathBuf> {
     paths
@@ -56,6 +72,17 @@ mod tests {
     #[test]
     fn nothing_selected_offers_nothing() {
         assert!(offerable(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_drag_that_ended_with_no_effect_was_cancelled() {
+        assert_eq!(from_drop_effect(0), Outcome::Cancelled);
+    }
+
+    #[test]
+    fn a_drag_that_ended_with_an_effect_was_dropped() {
+        assert_eq!(from_drop_effect(1), Outcome::Dropped);
+        assert_eq!(from_drop_effect(3), Outcome::Dropped);
     }
 
     #[test]

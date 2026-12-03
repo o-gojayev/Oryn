@@ -436,9 +436,6 @@ mod tests {
         let upper = dir.path().join("A.TXT");
         fs::write(&file, "hello").unwrap();
         fs::hard_link(&file, &link).unwrap();
-        if !upper.exists() {
-            return;
-        }
 
         rename(file.to_str().unwrap(), upper.to_str().unwrap()).unwrap();
         assert_eq!(listed(dir.path()), ["A.TXT", "b.txt"]);
@@ -488,9 +485,6 @@ mod tests {
         let file = dir.path().join("a.txt");
         let upper = dir.path().join("A.TXT");
         fs::write(&file, "hello").unwrap();
-        if !upper.exists() {
-            return;
-        }
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o300)).unwrap();
         let result = rename(file.to_str().unwrap(), upper.to_str().unwrap());
         fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
@@ -506,9 +500,6 @@ mod tests {
         let decomposed = dir.path().join("e\u{301}.txt");
         let composed = dir.path().join("\u{e9}.txt");
         fs::write(&decomposed, "hello").unwrap();
-        if !composed.exists() {
-            return;
-        }
 
         rename(decomposed.to_str().unwrap(), composed.to_str().unwrap()).unwrap();
         assert_eq!(listed(dir.path()), ["\u{e9}.txt"]);

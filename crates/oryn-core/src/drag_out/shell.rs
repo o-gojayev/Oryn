@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use super::{from_drop_effect, Outcome};
 use windows::core::HSTRING;
 use windows::Win32::System::Com::IDataObject;
 use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK};
@@ -38,17 +39,20 @@ fn data_object(pidls: &Pidls) -> Option<IDataObject> {
     unsafe { items.BindToHandler(None, &BHID_DataObject) }.ok()
 }
 
-pub(super) fn start(paths: &[PathBuf]) -> bool {
+pub(super) fn start(paths: &[PathBuf]) -> Outcome {
     let pidls = parse_all(paths);
     if pidls.0.is_empty() {
-        return false;
+        return Outcome::Refused;
     }
     let Some(data) = data_object(&pidls) else {
-        return false;
+        return Outcome::Refused;
     };
-    unsafe {
+    let effect = unsafe {
         let _ = ReleaseCapture();
         SHDoDragDrop(None, &data, None, DROPEFFECT_COPY | DROPEFFECT_LINK)
+    };
+    match effect {
+        Ok(effect) => from_drop_effect(effect.0),
+        Err(_) => Outcome::Refused,
     }
-    .is_ok()
 }

@@ -59,6 +59,13 @@ fn keys(cx: &mut TestAppContext, window: AnyWindowHandle, keystrokes: &str) {
     v.run_until_parked();
 }
 
+fn scroll_to(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
+    keys(cx, window, "home");
+    while bounds_of(cx, window, sel).bottom() > bounds_of(cx, window, "settings-body").bottom() {
+        keys(cx, window, "down");
+    }
+}
+
 #[gpui_kit::test]
 fn the_whole_last_row_shows_above_the_footer_at_every_scale_and_window_size(
     cx: &mut TestAppContext,
@@ -67,10 +74,14 @@ fn the_whole_last_row_shows_above_the_footer_at_every_scale_and_window_size(
     for (width, height) in WINDOWS {
         let (_tmp, window) = open_settings(cx, width, height);
         for percent in SCALES {
-            click(
-                cx,
-                window,
-                Box::leak(format!("settings-scale-{percent}").into_boxed_str()),
+            let choice: &'static str =
+                Box::leak(format!("settings-scale-{percent}").into_boxed_str());
+            scroll_to(cx, window, choice);
+            click(cx, window, choice);
+            assert_eq!(
+                crate::scale::px(100.0),
+                gpui_kit::px(f32::from(percent)),
+                "{width}x{height}"
             );
             scroll_body(cx, window, -500.0);
             let body = bounds_of(cx, window, "settings-body");
@@ -305,5 +316,30 @@ fn settings_open_at_the_top_each_time(cx: &mut TestAppContext) {
     assert!(scrolled(cx, window) > 0.0);
     click(cx, window, "btn-settings-done");
     send(cx, window, crate::actions::OpenSettings);
+    assert_eq!(scrolled(cx, window), 0.0);
+}
+
+#[gpui_kit::test]
+fn a_scroll_bar_that_went_away_during_a_drag_needs_a_new_press(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, window) = open_settings(cx, 900.0, 560.0);
+    let start = grip(cx, window);
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    v.simulate_resize(size(px(1440.0), px(2600.0)));
+    v.run_until_parked();
+    assert!(thumbs(cx, window).is_empty());
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+    v.simulate_resize(size(px(900.0), px(560.0)));
+    v.run_until_parked();
+    only_thumb(cx, window);
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_mouse_move(
+        start + point(px(-200.0), px(80.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    v.run_until_parked();
     assert_eq!(scrolled(cx, window), 0.0);
 }

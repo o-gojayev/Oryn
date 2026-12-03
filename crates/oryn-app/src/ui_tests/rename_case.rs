@@ -142,9 +142,6 @@ fn a_case_only_rename_works_next_to_a_hard_link_of_the_file(cx: &mut TestAppCont
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::hard_link(a.join("notes.txt"), a.join("twin.txt")).unwrap();
-    if !a.join("NOTES.TXT").exists() {
-        return;
-    }
     let (window, ws) = open(cx, &a, &b);
     rename_to(cx, window, &ws, "notes.txt", "NOTES.TXT");
     assert_eq!(dialog_kind_of(cx, &ws), None);

@@ -35,10 +35,14 @@ impl Workspace {
         .detach();
     }
 
-    fn cancel_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cancel_spring(&mut self, cx: &mut Context<Self>) {
         for pane in self.each_pane() {
             pane.update(cx, |p, cx| p.spring_cancel(cx));
         }
+    }
+
+    fn cancel_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_spring(cx);
         cx.stop_active_drag(window);
     }
 
