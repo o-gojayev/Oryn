@@ -35,7 +35,7 @@ impl SafeRoot {
         let dir = self
             .dir
             .open_dir(Path::new(".").join(sanitize_rel(rel)?))
-            .with_context(|| format!("Failed to open {} in sandbox", rel.display()))?;
+            .context("Failed to open a folder in the sandbox")?;
         Ok(Self { dir, root })
     }
 
@@ -105,8 +105,8 @@ impl SafeRoot {
             Err(kind) => {
                 if kind == ErrorKind::AlreadyExists {
                     let _ = self.dir.remove_file(&rel);
-                } else if let Some(parent) = rel.parent() {
-                    self.create_dir_all(parent)?;
+                } else {
+                    self.create_dir_all(rel.parent().unwrap_or(Path::new("")))?;
                 }
                 open()
             }
