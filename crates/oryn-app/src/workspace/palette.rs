@@ -10,6 +10,7 @@ use oryn_core::recent::now_ms;
 use oryn_core::ui::arrange::fuzzy_score;
 
 use super::Workspace;
+use super::dialog::virtual_dir;
 use super::history_list::HistoryList;
 use crate::actions::*;
 use crate::icons::icon;
@@ -253,7 +254,10 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
 
 pub(super) fn expand(raw: &str) -> Option<PathBuf> {
     let raw = raw.trim();
-    if let Some(rest) = raw.strip_prefix('~') {
+    if let Some(rest) = raw
+        .strip_prefix('~')
+        .filter(|rest| rest.is_empty() || rest.starts_with(['/', '\\']))
+    {
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
         return Some(PathBuf::from(home).join(rest.trim_start_matches(['/', '\\'])));
     }
@@ -464,9 +468,15 @@ impl Workspace {
         }
         let query = p.input.read(cx).value().to_string();
         if let Some(path) = expand(&query) {
-            if path.is_dir() {
-                self.close_palette(window, cx);
+            self.close_palette(window, cx);
+            if path.is_dir() || oryn_core::vfs::is_archive_file(&path) || virtual_dir(&path) {
                 self.go_to(path, window, cx);
+            } else if path.is_file() {
+                self.active_pane()
+                    .clone()
+                    .update(cx, |p, cx| p.reveal(&path, cx));
+            } else {
+                self.notify_active("That folder doesn't exist.".into(), cx);
             }
             return;
         }
@@ -811,6 +821,9 @@ mod tests {
         assert!(expand("relative/path").is_none());
         if std::env::var_os("HOME").is_some() {
             assert!(expand("~/x").unwrap().ends_with("x"));
+            assert!(expand("~").is_some());
+            assert!(expand("~backup").is_none());
+            assert!(expand("~backup/x").is_none());
         }
     }
 }

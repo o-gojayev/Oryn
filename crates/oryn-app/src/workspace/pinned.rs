@@ -62,7 +62,7 @@ impl Workspace {
         if !self.is_pinned(side, ix, cx) {
             return;
         }
-        let to = self.pinned_count(side, cx) - 1;
+        let to = self.pinned_count(side, cx).saturating_sub(1);
         self.tabs[side][ix].update(cx, |p, _| p.pinned = None);
         self.move_tab(side, ix, to);
         self.save_pinned(cx);

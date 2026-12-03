@@ -5517,3 +5517,10 @@ mod window_place;
 mod zip_dates;
 mod zip_junk;
 mod zip_modes;
+
+mod batch_flat;
+mod default_view;
+mod failed_open_history;
+mod palette_path;
+mod reopen_pinned;
+mod tilde_dest;
