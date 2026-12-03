@@ -2,6 +2,8 @@ use serde::Serialize;
 use std::fs;
 use std::path::Path;
 
+#[cfg(target_os = "macos")]
+mod clone;
 mod engine;
 pub mod sink;
 
