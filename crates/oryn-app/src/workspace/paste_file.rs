@@ -117,7 +117,9 @@ impl Workspace {
             self.clipboard = (!rest.is_empty()).then_some((BatchKind::Move, rest));
         }
         if let Some(rest) = shown.and_then(|files| left_of_cut(&files, cut, moved)) {
-            file_clipboard::clear();
+            if rest.is_empty() {
+                file_clipboard::clear();
+            }
             let _ = file_clipboard::publish(&rest, Effect::Move, &paths_text(&rest));
         }
     }

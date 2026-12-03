@@ -544,6 +544,45 @@ fn a_paste_of_a_part_of_a_cut_still_moving_starts_nothing(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn a_paste_of_another_file_of_the_cut_is_not_held_back(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.txt"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cut_elsewhere(cx, &[a.join("notes.txt"), a.join("other.txt")]);
+    let first = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    cut_elsewhere(cx, &[a.join("other.txt")]);
+    paste_on_other_pane(cx, window, &ws);
+    first.send(()).unwrap();
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt", "other.txt"]);
+}
+
+#[gpui_kit::test]
+fn a_busy_clipboard_keeps_the_whole_cut_when_only_a_part_moved(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.txt"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    install(refuse);
+    let both = [a.join("notes.txt"), a.join("other.txt")];
+    cut_elsewhere(cx, &both);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, MoveToOther);
+    dispatch_now(cx, window, ConfirmPrompt);
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt"]);
+    assert_eq!(clears(), 0);
+    assert_eq!(cut_on_clipboard(), Some(both.to_vec()));
+}
+
+#[gpui_kit::test]
 fn a_paste_of_a_cut_still_moving_from_oryn_starts_nothing(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
