@@ -1495,7 +1495,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_move_keeps_the_source_and_retry_moves_the_file() {
+    fn a_failed_move_keeps_only_the_failed_file_and_retry_moves_it() {
         let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
         fs::write(dst.join("folder/keep.txt"), "keep").unwrap();
         fs::create_dir_all(dst.join("folder/b.txt")).unwrap();
@@ -1509,7 +1509,11 @@ mod tests {
         assert_eq!(first.done, 0);
         assert_eq!(first.failed.len(), 1);
         assert!(first.changes.is_empty());
-        assert!(src.join("folder/a.txt").exists());
+        assert!(!src.join("folder/a.txt").exists());
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/a.txt")).unwrap(),
+            "data of a.txt"
+        );
         assert!(src.join("folder/b.txt").exists());
         fs::remove_dir(dst.join("folder/b.txt")).unwrap();
 
@@ -1624,7 +1628,7 @@ mod tests {
     }
 
     #[test]
-    fn a_move_that_fails_verify_does_not_delete_the_source() {
+    fn a_move_that_fails_verify_keeps_only_the_failed_file() {
         let (_tmp, src, dst) = flat(&["a.txt", "b.txt"]);
         fs::write(dst.join("folder/keep.txt"), "keep").unwrap();
         let p = Progress::default();
@@ -1643,7 +1647,11 @@ mod tests {
             fs::read_to_string(src.join("folder/a.txt")).unwrap(),
             "data of a.txt"
         );
-        assert!(src.join("folder/b.txt").exists());
+        assert!(!src.join("folder/b.txt").exists());
+        assert_eq!(
+            fs::read_to_string(dst.join("folder/b.txt")).unwrap(),
+            "data of b.txt"
+        );
     }
 
     #[test]

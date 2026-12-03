@@ -109,15 +109,6 @@ pub fn copy(
     TransferOut::from_engine(result).with_failures(failures)
 }
 
-fn remove_source(src: &Path) -> Result<(), CopyError> {
-    if src.is_dir() {
-        fs::remove_dir_all(src)?;
-    } else {
-        fs::remove_file(src)?;
-    }
-    Ok(())
-}
-
 pub fn move_path(
     sink: &dyn ProgressSink,
     src: &Path,
@@ -147,17 +138,9 @@ pub fn move_path(
         Err(_) => {}
     }
 
-    let (result, failures) = CopyEngine::new(sink, policy, src).run_detailed(src, dst);
-    let complete = |stats: &CopyStats| stats.is_complete() && failures.is_empty();
-    let result = result.and_then(|stats| {
-        if complete(&stats) {
-            remove_source(src)?;
-        }
-        Ok(stats)
-    });
-    let kept = matches!(&result, Ok(stats) if !complete(stats));
+    let (result, failures) = CopyEngine::new(sink, policy, src).run_move(src, dst);
     let mut out = TransferOut::from_engine(result).with_failures(failures);
-    if kept {
+    if out.ok && fs::symlink_metadata(src).is_ok() {
         out.src_kept = Some(true);
     }
     out
@@ -175,19 +158,6 @@ mod tests {
         assert!(control.is_aborted());
         control.reset();
         assert!(!control.is_aborted());
-    }
-
-    #[test]
-    fn a_finished_move_removes_a_file_or_a_folder_source() {
-        let tmp = tempfile::tempdir().unwrap();
-        let file = tmp.path().join("one.txt");
-        let dir = tmp.path().join("folder");
-        fs::write(&file, "x").unwrap();
-        fs::create_dir_all(dir.join("inner")).unwrap();
-        remove_source(&file).unwrap();
-        remove_source(&dir).unwrap();
-        assert!(!file.exists() && !dir.exists());
-        assert!(remove_source(&file).is_err());
     }
 
     #[test]
@@ -292,5 +262,95 @@ mod tests {
         assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "incoming-a");
         assert_eq!(fs::read_to_string(dst.join("b.txt")).unwrap(), "existing-b");
         assert!(src.join("b.txt").exists());
+    }
+
+    struct HookSink<F: Fn() + Send + Sync>(F);
+
+    impl<F: Fn() + Send + Sync> ProgressSink for HookSink<F> {
+        fn emit(&self, _: serde_json::Value) {}
+        fn is_aborted(&self) -> bool {
+            false
+        }
+        fn copied(&self, _: &Path) {
+            (self.0)()
+        }
+    }
+
+    #[test]
+    fn a_file_added_during_a_move_stays_in_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(dst.join("old.txt"), "old").unwrap();
+        fs::write(src.join("a.txt"), "a").unwrap();
+        let late = src.join("late.txt");
+        let sink = HookSink(|| fs::write(&late, "late").unwrap());
+
+        let out = move_path(&sink, &src, &dst, OverwritePolicy::Overwrite);
+
+        assert_eq!(fs::read_to_string(&late).unwrap(), "late");
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "a");
+        assert_eq!(out.src_kept, Some(true));
+        assert!(out.failures.iter().any(|f| f.src == late));
+    }
+
+    fn edit_after_copy(root: &Path, new_body: &str, new_mtime: i64) -> TransferOut {
+        let (src, dst) = (root.join("src"), root.join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(dst.join("old.txt"), "old").unwrap();
+        stamped(&src.join("a.txt"), "old", 1_000);
+        let file = src.join("a.txt");
+        let sink = HookSink(|| {
+            fs::write(&file, new_body).unwrap();
+            filetime::set_file_mtime(&file, filetime::FileTime::from_unix_time(new_mtime, 0))
+                .unwrap();
+        });
+
+        let out = move_path(&sink, &src, &dst, OverwritePolicy::Overwrite);
+
+        assert_eq!(fs::read_to_string(&file).unwrap(), new_body);
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        assert_eq!(out.src_kept, Some(true));
+        assert!(out.failures.iter().any(|f| f.src == file));
+        out
+    }
+
+    #[test]
+    fn a_file_whose_size_changed_after_its_copy_stays_in_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        edit_after_copy(tmp.path(), "new text", 1_000);
+    }
+
+    #[test]
+    fn a_file_with_the_same_size_but_a_new_time_stays_in_the_source() {
+        let tmp = tempfile::tempdir().unwrap();
+        edit_after_copy(tmp.path(), "new", 2_000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_stays_in_the_source_and_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(dst.join("old.txt"), "old").unwrap();
+        fs::write(src.join("a.txt"), "a").unwrap();
+        let pipe = src.join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+
+        let out = move_path(&TransferControlSink, &src, &dst, OverwritePolicy::Overwrite);
+
+        assert!(fs::symlink_metadata(&pipe).is_ok());
+        assert!(!dst.join("pipe").exists());
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "a");
+        assert_eq!(out.src_kept, Some(true));
+        assert!(out.failures.iter().any(|f| f.src == pipe));
     }
 }
