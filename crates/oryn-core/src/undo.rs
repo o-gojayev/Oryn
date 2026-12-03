@@ -1,4 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
+use std::collections::HashSet;
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use crate::batch::Progress;
 use crate::links::{make_link, remove_link};
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
+use crate::ui::rename::{apply_plan, Planned};
 
 const LIMIT: usize = 200;
 
@@ -127,6 +129,34 @@ fn is_case_alias(from: &Path, to: &Path) -> bool {
         && !listed(from)
 }
 
+fn expect_all_free(dir: &Path, wanted: &[&str], leaving: &[&str]) -> Result<(), String> {
+    let exact: HashSet<&str> = leaving.iter().copied().collect();
+    let folded: HashSet<String> = leaving.iter().map(|name| name.to_lowercase()).collect();
+    let listed: HashSet<String> = open_dir(dir)?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    wanted.iter().try_for_each(|name| {
+        let alias = !listed.contains(*name) && folded.contains(&name.to_lowercase());
+        match exact.contains(name) || alias {
+            true => Ok(()),
+            false => expect_free(&dir.join(name)),
+        }
+    })
+}
+
+fn rename_all(dir: &Path, pairs: Vec<(String, String)>) -> Result<(), String> {
+    let planned: Vec<Planned> = pairs
+        .into_iter()
+        .map(|(old, new)| Planned {
+            old,
+            new,
+            problem: None,
+        })
+        .collect();
+    apply_plan(dir, &planned).1.map_or(Ok(()), Err)
+}
+
 fn move_to(from: &Path, to: &Path, case_only: bool) -> Result<(), String> {
     if case_only {
         return fs::rename(from, to).map_err(|e| e.to_string());
@@ -211,6 +241,10 @@ pub enum Change {
         stamp: u64,
         case_only: bool,
     },
+    Renamed {
+        dir: PathBuf,
+        files: Vec<(String, String, u64)>,
+    },
     Copied {
         src: PathBuf,
         dst: PathBuf,
@@ -249,10 +283,34 @@ impl Change {
         })
     }
 
-    pub fn moved_pair(&self) -> Option<(PathBuf, PathBuf)> {
+    pub fn renamed(dir: &Path, pairs: &[(String, String)]) -> Option<Change> {
+        if pairs.is_empty() {
+            return None;
+        }
+        let files = pairs
+            .iter()
+            .map(|(old, new)| {
+                (
+                    old.clone(),
+                    new.clone(),
+                    stamp(&dir.join(new)).unwrap_or_default(),
+                )
+            })
+            .collect();
+        Some(Change::Renamed {
+            dir: dir.to_path_buf(),
+            files,
+        })
+    }
+
+    pub fn moved_pairs(&self) -> Vec<(PathBuf, PathBuf)> {
         match self {
-            Change::Moved { from, to, .. } => Some((from.clone(), to.clone())),
-            _ => None,
+            Change::Moved { from, to, .. } => vec![(from.clone(), to.clone())],
+            Change::Renamed { dir, files } => files
+                .iter()
+                .map(|(old, new, _)| (dir.join(old), dir.join(new)))
+                .collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -320,6 +378,14 @@ impl Change {
                 }
                 expect_free(from)
             }
+            Change::Renamed { dir, files } => {
+                for (_, new, stamp) in files {
+                    expect_stamp(&dir.join(new), *stamp)?;
+                }
+                let olds: Vec<&str> = files.iter().map(|(old, _, _)| old.as_str()).collect();
+                let news: Vec<&str> = files.iter().map(|(_, new, _)| new.as_str()).collect();
+                expect_all_free(dir, &olds, &news)
+            }
             Change::Copied { dst, dst_stamp, .. } => expect_stamp(dst, *dst_stamp),
             Change::Created { path, stamp, .. } => expect_stamp(path, *stamp),
             Change::Linked { link, stamp, .. } => expect_stamp(link, *stamp),
@@ -342,6 +408,16 @@ impl Change {
             } => {
                 move_to(to, from, *case_only)?;
                 *stamp = stamp_now(from)?;
+            }
+            Change::Renamed { dir, files } => {
+                let back: Vec<(String, String)> = files
+                    .iter()
+                    .map(|(old, new, _)| (new.clone(), old.clone()))
+                    .collect();
+                rename_all(dir, back)?;
+                for (old, _, now) in files.iter_mut() {
+                    *now = stamp(&dir.join(old)).unwrap_or_default();
+                }
             }
             Change::Copied { dst, .. } => remove(dst, false)?,
             Change::Created { path, .. } => remove(path, false)?,
@@ -367,6 +443,14 @@ impl Change {
     fn redo_check(&self) -> Result<(), String> {
         match self {
             Change::Moved { from, stamp, .. } => expect_stamp(from, *stamp),
+            Change::Renamed { dir, files } => {
+                for (old, _, stamp) in files {
+                    expect_stamp(&dir.join(old), *stamp)?;
+                }
+                let olds: Vec<&str> = files.iter().map(|(old, _, _)| old.as_str()).collect();
+                let news: Vec<&str> = files.iter().map(|(_, new, _)| new.as_str()).collect();
+                expect_all_free(dir, &news, &olds)
+            }
             Change::Copied {
                 src,
                 dst,
@@ -394,6 +478,16 @@ impl Change {
             } => {
                 move_to(from, to, *case_only)?;
                 *stamp = stamp_now(to)?;
+            }
+            Change::Renamed { dir, files } => {
+                let forward: Vec<(String, String)> = files
+                    .iter()
+                    .map(|(old, new, _)| (old.clone(), new.clone()))
+                    .collect();
+                rename_all(dir, forward)?;
+                for (_, new, now) in files.iter_mut() {
+                    *now = stamp(&dir.join(new)).unwrap_or_default();
+                }
             }
             Change::Copied {
                 src,
@@ -503,7 +597,7 @@ impl Journal {
             e.changes
                 .iter()
                 .rev()
-                .filter_map(Change::moved_pair)
+                .flat_map(Change::moved_pairs)
                 .map(|(from, to)| (to, from))
                 .collect()
         })
@@ -511,7 +605,7 @@ impl Journal {
 
     pub fn redo_moves(&self) -> Vec<(PathBuf, PathBuf)> {
         self.undone.last().map_or_else(Vec::new, |e| {
-            e.changes.iter().filter_map(Change::moved_pair).collect()
+            e.changes.iter().flat_map(Change::moved_pairs).collect()
         })
     }
 
@@ -1089,5 +1183,267 @@ mod tests {
         j.undo().unwrap();
         fs::remove_dir(&dir).unwrap();
         assert!(j.redo().unwrap_err().contains("Could not check"));
+    }
+
+    #[test]
+    fn a_rename_step_with_a_file_that_is_gone_is_still_a_step() {
+        let t = tmp();
+        fs::write(t.path().join("b"), "one").unwrap();
+        let pairs = [
+            ("a".to_string(), "b".to_string()),
+            ("c".to_string(), "d".to_string()),
+        ];
+        let change = Change::renamed(t.path(), &pairs).unwrap();
+        let (a, b, c, d) = (
+            t.path().join("a"),
+            t.path().join("b"),
+            t.path().join("c"),
+            t.path().join("d"),
+        );
+        assert_eq!(
+            change.moved_pairs(),
+            [(a.clone(), b.clone()), (c.clone(), d.clone())]
+        );
+        let mut j = Journal::default();
+        j.record("Batch Rename of 2 items", vec![change]);
+        let err = j.undo().unwrap_err();
+        assert!(err.starts_with("\u{201c}d\u{201d} was changed"), "{err}");
+        assert_eq!(names_sorted(t.path()), ["b"]);
+        assert_eq!(fs::read_to_string(&b).unwrap(), "one");
+        assert_eq!(j.undo_label(), Some("Batch Rename of 2 items"));
+    }
+
+    #[test]
+    fn a_batch_rename_of_300_files_undoes_a_move_up_and_a_case_change() {
+        let t = tmp();
+        for i in 1..=300 {
+            fs::write(t.path().join(format!("n{i:04}.txt")), i.to_string()).unwrap();
+        }
+        let planned = |list: Vec<(String, String)>| -> Vec<Planned> {
+            list.into_iter()
+                .map(|(old, new)| Planned {
+                    old,
+                    new,
+                    problem: None,
+                })
+                .collect()
+        };
+        let up = (1..=300)
+            .map(|i| (format!("n{i:04}.txt"), format!("n{:04}.txt", i + 1)))
+            .collect();
+        let done = apply_plan(t.path(), &planned(up)).0;
+        let moved = Change::renamed(t.path(), &done).unwrap();
+        let case = (2..=301)
+            .map(|i| (format!("n{i:04}.txt"), format!("N{i:04}.txt")))
+            .collect();
+        let done = apply_plan(t.path(), &planned(case)).0;
+        let cased = Change::renamed(t.path(), &done).unwrap();
+        let mut j = Journal::default();
+        j.record("Batch Rename of 300 items", vec![moved]);
+        j.record("Batch Rename of 300 items", vec![cased]);
+        j.undo().unwrap();
+        j.undo().unwrap();
+        let expected: Vec<String> = (1..=300).map(|i| format!("n{i:04}.txt")).collect();
+        assert_eq!(names_sorted(t.path()), expected);
+        assert_eq!(fs::read_to_string(t.path().join("n0001.txt")).unwrap(), "1");
+        assert_eq!(
+            fs::read_to_string(t.path().join("n0300.txt")).unwrap(),
+            "300"
+        );
+    }
+
+    fn names_sorted(dir: &Path) -> Vec<String> {
+        let mut names = listed_names(dir);
+        names.sort();
+        names
+    }
+
+    fn write_each(dir: &Path, names: &[&str]) {
+        for name in names {
+            fs::write(dir.join(name), name).unwrap();
+        }
+    }
+
+    fn batch(dir: &Path, list: &[(&str, &str)]) -> Change {
+        let planned: Vec<Planned> = list
+            .iter()
+            .map(|(old, new)| Planned {
+                old: old.to_string(),
+                new: new.to_string(),
+                problem: None,
+            })
+            .collect();
+        let done = apply_plan(dir, &planned).0;
+        Change::renamed(dir, &done).unwrap()
+    }
+
+    #[test]
+    fn a_batch_rename_undoes_and_redoes_in_one_step() {
+        let t = tmp();
+        write_each(t.path(), &["a.txt", "c.txt"]);
+        let mut j = Journal::default();
+        let change = batch(t.path(), &[("a.txt", "b.txt"), ("c.txt", "d.txt")]);
+        j.record("Batch Rename of 2 items", vec![change]);
+        assert_eq!(j.undo().unwrap(), "Undid Batch Rename of 2 items.");
+        assert_eq!(names_sorted(t.path()), ["a.txt", "c.txt"]);
+        assert_eq!(j.redo().unwrap(), "Redid Batch Rename of 2 items.");
+        assert_eq!(names_sorted(t.path()), ["b.txt", "d.txt"]);
+    }
+
+    #[test]
+    fn a_batch_rename_that_moves_names_up_by_one_undoes_and_redoes() {
+        let t = tmp();
+        write_each(t.path(), &["1", "2", "3"]);
+        let mut j = Journal::default();
+        let change = batch(t.path(), &[("1", "2"), ("2", "3"), ("3", "4")]);
+        j.record("Batch Rename of 3 items", vec![change]);
+        j.undo().unwrap();
+        assert_eq!(names_sorted(t.path()), ["1", "2", "3"]);
+        assert_eq!(fs::read_to_string(t.path().join("1")).unwrap(), "1");
+        j.redo().unwrap();
+        assert_eq!(names_sorted(t.path()), ["2", "3", "4"]);
+        assert_eq!(fs::read_to_string(t.path().join("2")).unwrap(), "1");
+    }
+
+    #[test]
+    fn a_batch_rename_that_swaps_two_names_undoes_and_redoes() {
+        let t = tmp();
+        write_each(t.path(), &["x.txt", "y.txt"]);
+        let mut j = Journal::default();
+        let change = batch(t.path(), &[("x.txt", "y.txt"), ("y.txt", "x.txt")]);
+        j.record("Batch Rename of 2 items", vec![change]);
+        assert_eq!(fs::read_to_string(t.path().join("y.txt")).unwrap(), "x.txt");
+        j.undo().unwrap();
+        assert_eq!(fs::read_to_string(t.path().join("x.txt")).unwrap(), "x.txt");
+        j.redo().unwrap();
+        assert_eq!(fs::read_to_string(t.path().join("y.txt")).unwrap(), "x.txt");
+        assert_eq!(names_sorted(t.path()), ["x.txt", "y.txt"]);
+    }
+
+    #[test]
+    fn a_batch_rename_of_upper_and_lower_case_only_undoes_and_redoes() {
+        let t = tmp();
+        write_each(t.path(), &["notes.txt"]);
+        let mut j = Journal::default();
+        let change = batch(t.path(), &[("notes.txt", "NOTES.txt")]);
+        j.record("Batch Rename of 1 item", vec![change]);
+        j.undo().unwrap();
+        assert_eq!(names_sorted(t.path()), ["notes.txt"]);
+        j.redo().unwrap();
+        assert_eq!(names_sorted(t.path()), ["NOTES.txt"]);
+    }
+
+    #[test]
+    fn a_batch_rename_undo_stops_when_a_new_name_was_edited() {
+        let t = tmp();
+        write_each(t.path(), &["a.txt", "c.txt"]);
+        let mut j = Journal::default();
+        let change = batch(t.path(), &[("a.txt", "b.txt"), ("c.txt", "d.txt")]);
+        j.record("Batch Rename of 2 items", vec![change]);
+        fs::write(t.path().join("d.txt"), "edited by hand").unwrap();
+        let err = j.undo().unwrap_err();
+        assert!(err.contains("d.txt") && err.contains("changed"), "{err}");
+        assert_eq!(names_sorted(t.path()), ["b.txt", "d.txt"]);
+        assert_eq!(
+            fs::read_to_string(t.path().join("d.txt")).unwrap(),
+            "edited by hand"
+        );
+        assert_eq!(j.undo_label(), Some("Batch Rename of 2 items"));
+    }
+
+    #[test]
+    fn a_batch_rename_undo_stops_when_a_new_name_was_removed() {
+        let t = tmp();
+        write_each(t.path(), &["a.txt", "c.txt"]);
+        let mut j = Journal::default();
+        let change = batch(t.path(), &[("a.txt", "b.txt"), ("c.txt", "d.txt")]);
+        j.record("Batch Rename of 2 items", vec![change]);
+        fs::remove_file(t.path().join("b.txt")).unwrap();
+        let err = j.undo().unwrap_err();
+        assert!(err.contains("b.txt") && err.contains("changed"), "{err}");
+        assert_eq!(names_sorted(t.path()), ["d.txt"]);
+    }
+
+    #[test]
+    fn a_batch_rename_undo_names_the_old_name_that_is_taken_and_changes_nothing() {
+        let t = tmp();
+        write_each(t.path(), &["1", "2", "3"]);
+        let mut j = Journal::default();
+        let change = batch(t.path(), &[("1", "2"), ("2", "3"), ("3", "4")]);
+        j.record("Batch Rename of 3 items", vec![change]);
+        fs::write(t.path().join("1"), "new").unwrap();
+        let err = j.undo().unwrap_err();
+        assert!(err.starts_with("\u{201c}1\u{201d} is in the way"), "{err}");
+        assert_eq!(names_sorted(t.path()), ["1", "2", "3", "4"]);
+        assert_eq!(fs::read_to_string(t.path().join("1")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(t.path().join("2")).unwrap(), "1");
+        assert_eq!(fs::read_to_string(t.path().join("4")).unwrap(), "3");
+    }
+
+    #[test]
+    fn a_batch_rename_redo_names_the_new_name_that_is_taken_and_changes_nothing() {
+        let t = tmp();
+        write_each(t.path(), &["a.txt", "c.txt"]);
+        let mut j = Journal::default();
+        let change = batch(t.path(), &[("a.txt", "b.txt"), ("c.txt", "d.txt")]);
+        j.record("Batch Rename of 2 items", vec![change]);
+        j.undo().unwrap();
+        fs::write(t.path().join("d.txt"), "taken").unwrap();
+        let err = j.redo().unwrap_err();
+        assert!(
+            err.starts_with("\u{201c}d.txt\u{201d} is in the way"),
+            "{err}"
+        );
+        assert_eq!(names_sorted(t.path()), ["a.txt", "c.txt", "d.txt"]);
+        assert_eq!(fs::read_to_string(t.path().join("d.txt")).unwrap(), "taken");
+        assert_eq!(j.redo_label(), Some("Batch Rename of 2 items"));
+    }
+
+    #[test]
+    fn a_batch_rename_keeps_a_folder_among_its_files() {
+        let t = tmp();
+        fs::create_dir(t.path().join("old")).unwrap();
+        fs::write(t.path().join("old/inner.txt"), "in").unwrap();
+        write_each(t.path(), &["x.txt"]);
+        let mut j = Journal::default();
+        let change = batch(t.path(), &[("old", "new"), ("x.txt", "y.txt")]);
+        j.record("Batch Rename of 2 items", vec![change]);
+        j.undo().unwrap();
+        assert_eq!(names_sorted(t.path()), ["old", "x.txt"]);
+        assert_eq!(
+            fs::read_to_string(t.path().join("old/inner.txt")).unwrap(),
+            "in"
+        );
+        j.redo().unwrap();
+        assert_eq!(
+            fs::read_to_string(t.path().join("new/inner.txt")).unwrap(),
+            "in"
+        );
+    }
+
+    #[test]
+    fn a_batch_rename_without_a_changed_name_is_no_step() {
+        let t = tmp();
+        assert!(Change::renamed(t.path(), &[]).is_none());
+    }
+
+    #[test]
+    fn undo_and_redo_list_every_renamed_pair_for_the_tags() {
+        let t = tmp();
+        write_each(t.path(), &["a.txt", "b.txt", "n.txt"]);
+        let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
+        let swap = batch(t.path(), &[("a.txt", "b.txt"), ("b.txt", "a.txt")]);
+        let mut j = Journal::default();
+        let made = Change::created(&t.path().join("n.txt"), false).unwrap();
+        j.record("Batch Rename of 2 items", vec![swap, made]);
+        assert_eq!(
+            j.undo_moves(),
+            [(b.clone(), a.clone()), (a.clone(), b.clone())]
+        );
+        j.undo().unwrap();
+        assert_eq!(
+            j.redo_moves(),
+            [(a.clone(), b.clone()), (b.clone(), a.clone())]
+        );
     }
 }

@@ -10,8 +10,10 @@ use oryn_core::format::plural;
 use oryn_core::ui::rename::{
     CaseTransform, Day, MultiRename as Options, NumberPosition, apply_plan, plan,
 };
+use oryn_core::undo::Change;
 
 use super::Workspace;
+use super::jobs::items;
 use crate::actions::*;
 use crate::theme::{Palette, black_alpha, hex, white_alpha, with_alpha};
 
@@ -166,21 +168,26 @@ impl Workspace {
             .iter()
             .map(|(old, new)| (b.dir.join(old), b.dir.join(new)))
             .collect();
-        self.tags_follow(&moves);
         match error {
             None => {
+                let n = renamed.len();
+                let change = Change::renamed(&b.dir, &renamed);
+                self.record_changes(
+                    format!("Batch Rename of {}", items(n)),
+                    change.into_iter().collect(),
+                );
                 let focus = planned.first().map(|p| p.new.clone());
                 self.close_batch(window, cx);
                 self.active_pane()
                     .clone()
                     .update(cx, |p, _| p.clear_marks());
                 self.refresh_all(focus.as_deref(), cx);
-                let n = renamed.len();
                 self.active_pane().clone().update(cx, |p, cx| {
                     p.report(format!("Renamed {}.", plural(n, "item")), cx)
                 });
             }
             Some(e) => {
+                self.tags_follow(&moves);
                 if let Some(b) = &mut self.batch {
                     b.error = Some(e.into());
                 }
