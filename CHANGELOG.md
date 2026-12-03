@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mapped network drives on Windows (such as Z:) now show in the sidebar and on Home, named like `photos (\\nas) (Z:)` with their size and free space, and can be ejected. A drive that does not answer does not hold up the list.
 
 ### Fixed
+- A move that copies (to another disk, into a folder that already has items, or to a server) now removes from the source only the files that arrived unchanged. A file added or edited during the copy, a pipe or socket, and a second item that lands on a name already taken in the same move stay in the source, and the result lists what stayed.
 - Files that a Paste has moved no longer count as cut, also when another program creates a new file with the same name right after the move.
 - A file dragged inside Oryn in the Columns view lands in the folder under the pointer, and that folder is highlighted, as in the list and the grid.
 - When Batch Rename stops halfway and a file stays under another name, Undo now gives this file its old name back.

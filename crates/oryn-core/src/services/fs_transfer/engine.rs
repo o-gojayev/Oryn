@@ -1,5 +1,6 @@
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -94,6 +95,27 @@ pub struct FileFailure {
 }
 
 pub const MISMATCH: &str = "the copy does not match the original";
+const STAYED: &str =
+    "Stayed in the source: it was not copied in this move, or it changed after its copy started.";
+const SPECIAL: &str = "Cannot copy a special file such as a pipe or a socket.";
+const TAKEN: &str =
+    "Another item in this move already went to this name, so this one stays in the source.";
+
+struct Copied {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+impl Copied {
+    fn new(path: &Path, meta: &fs::Metadata) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        }
+    }
+}
 
 pub struct CopyEngine<'a> {
     sink: &'a dyn ProgressSink,
@@ -101,6 +123,10 @@ pub struct CopyEngine<'a> {
     rel_base: PathBuf,
     stats: CopyStats,
     failures: Vec<FileFailure>,
+    claimed: HashSet<String>,
+    dirs: Vec<PathBuf>,
+    copied: Vec<Copied>,
+    kept: Vec<PathBuf>,
 }
 
 impl<'a> CopyEngine<'a> {
@@ -111,6 +137,10 @@ impl<'a> CopyEngine<'a> {
             rel_base: rel_base.to_path_buf(),
             stats: CopyStats::default(),
             failures: Vec::new(),
+            claimed: HashSet::new(),
+            dirs: Vec::new(),
+            copied: Vec::new(),
+            kept: Vec::new(),
         }
     }
 
@@ -123,6 +153,63 @@ impl<'a> CopyEngine<'a> {
             .and_then(|_| self.copy_tree(src, dst))
             .map(|_| self.stats);
         (result, self.failures)
+    }
+
+    pub fn run_move(
+        mut self,
+        src: &Path,
+        dst: &Path,
+    ) -> (Result<CopyStats, CopyError>, Vec<FileFailure>) {
+        let copied =
+            Self::guard_dst_not_inside_src(src, dst).and_then(|_| self.copy_tree(src, dst));
+        if copied.is_ok() {
+            self.release_source(src, dst);
+        }
+        let stats = self.stats;
+        (copied.map(|_| stats), self.failures)
+    }
+
+    fn release_source(&mut self, src: &Path, dst: &Path) {
+        for copied in std::mem::take(&mut self.copied) {
+            let unchanged = fs::symlink_metadata(&copied.path)
+                .is_ok_and(|now| now.len() == copied.len && now.modified().ok() == copied.modified);
+            if unchanged {
+                let _ = fs::remove_file(&copied.path);
+            }
+        }
+        for dir in self.dirs.iter().rev() {
+            let _ = fs::remove_dir(dir);
+        }
+        self.report_stayed(src, dst);
+    }
+
+    fn report_stayed(&mut self, from: &Path, to: &Path) {
+        let Ok(meta) = fs::symlink_metadata(from) else {
+            return;
+        };
+        if meta.is_dir() {
+            for name in child_names(from).unwrap_or_default() {
+                self.report_stayed(&from.join(&name), &to.join(&name));
+            }
+            return;
+        }
+        let reported =
+            self.failures.iter().any(|f| f.src == from) || self.kept.iter().any(|k| k == from);
+        if !reported {
+            self.failures.push(FileFailure {
+                src: from.to_path_buf(),
+                dst: to.to_path_buf(),
+                error: STAYED.into(),
+            });
+        }
+    }
+
+    fn claim(&mut self, dst: &Path) -> Result<(), CopyError> {
+        let fresh = self.claimed.insert(dst.to_string_lossy().to_lowercase());
+        if fresh || fs::symlink_metadata(dst).is_err() {
+            return Ok(());
+        }
+        Err(CopyError::Failed(TAKEN.into()))
     }
 
     fn guard_dst_not_inside_src(src: &Path, dst: &Path) -> Result<(), CopyError> {
@@ -188,16 +275,17 @@ impl<'a> CopyEngine<'a> {
         let ft = meta.file_type();
 
         if ft.is_symlink() {
-            return self.copy_symlink(src, dst);
+            return self.copy_symlink(src, dst, &meta);
         }
         if ft.is_file() {
             return self.copy_file_checked(src, dst, &meta);
         }
         if !ft.is_dir() {
-            return Ok(());
+            return Err(CopyError::Failed(SPECIAL.into()));
         }
 
         fs::create_dir_all(dst)?;
+        self.dirs.push(src.to_path_buf());
         for name in child_names(src)? {
             let (from, to) = (src.join(&name), dst.join(&name));
             match self.copy_tree(&from, &to) {
@@ -223,14 +311,21 @@ impl<'a> CopyEngine<'a> {
         Ok(())
     }
 
-    fn copy_symlink(&mut self, src: &Path, dst: &Path) -> Result<(), CopyError> {
+    fn copy_symlink(
+        &mut self,
+        src: &Path,
+        dst: &Path,
+        meta: &fs::Metadata,
+    ) -> Result<(), CopyError> {
         let target = fs::read_link(src)?;
         if self.policy.keeps_path(src, dst) {
             self.stats.skipped_existing += 1;
+            self.kept.push(src.to_path_buf());
             self.sink
                 .emit(json!({"type": "skip", "path": self.rel_of(src)}));
             return Ok(());
         }
+        self.claim(dst)?;
         if fs::symlink_metadata(dst).is_ok() {
             remove_existing(dst)?;
         }
@@ -239,6 +334,7 @@ impl<'a> CopyEngine<'a> {
         {
             std::os::unix::fs::symlink(&target, dst)?;
             self.stats.symlinks += 1;
+            self.copied.push(Copied::new(src, meta));
             self.sink
                 .emit(json!({"type": "done", "path": Self::name_of(src)}));
         }
@@ -260,10 +356,12 @@ impl<'a> CopyEngine<'a> {
     ) -> Result<(), CopyError> {
         if self.policy.keeps_path(src, dst) {
             self.stats.skipped_existing += 1;
+            self.kept.push(src.to_path_buf());
             self.sink
                 .emit(json!({"type": "skip", "path": self.rel_of(src)}));
             return Ok(());
         }
+        self.claim(dst)?;
 
         let staged = staged_path(dst);
         let swapped = self
@@ -279,6 +377,7 @@ impl<'a> CopyEngine<'a> {
             return Err(error);
         }
         self.stats.copied += 1;
+        self.copied.push(Copied::new(src, meta));
         self.sink
             .emit(json!({"type": "done", "path": Self::name_of(src)}));
         Ok(())
@@ -1324,5 +1423,30 @@ mod tests {
             .permissions()
             .readonly());
         assert_eq!(names_in(&dst), ["f.txt"]);
+    }
+
+    #[test]
+    fn a_second_source_for_a_taken_name_stays_in_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (a, b, dst) = (
+            tmp.path().join("a"),
+            tmp.path().join("b"),
+            tmp.path().join("dst"),
+        );
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("x.txt"), b"from a").unwrap();
+        fs::write(b.join("x.txt"), b"from b").unwrap();
+        let sink = TestSink::default();
+        let mut engine = CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path());
+
+        engine
+            .copy_tree(&a.join("x.txt"), &dst.join("x.txt"))
+            .unwrap();
+        let second = engine.copy_tree(&b.join("x.txt"), &dst.join("x.txt"));
+
+        assert!(matches!(second, Err(CopyError::Failed(_))));
+        assert_eq!(fs::read(dst.join("x.txt")).unwrap(), b"from a");
+        assert_eq!(fs::read(b.join("x.txt")).unwrap(), b"from b");
     }
 }
