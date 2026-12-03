@@ -2,5 +2,5 @@
 system-clipboard-and-trash = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = "package(oryn-core) & (test(file_clipboard::) | test(trash))"
+filter = "(package(oryn-core) & test(file_clipboard::)) | test(trash)"
 test-group = "system-clipboard-and-trash"
