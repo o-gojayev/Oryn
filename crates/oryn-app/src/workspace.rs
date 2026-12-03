@@ -397,7 +397,7 @@ impl Workspace {
             palette: None,
             settings,
             settings_open: None,
-            theme_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
+            theme_focus: [(); 3].map(|_| cx.focus_handle().tab_stop(true)),
             settings_scroll: Default::default(),
             tool: None,
             quick: None,
