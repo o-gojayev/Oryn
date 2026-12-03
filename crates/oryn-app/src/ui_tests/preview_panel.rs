@@ -367,8 +367,9 @@ fn the_columns_view_shows_the_file_of_the_column_with_the_cursor(cx: &mut TestAp
     click(cx, window, "tool-preview-panel");
     send(cx, window, crate::actions::ViewColumns);
     cx.run_until_parked();
-    move_cursor(cx, &ws, "album");
-    send(cx, window, crate::actions::MoveRight);
+    click(cx, window, "col-0-album");
+    cx.run_until_parked();
+    click(cx, window, "col-1-deep.png");
     cx.run_until_parked();
     frame(cx, window);
     cx.run_until_parked();
