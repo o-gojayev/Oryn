@@ -67,6 +67,7 @@ fn the_interface_scale_resizes_rows_and_is_restored_after_a_restart(cx: &mut Tes
     let restored = height_of(cx, window, "row-notes.txt");
     assert!((restored - base * 1.25).abs() <= 1.0, "{restored}");
 
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(2400.0)));
     send(cx, window, crate::actions::OpenSettings);
     for (percent, sel) in [
         (80.0, "settings-scale-80"),

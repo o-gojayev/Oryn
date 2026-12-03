@@ -1,5 +1,6 @@
 use oryn_core::closed_tabs::ClosedTab;
 use oryn_core::plain_error::plain_error;
+use oryn_core::settings::RowHeight;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -42,7 +43,6 @@ use crate::size_store::SizeStore;
 use crate::theme::{Palette, black_alpha, hex, palette, tag_color, with_alpha};
 use crate::view_store::ViewStore;
 
-pub const ROW_HEIGHT: f32 = 30.0;
 const TILE_SIDE: f32 = 32.0;
 const TILE_CHROME: f32 = 56.0;
 const TILE_GAP: f32 = 6.0;
@@ -679,6 +679,7 @@ pub struct FilePane {
     pub notice: Option<SharedString>,
     pub show_hidden: bool,
     pub type_chips: bool,
+    pub row_height: RowHeight,
     pub show_dimensions: bool,
     pub show_length: bool,
     preview_shown: bool,
@@ -766,6 +767,7 @@ impl FilePane {
             notice: None,
             show_hidden: true,
             type_chips: true,
+            row_height: RowHeight::Normal,
             show_dimensions: false,
             show_length: false,
             preview_shown: false,
@@ -1504,6 +1506,15 @@ impl FilePane {
     pub fn clear_types(&mut self, cx: &mut Context<Self>) {
         self.types.clear();
         self.apply_filter(None, cx);
+        cx.notify();
+    }
+
+    pub fn set_row_height(&mut self, height: RowHeight, cx: &mut Context<Self>) {
+        self.row_height = height;
+        if !self.rows.is_empty() {
+            self.scroll
+                .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
+        }
         cx.notify();
     }
 
@@ -2472,8 +2483,9 @@ impl FilePane {
     }
 
     fn page_rows(&self, window: &Window) -> usize {
-        ((crate::scale::logical(window.viewport_size().height.as_f32()) - 260.0) / ROW_HEIGHT)
-            .max(5.0) as usize
+        ((crate::scale::logical(window.viewport_size().height.as_f32()) - 260.0)
+            / self.row_height.pixels())
+        .max(5.0) as usize
     }
 
     fn grid_cols(&self) -> usize {
@@ -3967,7 +3979,7 @@ impl FilePane {
             .items_center()
             .gap(px(12.0))
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(px(self.row_height.pixels()))
             .px(px(16.0))
             .rounded(px(6.0))
             .when(marked && is_cursor, |d| d.bg(with_alpha(p.accent, 0.34)))
