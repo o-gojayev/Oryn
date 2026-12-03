@@ -355,13 +355,11 @@ fn tar_modified<R: Read>(entry: &mut tar::Entry<'_, R>) -> Option<SystemTime> {
 
 fn pax_modified<R: Read>(entry: &mut tar::Entry<'_, R>) -> Option<SystemTime> {
     let extensions = entry.pax_extensions().ok()??;
-    let value = extensions
+    extensions
         .filter_map(Result::ok)
         .filter(|ext| ext.key() == Ok("mtime"))
-        .last()?
-        .value()
-        .ok()?;
-    parse_pax_time(value)
+        .last()
+        .and_then(|ext| parse_pax_time(ext.value().ok()?))
 }
 
 fn parse_pax_time(text: &str) -> Option<SystemTime> {
