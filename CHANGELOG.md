@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - A cut keeps its place on the clipboard until all of its files have moved, so moving only one of them, or cancelling a move in the queue, no longer empties the clipboard, and a Paste while the same cut is still moving says that the files are already being moved instead of moving them twice. A folder that cannot be read for a moment no longer counts as a missing file, and a Windows file name with a broken character reaches other programs unchanged.
-- Batch Rename and Rename can no longer replace a file that another program creates under a new name while they work. Every step now refuses a name that is taken, also while the names go back after an error, and the name of a file's own hard link is refused. A name that looks like the temporary name of Batch Rename works, and changing only the case of a name works next to a hard link of the file, also in a folder that can be written but not listed.
+- Batch Rename and Rename can no longer replace a file that another program creates under a new name while they work. Every step now refuses a name that is taken, also while the names go back after an error, and the name of a file's own hard link is refused. A name that looks like the temporary name of Batch Rename works, and changing only the case of a name works next to a hard link of the file, also in a folder that can be written but not listed. A disk that cannot refuse a taken name by itself gets the check right before each rename.
 - On Windows, Escape after a drag that left the window now returns the pane to the folder where the drag began, with its history as it was, as it already did inside the window. A drop outside the window keeps the folder the drag opened.
 - Quitting no longer stops a running copy or move without a word. Quit (Cmd+Q, Ctrl+Q), the window's close button and the system close button ask first how many jobs are not finished: Keep working (Enter or Escape) lets them finish, and Quit anyway cancels the running jobs, drops the waiting ones and quits once the running ones have stopped.
 - Compress leaves out the system files that Mac and Windows add to folders (`.DS_Store`, `Thumbs.db` and the `._` files of Finder), and Extract skips the `__MACOSX` folder that a Mac zip carries, so Windows and Linux users no longer see them.
@@ -66,6 +66,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Messages about a failed copy, move, rename, new folder or undo no longer show the system's error number, such as `(os error 2)`, in the failure list, the status bar, the dialogs and the folder error. The sentence the system gives stays as it is.
 - A middle click on a row that disappeared at the same moment no longer closes Oryn.
 - In columns view only folders are highlighted when files from another program are dragged over them. A drop on a file still lands in the folder of its column.
+- When a change of case only cannot finish and cannot be taken back, the message names the file as it is now. Renaming a file to its own name leaves the disk alone.
 
 ## [0.0.14] - 2026-12-02
 
