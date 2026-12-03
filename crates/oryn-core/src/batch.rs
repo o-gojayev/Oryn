@@ -501,7 +501,8 @@ fn run_steps(
     let summaries: Vec<_> = steps.iter().map(|s| path_size(s.src)).collect();
     if check_space && matches!(kind, BatchKind::Copy | BatchKind::Move) {
         let bytes: Vec<u64> = summaries.iter().map(|s| s.bytes).collect();
-        if let Some((dir, needed, free)) = short_of_space(steps, &bytes, policy) {
+        let short = short_of_space(steps, &bytes, policy).filter(|_| !progress.is_cancelled());
+        if let Some((dir, needed, free)) = short {
             let mut report = BatchReport::default();
             report.failed.push((
                 name_of(dir),
@@ -1732,6 +1733,25 @@ mod tests {
             fs::read_to_string(dst.join("a.txt")).unwrap(),
             "data of a.txt"
         );
+    }
+
+    #[test]
+    fn a_cancelled_copy_to_a_full_disk_is_reported_as_cancelled() {
+        let (_tmp, src, dst) = flat(&["a.txt"]);
+        let _disks = fake_disks(true, Some(Some(1)));
+        let progress = Progress::default();
+        progress.cancel();
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder/a.txt")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &progress,
+        );
+        assert!(report.cancelled);
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert!(report.retry.is_empty());
+        assert!(!dst.join("a.txt").exists());
     }
 
     #[test]
