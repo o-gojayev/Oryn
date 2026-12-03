@@ -5458,6 +5458,7 @@ mod space_check;
 mod spring_folders;
 mod tab_fields;
 mod terminal;
+mod trash_error;
 mod type_chips;
 mod type_jump;
 mod window_place;
