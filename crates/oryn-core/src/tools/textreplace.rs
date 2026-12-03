@@ -64,7 +64,13 @@ fn files(q: &ReplaceQuery) -> Result<impl Iterator<Item = PathBuf>, String> {
     Ok(walkdir::WalkDir::new(&q.root)
         .follow_links(false)
         .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_entry(|e| {
+            e.depth() == 0
+                || !crate::hidden::is_hidden(
+                    &e.file_name().to_string_lossy(),
+                    e.metadata().ok().as_ref(),
+                )
+        })
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.metadata().map(|m| m.len() <= MAX_BYTES).unwrap_or(false))
