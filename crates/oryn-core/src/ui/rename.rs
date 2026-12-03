@@ -366,6 +366,54 @@ fn give_back(
     stranded
 }
 
+fn landing_message(dir: &std::path::Path, old: &str, new: &str, e: &std::io::Error) -> String {
+    let text = if e.kind() == std::io::ErrorKind::AlreadyExists {
+        format!("\u{201c}{new}\u{201d} already exists.")
+    } else {
+        format!("{old}: {e}.")
+    };
+    explain(
+        &[
+            (dir.join(new).as_path(), Need::Change),
+            (dir.join(old).as_path(), Need::Change),
+        ],
+        &text,
+        &Budget::start(),
+    )
+}
+
+fn direct_is_safe(moves: &[&Planned]) -> bool {
+    let olds: std::collections::HashSet<String> =
+        moves.iter().map(|p| p.old.to_lowercase()).collect();
+    moves.iter().all(|p| !olds.contains(&p.new.to_lowercase()))
+}
+
+type Outcome = (Vec<(String, String)>, Option<String>);
+
+fn apply_direct(dir: &std::path::Path, moves: &[&Planned], mv: Mover) -> Option<Outcome> {
+    let rename = |from: &str, to: &str| mv(&dir.join(from), &dir.join(to));
+    let pairs = |moves: &[&Planned]| -> Vec<(String, String)> {
+        moves
+            .iter()
+            .map(|p| (p.old.clone(), p.new.clone()))
+            .collect()
+    };
+    for (landed, p) in moves.iter().enumerate() {
+        let Err(e) = rename(&p.old, &p.new) else {
+            continue;
+        };
+        let mut left = moves[..landed].to_vec();
+        left.retain(|done| rename(&done.new, &done.old).is_err());
+        if left.is_empty() {
+            return None;
+        }
+        let stranded = pairs(&left);
+        let message = stranded_message(landing_message(dir, &p.old, &p.new, &e), &stranded);
+        return Some((stranded, Some(message)));
+    }
+    Some((pairs(moves), None))
+}
+
 pub fn apply_plan(
     dir: &std::path::Path,
     planned: &[Planned],
@@ -383,6 +431,11 @@ pub(crate) fn apply_plan_with(
         return (Vec::new(), Some(e));
     }
     let moves: Vec<&Planned> = planned.iter().filter(|p| p.old != p.new).collect();
+    if direct_is_safe(&moves) {
+        if let Some(outcome) = apply_direct(dir, &moves, mv) {
+            return outcome;
+        }
+    }
     let stamp = std::process::id();
     let avoid: std::collections::HashSet<String> = planned
         .iter()
@@ -420,20 +473,7 @@ pub(crate) fn apply_plan_with(
     for (landed, s) in staged.iter().enumerate() {
         if let Err(e) = mv(&dir.join(&s.tmp), &dir.join(&s.new)) {
             let stranded = give_back(dir, &staged, landed, mv);
-            let text = if e.kind() == std::io::ErrorKind::AlreadyExists {
-                format!("\u{201c}{}\u{201d} already exists.", s.new)
-            } else {
-                format!("{}: {e}.", s.old)
-            };
-            let text = explain(
-                &[
-                    (dir.join(&s.new).as_path(), Need::Change),
-                    (dir.join(&s.old).as_path(), Need::Change),
-                ],
-                &text,
-                &Budget::start(),
-            );
-            let message = stranded_message(text, &stranded);
+            let message = stranded_message(landing_message(dir, &s.old, &s.new, &e), &stranded);
             return (stranded, Some(message));
         }
     }
@@ -668,7 +708,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
         std::fs::write(tmp.path().join("b.txt"), "second").unwrap();
-        let planned = vec![pair("a.txt", "c.txt"), pair("b.txt", "d.txt")];
+        let planned = vec![pair("a.txt", "b.txt"), pair("b.txt", "d.txt")];
         let late = plant_before(tmp.path(), "a.txt", "intruder");
         let dir = tmp.path().to_path_buf();
         let mv = move |from: &std::path::Path, to: &std::path::Path| {
@@ -688,17 +728,106 @@ mod tests {
     }
 
     #[test]
+    fn a_batch_with_no_name_taken_from_the_batch_moves_each_file_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "second").unwrap();
+        let planned = vec![pair("a.txt", "c.txt"), pair("b.txt", "d.txt")];
+        let targets = std::cell::RefCell::new(Vec::new());
+        let mv = |from: &std::path::Path, to: &std::path::Path| {
+            targets.borrow_mut().push(to.to_path_buf());
+            rename_to_free_name(from, to)
+        };
+        let (renamed, error) = apply_plan_with(tmp.path(), &planned, &mv);
+        assert_eq!(error, None);
+        assert_eq!(
+            renamed,
+            [
+                ("a.txt".to_string(), "c.txt".to_string()),
+                ("b.txt".to_string(), "d.txt".to_string())
+            ]
+        );
+        assert_eq!(targets.borrow().len(), 2);
+        assert!(targets
+            .borrow()
+            .iter()
+            .all(|to| !to.to_string_lossy().contains(".oryn-rename-")));
+        assert_eq!(read(tmp.path(), "c.txt"), "first");
+        assert_eq!(read(tmp.path(), "d.txt"), "second");
+        assert!(!tmp.path().join("a.txt").exists());
+    }
+
+    #[test]
+    fn a_direct_rename_that_cannot_give_a_file_back_names_its_new_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "second").unwrap();
+        let planned = vec![pair("a.txt", "c.txt"), pair("b.txt", "d.txt")];
+        let late = plant_before(tmp.path(), "a.txt", "intruder");
+        let dir = tmp.path().to_path_buf();
+        let mv = move |from: &std::path::Path, to: &std::path::Path| {
+            if to == dir.join("d.txt") {
+                std::fs::write(to, "blocker").unwrap();
+            }
+            late(from, to)
+        };
+        let (stranded, error) = apply_plan_with(tmp.path(), &planned, &mv);
+        assert_eq!(stranded, [("a.txt".to_string(), "c.txt".to_string())]);
+        assert_eq!(
+            error.unwrap(),
+            "\u{201c}d.txt\u{201d} already exists. \"a.txt\" is now \"c.txt\"."
+        );
+        assert_eq!(read(tmp.path(), "a.txt"), "intruder");
+        assert_eq!(read(tmp.path(), "c.txt"), "first");
+        assert_eq!(read(tmp.path(), "b.txt"), "second");
+        assert_eq!(read(tmp.path(), "d.txt"), "blocker");
+    }
+
+    #[test]
+    fn a_chain_of_renames_goes_through_temporary_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
+        std::fs::write(tmp.path().join("b.txt"), "second").unwrap();
+        let planned = vec![pair("a.txt", "b.txt"), pair("b.txt", "c.txt")];
+        let targets = std::cell::RefCell::new(Vec::new());
+        let mv = |from: &std::path::Path, to: &std::path::Path| {
+            targets.borrow_mut().push(to.to_path_buf());
+            rename_to_free_name(from, to)
+        };
+        let (renamed, error) = apply_plan_with(tmp.path(), &planned, &mv);
+        assert_eq!(error, None);
+        assert_eq!(renamed.len(), 2);
+        assert!(targets
+            .borrow()
+            .iter()
+            .any(|to| to.to_string_lossy().contains(".oryn-rename-")));
+        assert_eq!(read(tmp.path(), "b.txt"), "first");
+        assert_eq!(read(tmp.path(), "c.txt"), "second");
+        assert!(!tmp.path().join("a.txt").exists());
+    }
+
+    #[test]
+    fn a_change_of_letter_case_keeps_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
+        let (renamed, error) = apply_plan(tmp.path(), &[pair("a.txt", "A.txt")]);
+        assert_eq!(error, None);
+        assert_eq!(renamed, [("a.txt".to_string(), "A.txt".to_string())]);
+        assert_eq!(read(tmp.path(), "A.txt"), "first");
+    }
+
+    #[test]
     fn a_new_name_that_looks_like_a_temporary_name_is_not_used_as_one() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
         std::fs::write(tmp.path().join("b.txt"), "second").unwrap();
         let looks = format!(".oryn-rename-{}-0-0", std::process::id());
-        let planned = vec![pair("a.txt", &looks), pair("b.txt", "c.txt")];
+        let planned = vec![pair("a.txt", &looks), pair("b.txt", "a.txt")];
         let (renamed, error) = apply_plan(tmp.path(), &planned);
         assert_eq!(error, None);
         assert_eq!(renamed.len(), 2);
         assert_eq!(read(tmp.path(), &looks), "first");
-        assert_eq!(read(tmp.path(), "c.txt"), "second");
+        assert_eq!(read(tmp.path(), "a.txt"), "second");
     }
 
     #[test]
@@ -707,11 +836,11 @@ mod tests {
         let looks = format!(".oryn-rename-{}-1-0", std::process::id());
         std::fs::write(tmp.path().join("a.txt"), "first").unwrap();
         std::fs::write(tmp.path().join(&looks), "second").unwrap();
-        let planned = vec![pair("a.txt", "x.txt"), pair(&looks, "y.txt")];
+        let planned = vec![pair("a.txt", "x.txt"), pair(&looks, "a.txt")];
         let (_, error) = apply_plan(tmp.path(), &planned);
         assert_eq!(error, None);
         assert_eq!(read(tmp.path(), "x.txt"), "first");
-        assert_eq!(read(tmp.path(), "y.txt"), "second");
+        assert_eq!(read(tmp.path(), "a.txt"), "second");
     }
 
     #[test]

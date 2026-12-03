@@ -28,7 +28,10 @@ fn remove_for_good(path: &Path) -> Result<(), String> {
 }
 
 pub fn stamp(path: &Path) -> Option<u64> {
-    path.symlink_metadata().ok()?;
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_dir() {
+        return Some(leaf_stamp(&meta));
+    }
     let mut hasher = DefaultHasher::new();
     for entry in WalkDir::new(path)
         .follow_links(false)
@@ -46,14 +49,24 @@ pub fn stamp(path: &Path) -> Option<u64> {
         if meta.is_dir() {
             continue;
         }
-        meta.len().hash(&mut hasher);
-        meta.modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos())
-            .hash(&mut hasher);
+        hash_leaf(&mut hasher, &meta);
     }
     Some(hasher.finish())
+}
+
+fn leaf_stamp(meta: &fs::Metadata) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    hash_leaf(&mut hasher, meta);
+    hasher.finish()
+}
+
+fn hash_leaf(hasher: &mut DefaultHasher, meta: &fs::Metadata) {
+    meta.len().hash(hasher);
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .hash(hasher);
 }
 
 #[cfg(not(target_os = "macos"))]

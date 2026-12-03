@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mapped network drives on Windows (such as Z:) now show in the sidebar and on Home, named like `photos (\\nas) (Z:)` with their size and free space, and can be ejected. A drive that does not answer does not hold up the list.
 
 ### Fixed
+- Renaming many files at once is faster. Each file goes straight to its new name, unless that is the old name of another file in the same rename.
 - On Windows, a copy of a local file is now done by Windows. The copy keeps the alternate data streams, such as the mark of a file downloaded from the web. Progress, pause, cancel and verify work as before.
 - A move that copies (to another disk, into a folder that already has items, or to a server) now removes from the source only the files that arrived unchanged. A file added or edited during the copy, a pipe or socket, and a second item that lands on a name already taken in the same move stay in the source, and the result lists what stayed.
 - Undo of a copy is refused when its original is gone, and says the copy was kept. A failed Undo now puts back every file it had set aside, and Redo brings back the text or picture of a pasted file, or says so when the file is too large to keep.
