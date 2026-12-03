@@ -130,7 +130,7 @@ fn a_changed_system_appearance_reaches_the_system_theme_only(cx: &mut TestAppCon
     let _serial = serial();
     let (window, ws) = open_settings_tall(cx);
     let follow = |cx: &mut TestAppContext| {
-        cx.update(|cx| cx.update_global::<crate::theme::OrynTheme, _>(|t, _| t.system_dark = true));
+        cx.update(|cx| cx.global_mut::<crate::theme::OrynTheme>().system_dark = true);
         cx.update_window(window, |_, w, cx| {
             ws.update(cx, |ws, cx| ws.follow_appearance(w, cx))
         })
