@@ -435,6 +435,7 @@ impl Workspace {
             .test_support()
             .flex()
             .flex_col()
+            .pb(px(8.0))
             .when(!spring_on, |d| d.opacity(0.5))
             .child(
                 div()
