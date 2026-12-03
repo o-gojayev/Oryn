@@ -681,9 +681,7 @@ impl Workspace {
             flat: pane.is_flat(),
         };
         self.show_menu(position, more_entries(&ctx), window, cx);
-        if let Some(menu) = self.menu.as_mut() {
-            menu.more = true;
-        }
+        self.menu = self.menu.take().map(|m| Menu { more: true, ..m });
     }
 
     pub(super) fn open_type_menu(

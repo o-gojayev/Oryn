@@ -124,3 +124,15 @@ fn only_its_own_menu_makes_the_more_button_look_active(cx: &mut TestAppContext) 
     click(cx, window, "tool-more");
     assert!(more_looks_active(cx, window));
 }
+
+#[gpui_kit::test]
+fn the_terminal_button_in_the_header_opens_and_hides_the_terminal(cx: &mut TestAppContext) {
+    let _serial = serial();
+    cx.executor().allow_parking();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "btn-terminal");
+    assert!(overlays(cx, &ws).contains(&"terminal"));
+    click(cx, window, "btn-terminal");
+    assert!(!overlays(cx, &ws).contains(&"terminal"));
+}
