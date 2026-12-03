@@ -408,6 +408,7 @@ impl Workspace {
         let current = cx.try_global::<OrynTheme>().map(|t| t.tray).unwrap_or(0) % TRAYS.len();
         let section = |label: &'static str| {
             div()
+                .mt(px(10.0))
                 .mb(px(8.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
