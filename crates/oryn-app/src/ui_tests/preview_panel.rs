@@ -20,20 +20,12 @@ fn facts(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Preview {
     cx.update(|cx| ws.read(cx).pane_at(0).read(cx).preview_facts())
 }
 
-fn file_fact(cx: &mut TestAppContext, ws: &Entity<Workspace>, label: &str) -> Option<String> {
-    match facts(cx, ws) {
-        Preview::File { facts, .. } => facts.into_iter().find(|(l, _)| *l == label).map(|(_, v)| v),
-        _ => None,
-    }
-}
-
-fn folder_fact(cx: &mut TestAppContext, ws: &Entity<Workspace>, label: &str) -> Option<String> {
-    match facts(cx, ws) {
-        Preview::Folder { facts, .. } => {
-            facts.into_iter().find(|(l, _)| *l == label).map(|(_, v)| v)
-        }
-        _ => None,
-    }
+fn fact(cx: &mut TestAppContext, ws: &Entity<Workspace>, label: &str) -> Option<String> {
+    let list = match facts(cx, ws) {
+        Preview::File { facts, .. } | Preview::Folder { facts, .. } => facts,
+        Preview::Several { .. } => Vec::new(),
+    };
+    list.into_iter().find(|(l, _)| *l == label).map(|(_, v)| v)
 }
 
 fn pane_do<R>(
@@ -107,20 +99,13 @@ fn a_picture_shows_its_name_kind_size_dimensions_and_date(cx: &mut TestAppContex
     click(cx, window, "tool-preview-panel");
     move_cursor(cx, &ws, "mid.png");
     cx.run_until_parked();
-    match facts(cx, &ws) {
-        Preview::File { name, picture, .. } => {
-            assert_eq!(name, "mid.png");
-            assert!(picture);
-        }
-        other => panic!("expected a file, got {other:?}"),
-    }
-    assert_eq!(file_fact(cx, &ws, "Kind").as_deref(), Some("PNG"));
-    assert!(file_fact(cx, &ws, "Size").is_some());
-    assert!(file_fact(cx, &ws, "Modified").is_some());
-    assert_eq!(
-        file_fact(cx, &ws, "Dimensions").as_deref(),
-        Some("40\u{d7}30")
+    assert!(
+        matches!(facts(cx, &ws), Preview::File { name, picture: true, .. } if name == "mid.png")
     );
+    assert_eq!(fact(cx, &ws, "Kind").as_deref(), Some("PNG"));
+    assert!(fact(cx, &ws, "Size").is_some());
+    assert!(fact(cx, &ws, "Modified").is_some());
+    assert_eq!(fact(cx, &ws, "Dimensions").as_deref(), Some("40\u{d7}30"));
 }
 
 #[gpui_kit::test]
@@ -131,17 +116,11 @@ fn a_changed_picture_is_read_again(cx: &mut TestAppContext) {
     click(cx, window, "tool-preview-panel");
     move_cursor(cx, &ws, "mid.png");
     cx.run_until_parked();
-    assert_eq!(
-        file_fact(cx, &ws, "Dimensions").as_deref(),
-        Some("40\u{d7}30")
-    );
+    assert_eq!(fact(cx, &ws, "Dimensions").as_deref(), Some("40\u{d7}30"));
     write_png(&a.join("mid.png"), 80, 60);
     pane_do(cx, &ws, 0, |p, cx| p.refresh(None, cx));
     cx.run_until_parked();
-    assert_eq!(
-        file_fact(cx, &ws, "Dimensions").as_deref(),
-        Some("80\u{d7}60")
-    );
+    assert_eq!(fact(cx, &ws, "Dimensions").as_deref(), Some("80\u{d7}60"));
 }
 
 #[gpui_kit::test]
@@ -158,10 +137,7 @@ fn the_dimensions_follow_the_cursor_and_are_not_read_while_the_panel_is_hidden(
     click(cx, window, "tool-preview-panel");
     move_cursor(cx, &ws, "tiny.png");
     cx.run_until_parked();
-    assert_eq!(
-        file_fact(cx, &ws, "Dimensions").as_deref(),
-        Some("10\u{d7}10")
-    );
+    assert_eq!(fact(cx, &ws, "Dimensions").as_deref(), Some("10\u{d7}10"));
 }
 
 #[gpui_kit::test]
@@ -199,13 +175,10 @@ fn the_parent_row_shows_the_folder_and_its_item_count(cx: &mut TestAppContext) {
     click(cx, window, "tool-preview-panel");
     move_cursor(cx, &ws, "..");
     cx.run_until_parked();
-    match facts(cx, &ws) {
-        Preview::Folder { name, summary, .. } => {
-            assert_eq!(name, "a");
-            assert_eq!(summary, "1 item");
-        }
-        other => panic!("expected a folder, got {other:?}"),
-    }
+    assert!(matches!(
+        facts(cx, &ws),
+        Preview::Folder { name, summary, .. } if name == "a" && summary == "1 item"
+    ));
 }
 
 #[gpui_kit::test]
@@ -217,10 +190,7 @@ fn an_empty_folder_says_0_items(cx: &mut TestAppContext) {
     click(cx, window, "tool-preview-panel");
     move_cursor(cx, &ws, "..");
     cx.run_until_parked();
-    match facts(cx, &ws) {
-        Preview::Folder { summary, .. } => assert_eq!(summary, "0 items"),
-        other => panic!("expected a folder, got {other:?}"),
-    }
+    assert!(matches!(facts(cx, &ws), Preview::Folder { summary, .. } if summary == "0 items"));
 }
 
 #[gpui_kit::test]
@@ -233,10 +203,7 @@ fn one_marked_item_is_shown_when_the_cursor_is_on_another_item(cx: &mut TestAppC
     send(cx, window, crate::actions::ToggleMark);
     move_cursor(cx, &ws, "tiny.png");
     cx.run_until_parked();
-    match facts(cx, &ws) {
-        Preview::File { name, .. } => assert_eq!(name, "mid.png"),
-        other => panic!("expected the marked file, got {other:?}"),
-    }
+    assert!(matches!(facts(cx, &ws), Preview::File { name, .. } if name == "mid.png"));
 }
 
 #[gpui_kit::test]
@@ -248,6 +215,7 @@ fn several_marked_items_show_their_count(cx: &mut TestAppContext) {
     send(cx, window, crate::actions::MarkAll);
     cx.run_until_parked();
     assert!(matches!(facts(cx, &ws), Preview::Several { count: 3, .. }));
+    assert_eq!(fact(cx, &ws, "Size"), None);
 }
 
 #[gpui_kit::test]
@@ -261,10 +229,10 @@ fn a_file_and_a_folder_show_when_they_were_created_where_the_system_knows(cx: &m
     click(cx, window, "tool-preview-panel");
     move_cursor(cx, &ws, "mid.png");
     cx.run_until_parked();
-    assert_eq!(file_fact(cx, &ws, "Created").is_some(), file_known);
+    assert_eq!(fact(cx, &ws, "Created").is_some(), file_known);
     move_cursor(cx, &ws, "..");
     cx.run_until_parked();
-    assert_eq!(folder_fact(cx, &ws, "Created").is_some(), folder_known);
+    assert_eq!(fact(cx, &ws, "Created").is_some(), folder_known);
 }
 
 #[gpui_kit::test]
@@ -281,20 +249,14 @@ fn a_late_answer_for_an_old_file_is_dropped(cx: &mut TestAppContext) {
     };
     let old = a.join("tiny.png");
     pane_do(cx, &ws, 0, |p, cx| p.finish_preview(&old, late, cx));
-    assert_eq!(
-        file_fact(cx, &ws, "Dimensions").as_deref(),
-        Some("40\u{d7}30")
-    );
+    assert_eq!(fact(cx, &ws, "Dimensions").as_deref(), Some("40\u{d7}30"));
     let current = PreviewRead {
         media: Some(MediaValue::Dimensions(1, 1)),
         created: None,
     };
     let now = a.join("mid.png");
     pane_do(cx, &ws, 0, |p, cx| p.finish_preview(&now, current, cx));
-    assert_eq!(
-        file_fact(cx, &ws, "Dimensions").as_deref(),
-        Some("1\u{d7}1")
-    );
+    assert_eq!(fact(cx, &ws, "Dimensions").as_deref(), Some("1\u{d7}1"));
 }
 
 #[gpui_kit::test]
@@ -324,20 +286,12 @@ fn an_archive_shows_name_kind_size_and_date_and_reads_nothing_from_the_disk(
     move_cursor(cx, &ws, "pic.png");
     cx.run_until_parked();
     assert_eq!(reads(), before);
-    match facts(cx, &ws) {
-        Preview::File {
-            name,
-            facts,
-            picture,
-            ..
-        } => {
-            assert_eq!(name, "pic.png");
-            assert!(!picture);
-            let labels: Vec<&str> = facts.iter().map(|(l, _)| *l).collect();
-            assert_eq!(labels, vec!["Kind", "Size", "Modified"]);
-        }
-        other => panic!("expected the archive entry, got {other:?}"),
-    }
+    let labels = |facts: &[(&'static str, String)]| facts.iter().map(|f| f.0).collect::<Vec<_>>();
+    assert!(matches!(
+        facts(cx, &ws),
+        Preview::File { name, facts, picture: false, .. }
+            if name == "pic.png" && labels(&facts) == ["Kind", "Size", "Modified"]
+    ));
 }
 
 #[test]
@@ -384,8 +338,40 @@ fn tags_of_the_cursor_file_are_listed(cx: &mut TestAppContext) {
     click(cx, window, "tool-preview-panel");
     move_cursor(cx, &ws, "mid.png");
     cx.run_until_parked();
-    match facts(cx, &ws) {
-        Preview::File { tags, .. } => assert_eq!(tags, vec!["Red".to_string()]),
-        other => panic!("expected a file, got {other:?}"),
-    }
+    assert!(matches!(facts(cx, &ws), Preview::File { tags, .. } if tags == ["Red"]));
+}
+
+#[gpui_kit::test]
+fn a_folder_and_a_file_without_an_extension_say_what_they_are(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("album")).unwrap();
+    std::fs::write(a.join("LICENSE"), "x").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "album");
+    cx.run_until_parked();
+    assert_eq!(fact(cx, &ws, "Kind").as_deref(), Some("Folder"));
+    move_cursor(cx, &ws, "LICENSE");
+    cx.run_until_parked();
+    assert_eq!(fact(cx, &ws, "Kind").as_deref(), Some("File"));
+}
+
+#[gpui_kit::test]
+fn the_columns_view_shows_the_file_of_the_column_with_the_cursor(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::create_dir(a.join("album")).unwrap();
+    write_png(&a.join("album/deep.png"), 30, 20);
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    send(cx, window, crate::actions::ViewColumns);
+    cx.run_until_parked();
+    move_cursor(cx, &ws, "album");
+    send(cx, window, crate::actions::MoveRight);
+    cx.run_until_parked();
+    frame(cx, window);
+    cx.run_until_parked();
+    assert!(matches!(facts(cx, &ws), Preview::File { name, .. } if name == "deep.png"));
+    assert!(fact(cx, &ws, "Dimensions").is_some_and(|d| d.contains("30")));
 }

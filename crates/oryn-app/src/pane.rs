@@ -3574,20 +3574,15 @@ impl FilePane {
     }
 
     fn cursor_dir(&self) -> &Path {
-        if self.view == ViewMode::Columns {
-            return self
-                .columns
-                .get(self.col_ix)
-                .map_or(&self.path, |c| &c.path);
-        }
-        &self.path
+        self.columns
+            .get(self.col_ix)
+            .filter(|_| self.view == ViewMode::Columns)
+            .map_or(&self.path, |c| &c.path)
     }
 
     fn folder_name(&self) -> String {
-        self.path.file_name().map_or_else(
-            || self.path.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        )
+        let name = self.path.file_name().unwrap_or(self.path.as_os_str());
+        name.to_string_lossy().into_owned()
     }
 
     fn preview_target(&self) -> Target {
