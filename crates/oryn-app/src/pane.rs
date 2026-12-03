@@ -1510,8 +1510,21 @@ impl FilePane {
     }
 
     pub fn set_row_height(&mut self, height: RowHeight, cx: &mut Context<Self>) {
+        let old = self.row_height.pixels();
         self.row_height = height;
-        if !self.rows.is_empty() {
+        if self.view == ViewMode::List && !self.rows.is_empty() {
+            let new = height.pixels();
+            let real = new * crate::scale::factor();
+            let state = self.scroll.0.borrow();
+            let viewport = state.last_item_size.map_or(0.0, |s| s.item.height.as_f32());
+            let top = -state.base_handle.offset().y.as_f32() / old * new;
+            let item_top = self.cursor as f32 * real;
+            let top = top.min(item_top).max(item_top + real - viewport);
+            let top = top.clamp(0.0, (self.rows.len() as f32 * real - viewport).max(0.0));
+            state
+                .base_handle
+                .set_offset(point(px(0.0), -gpui_kit::px(top)));
+            drop(state);
             self.scroll
                 .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
         }

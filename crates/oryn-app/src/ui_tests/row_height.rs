@@ -220,3 +220,117 @@ fn searching_the_settings_for_row_finds_the_group(cx: &mut TestAppContext) {
     v.run_until_parked();
     bounds_of(cx, window, "row-height-group");
 }
+
+fn on_screen(cx: &mut TestAppContext, window: AnyWindowHandle, name: &'static str) -> bool {
+    let head = bounds_of(cx, window, "head-name");
+    let row = bounds_of(cx, window, name);
+    let status = bounds_of(cx, window, "status-left");
+    row.top() >= head.bottom() && row.bottom() <= status.top()
+}
+
+#[gpui_kit::test]
+fn the_cursor_row_stays_on_screen_through_every_height_from_any_place(cx: &mut TestAppContext) {
+    let _serial = serial();
+    for (count, down, scale) in [
+        (80, 10, 100),
+        (80, 50, 100),
+        (80, 79, 100),
+        (30, 25, 100),
+        (80, 50, 125),
+        (80, 50, 80),
+    ] {
+        std::fs::write(
+            data_dir().join("settings.json"),
+            format!(r#"{{"uiScale": {scale}}}"#),
+        )
+        .unwrap();
+        let (_tmp, a, b) = dirs();
+        for n in 0..count {
+            std::fs::write(a.join(format!("f{n:02}.txt")), "x").unwrap();
+        }
+        let (window, ws) = open(cx, &a, &b);
+        tall_window(cx, window);
+        VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(700.0)));
+        frame(cx, window);
+        for _ in 0..down {
+            send(cx, window, crate::actions::MoveDown);
+        }
+        frame(cx, window);
+        let name = cx.update(|cx| {
+            let pane = ws.read(cx).pane_at(0);
+            pane.read(cx).rows[pane.read(cx).cursor].name.to_string()
+        });
+        let sel: &'static str = Box::leak(format!("row-{name}").into_boxed_str());
+        assert!(on_screen(cx, window, sel), "{count} {down} {scale} start");
+        for pick in [
+            "row-height-compact",
+            "row-height-roomy",
+            "row-height-normal",
+            "row-height-compact",
+            "row-height-normal",
+        ] {
+            send(cx, window, crate::actions::OpenSettings);
+            click(cx, window, pick);
+            click(cx, window, "btn-settings-done");
+            frame(cx, window);
+            assert!(on_screen(cx, window, sel), "{count} {down} {scale} {pick}");
+        }
+    }
+}
+
+fn cursor_sel(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize) -> &'static str {
+    let name = cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(side);
+        pane.read(cx).rows[pane.read(cx).cursor].name.to_string()
+    });
+    Box::leak(format!("row-{name}").into_boxed_str())
+}
+
+#[gpui_kit::test]
+fn an_inactive_tab_shows_its_cursor_row_when_it_comes_back(cx: &mut TestAppContext) {
+    let _serial = serial();
+    for heights in [
+        [
+            "row-height-compact",
+            "row-height-roomy",
+            "row-height-normal",
+        ],
+        [
+            "row-height-roomy",
+            "row-height-compact",
+            "row-height-normal",
+        ],
+    ] {
+        for (first, second) in [(50, 70), (79, 10), (30, 60)] {
+            let (_tmp, a, b) = dirs();
+            for n in 0..80 {
+                std::fs::write(a.join(format!("f{n:02}.txt")), "x").unwrap();
+            }
+            let (window, ws) = open(cx, &a, &b);
+            VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(700.0)));
+            frame(cx, window);
+            for _ in 0..first {
+                send(cx, window, crate::actions::MoveDown);
+            }
+            send(cx, window, crate::actions::NewTab);
+            for _ in 0..second {
+                send(cx, window, crate::actions::MoveDown);
+            }
+            for pick in heights {
+                send(cx, window, crate::actions::OpenSettings);
+                click(cx, window, pick);
+                click(cx, window, "btn-settings-done");
+                for _ in 0..2 {
+                    send(cx, window, crate::actions::PrevTab);
+                    frame(cx, window);
+                    let sel = cursor_sel(cx, &ws, 0);
+                    assert!(on_screen(cx, window, sel), "{first} {second} {pick} {sel}");
+                    send(cx, window, crate::actions::NextTab);
+                    frame(cx, window);
+                    let sel = cursor_sel(cx, &ws, 0);
+                    assert!(on_screen(cx, window, sel), "{first} {second} {pick} {sel}");
+                }
+            }
+        }
+    }
+}
