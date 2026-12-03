@@ -303,7 +303,6 @@ impl Workspace {
                 p.default_view = view;
                 p.auto_sizes = settings.auto_folder_sizes;
                 p.set_spring(settings.spring_loading, settings.spring_delay, cx);
-                p.type_chips = settings.type_chips;
                 p.row_height = settings.row_height;
                 p.show_dimensions = settings.show_dimensions;
                 p.show_length = settings.show_length;
@@ -539,7 +538,6 @@ impl Workspace {
         let folders = self.settings.folders_on_top;
         let auto_sizes = self.settings.auto_folder_sizes;
         let (spring, delay) = (self.settings.spring_loading, self.settings.spring_delay);
-        let chips = self.settings.type_chips;
         let row_height = self.settings.row_height;
         let (dimensions, length) = (self.settings.show_dimensions, self.settings.show_length);
         let synced = self.sync.is_some().then_some(side);
@@ -547,7 +545,6 @@ impl Workspace {
             p.sync_side = synced;
             p.auto_sizes = auto_sizes;
             p.set_spring(spring, delay, cx);
-            p.type_chips = chips;
             p.row_height = row_height;
             p.show_dimensions = dimensions;
             p.show_length = length;
@@ -2171,11 +2168,11 @@ impl Workspace {
         } else if n > 0 {
             format!("{n} of {total} selected ({}){note}", fmt_size(Some(bytes)))
         } else {
-            let count = match pane.type_filter_total() {
-                Some(all) if all != 1 => format!("{total} of {all} items"),
-                _ => plural(total, "item"),
-            };
-            format!("{count} \u{2014} {}{note}", fmt_size(Some(total_bytes)))
+            format!(
+                "{} \u{2014} {}{note}",
+                plural(total, "item"),
+                fmt_size(Some(total_bytes))
+            )
         }
     }
 

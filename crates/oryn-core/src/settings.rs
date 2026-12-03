@@ -72,7 +72,6 @@ pub struct Settings {
     pub ui_scale: u16,
     pub theme: ThemeChoice,
     pub row_height: RowHeight,
-    pub type_chips: bool,
     pub show_dimensions: bool,
     pub show_length: bool,
     pub preview_panel: bool,
@@ -105,7 +104,6 @@ impl Default for Settings {
             ui_scale: DEFAULT_UI_SCALE,
             theme: ThemeChoice::Dark,
             row_height: RowHeight::Normal,
-            type_chips: true,
             show_dimensions: false,
             show_length: false,
             preview_panel: false,
@@ -320,21 +318,25 @@ mod tests {
     }
 
     #[test]
-    fn type_chips_are_shown_until_turned_off_and_old_files_keep_them_on() {
+    fn a_file_with_the_removed_type_chips_setting_loads_and_keeps_its_other_values() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("settings.json");
-        assert!(Settings::default().type_chips);
-        fs::write(&path, r#"{"tray": 1}"#).unwrap();
-        assert!(Settings::load_from(&path).type_chips);
-        let off = Settings {
-            type_chips: false,
-            ..Default::default()
-        };
-        off.save_to(&path).unwrap();
-        assert!(fs::read_to_string(&path)
-            .unwrap()
-            .contains(r#""typeChips": false"#));
-        assert!(!Settings::load_from(&path).type_chips);
+        for chips in ["true", "false"] {
+            fs::write(
+                &path,
+                format!(
+                    r#"{{"typeChips": {chips}, "tray": 2, "uiScale": 150, "dual": false, "rowHeight": "roomy"}}"#
+                ),
+            )
+            .unwrap();
+            let loaded = Settings::load_from(&path);
+            assert_eq!(loaded.tray, 2, "{chips}");
+            assert_eq!(loaded.ui_scale, 150, "{chips}");
+            assert!(!loaded.dual, "{chips}");
+            assert_eq!(loaded.row_height, RowHeight::Roomy, "{chips}");
+            loaded.save_to(&path).unwrap();
+            assert!(!fs::read_to_string(&path).unwrap().contains("typeChips"));
+        }
     }
 
     #[test]

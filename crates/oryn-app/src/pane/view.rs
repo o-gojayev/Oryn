@@ -26,7 +26,6 @@ impl FilePane {
             &self.filter,
             self.order,
             self.folders_on_top,
-            &self.types,
         );
         self.rows = order
             .into_iter()
@@ -105,7 +104,7 @@ impl FilePane {
     }
 
     pub(super) fn arranged(&self, rows: Vec<Row>) -> Vec<Row> {
-        let order = arrange(&rows, "", self.order, self.folders_on_top, &[]);
+        let order = arrange(&rows, "", self.order, self.folders_on_top);
         let mut slots: Vec<Option<Row>> = rows.into_iter().map(Some).collect();
         order.into_iter().filter_map(|i| slots[i].take()).collect()
     }

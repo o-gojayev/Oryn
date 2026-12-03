@@ -1671,11 +1671,7 @@ pub(crate) fn long_settings_descriptions_wrap_inside_their_row(cx: &mut TestAppC
     click(cx, window, "section-window");
     let short = bounds_of(cx, window, "settings-dual-hint");
     for (section, row, hint) in [
-        (
-            "section-files",
-            "settings-type-chips",
-            "settings-type-chips-hint",
-        ),
+        ("section-files", "settings-hidden", "settings-hidden-hint"),
         (
             "section-copy-move",
             "settings-verify",
@@ -5508,7 +5504,7 @@ mod theme;
 mod theme_review;
 mod theme_surfaces;
 mod trash_error;
-mod type_chips;
+mod type_chips_removed;
 mod type_jump;
 mod window_place;
 mod zip_dates;
