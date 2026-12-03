@@ -384,9 +384,7 @@ fn a_cut_in_oryn_survives_a_cancelled_move_and_can_still_be_pasted(cx: &mut Test
     assert!(a.join("other.txt").is_file());
     assert_eq!(clears(), 0);
 
-    if cx.update(|cx| ws.read(cx).active_for_test()) != 1 {
-        send(cx, window, SwitchPane);
-    }
+    assert_eq!(cx.update(|cx| ws.read(cx).active_for_test()), 1);
     send(cx, window, PasteItems);
     settle(cx, &ws, 1);
     assert_eq!(names_in(&b), vec!["notes.txt", "other.txt"]);
