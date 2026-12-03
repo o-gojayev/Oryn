@@ -303,6 +303,8 @@ mod tests {
 
     #[test]
     fn trash_refuses_a_folder_with_system_files_when_the_option_is_off() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let t = tree();
         let out = trash(&[t.path().join("junk")], false);
         assert_eq!(out.kept, [t.path().join("junk")]);
@@ -311,6 +313,8 @@ mod tests {
 
     #[test]
     fn trash_reports_a_folder_that_is_gone() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let t = tempfile::tempdir().unwrap();
         let out = trash(&[t.path().join("missing")], true);
         assert_eq!(out.failed.len(), 1);

@@ -23,6 +23,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
     let data = data_dir();
     for name in [
         "settings.json",
+        "settings.json.bad",
         "favorites.json",
         "tags.json",
         "bookmarks.json",
@@ -38,6 +39,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         let _ = std::fs::remove_file(data.join(name));
     }
     crate::opener::LAUNCHED.lock().clear();
+    file_clipboard::reset();
     unsafe {
         std::env::set_var("ORYN_DATA_DIR", data);
     }
@@ -3813,6 +3815,7 @@ fn a_move_to_trash_is_undone_and_redone(cx: &mut TestAppContext) {
 }
 
 mod tags;
+mod tags_follow;
 
 mod file_history;
 
@@ -3823,6 +3826,8 @@ mod sftp;
 mod stats;
 
 mod quick_view;
+
+mod long_menus;
 
 mod sync;
 mod trash;
@@ -5329,7 +5334,10 @@ fn the_failed_list_shows_fifty_and_counts_the_rest(cx: &mut TestAppContext) {
 
 fn corrupt_next_copy(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &'static str) {
     job_progress(cx, ws).on_copied(move |dst| {
-        if dst.file_name().is_some_and(|n| n == name) {
+        if dst
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy() == format!(".{name}.oryn-part"))
+        {
             std::fs::write(dst, "corrupted").unwrap();
         }
     });
@@ -5417,11 +5425,14 @@ mod closed_tabs;
 mod cloud;
 mod copy_contents;
 mod copy_path;
+mod dialog_error;
 mod drag_out;
+mod drive_letter;
 mod eject;
 mod empty_folders;
 #[cfg(unix)]
 mod exact_names;
+mod file_clipboard;
 mod flat_view;
 mod folder_sizes;
 mod folder_with_selection;
@@ -5433,17 +5444,32 @@ mod inspector_fit;
 mod jump;
 mod links;
 mod media_columns;
+mod mouse_nav;
+mod network_drives;
+mod open_new_tab;
 mod paste_file;
 mod pinned_tabs;
 mod plurals;
 mod queue;
+mod quit;
+mod refresh;
+mod rename_case;
 mod rename_stem;
+#[cfg(unix)]
+mod safe_replace;
 mod saved_searches;
 mod scale_zoom;
 mod select_visible;
+mod settings_values;
 mod shelf;
+mod sidebar_rows;
+mod space_check;
 mod spring_folders;
+mod status_bar;
 mod tab_fields;
 mod terminal;
+mod trash_error;
 mod type_chips;
 mod type_jump;
+mod window_place;
+mod zip_dates;
