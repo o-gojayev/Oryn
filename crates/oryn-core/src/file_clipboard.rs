@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
 
@@ -36,9 +37,13 @@ pub fn offered(paths: &[PathBuf]) -> bool {
 
 pub fn all_gone(paths: &[PathBuf]) -> bool {
     !paths.is_empty()
-        && paths
-            .iter()
-            .all(|p| !is_virtual(p) && p.symlink_metadata().is_err())
+        && paths.iter().all(|p| {
+            !is_virtual(p)
+                && matches!(
+                    p.symlink_metadata().map_err(|e| e.kind()),
+                    Err(ErrorKind::NotFound | ErrorKind::NotADirectory)
+                )
+        })
 }
 
 pub fn drop_files(paths: &[PathBuf]) -> Vec<u8> {
@@ -47,12 +52,34 @@ pub fn drop_files(paths: &[PathBuf]) -> Vec<u8> {
     bytes.extend_from_slice(&[0; 12]);
     bytes.extend_from_slice(&1u32.to_le_bytes());
     for path in paths {
-        for unit in path.to_string_lossy().encode_utf16().chain(Some(0)) {
+        for unit in name_units(path).into_iter().chain(Some(0)) {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
     }
     bytes.extend_from_slice(&[0, 0]);
     bytes
+}
+
+#[cfg(windows)]
+fn name_units(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().collect()
+}
+
+#[cfg(windows)]
+fn name_from(units: &[u16]) -> PathBuf {
+    use std::os::windows::ffi::OsStringExt;
+    PathBuf::from(std::ffi::OsString::from_wide(units))
+}
+
+#[cfg(not(windows))]
+fn name_units(path: &Path) -> Vec<u16> {
+    path.to_string_lossy().encode_utf16().collect()
+}
+
+#[cfg(not(windows))]
+fn name_from(units: &[u16]) -> PathBuf {
+    PathBuf::from(String::from_utf16_lossy(units))
 }
 
 pub fn files_in(bytes: &[u8]) -> Vec<PathBuf> {
@@ -70,7 +97,7 @@ pub fn files_in(bytes: &[u8]) -> Vec<PathBuf> {
     units
         .split(|unit| *unit == 0)
         .take_while(|name| !name.is_empty())
-        .map(|name| PathBuf::from(String::from_utf16_lossy(name)))
+        .map(name_from)
         .collect()
 }
 
@@ -377,6 +404,30 @@ mod tests {
     }
 
     #[test]
+    fn a_path_below_a_file_is_gone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert!(all_gone(&[file.join("below.txt")]));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_the_disk_cannot_read_is_not_gone() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let inside = locked.join("a.txt");
+        std::fs::write(&inside, "x").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let gone = all_gone(std::slice::from_ref(&inside));
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!gone);
+        assert!(all_gone(&[tmp.path().join("missing").join("a.txt")]));
+    }
+
+    #[test]
     fn publishing_hands_the_files_effect_and_text_to_the_system() {
         let _lock = LOCK.lock();
         fake(record);
@@ -449,6 +500,18 @@ mod tests {
             std::fs::write(&one, "x").unwrap();
             std::fs::create_dir(&two).unwrap();
             vec![one, two]
+        }
+
+        #[test]
+        fn a_name_with_a_broken_character_goes_out_and_comes_back_unchanged() {
+            use std::os::windows::ffi::OsStringExt;
+            let broken = PathBuf::from(std::ffi::OsString::from_wide(&[
+                0x43, 0x3a, 0x5c, 0xd800, 0x2e, 0x74, 0x78, 0x74,
+            ]));
+            assert_eq!(
+                files_in(&drop_files(std::slice::from_ref(&broken))),
+                vec![broken]
+            );
         }
 
         fn utf16(bytes: &[u8]) -> String {

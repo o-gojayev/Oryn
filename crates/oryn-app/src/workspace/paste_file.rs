@@ -12,6 +12,7 @@ use super::dialog::Dialog;
 use crate::actions::*;
 
 const NOTHING_TO_PASTE: &str = "Cut or copy something first.";
+const ALREADY_MOVING: &str = "These files are already being moved.";
 const NOTHING_TO_PASTE_AS_FILE: &str = "Copy some text or an image first.";
 const UNREADABLE_IMAGE: &str = "Can't read the image on the clipboard.";
 
@@ -57,11 +58,13 @@ fn content_of(item: &ClipboardItem) -> Option<Result<Pasted, &'static str>> {
     })
 }
 
-pub(super) fn cut_elsewhere(item: Option<&ClipboardItem>, sources: &[PathBuf]) -> bool {
-    file_clipboard::effect() == Some(Effect::Move)
-        && item
-            .and_then(files_of)
-            .is_some_and(|files| sources.iter().all(|s| files.contains(s)))
+pub(super) fn cut_holding(
+    item: Option<&ClipboardItem>,
+    sources: &[PathBuf],
+) -> Option<Vec<PathBuf>> {
+    let files = item.and_then(files_of)?;
+    (file_clipboard::effect() == Some(Effect::Move) && sources.iter().all(|s| files.contains(s)))
+        .then_some(files)
 }
 
 pub(super) fn has_content(item: Option<&ClipboardItem>) -> bool {
@@ -69,6 +72,36 @@ pub(super) fn has_content(item: Option<&ClipboardItem>) -> bool {
 }
 
 impl Workspace {
+    pub(super) fn cut_list_holding(
+        &self,
+        sources: &[PathBuf],
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<PathBuf>> {
+        if let Some((BatchKind::Move, cut)) = &self.clipboard
+            && sources.iter().all(|s| cut.contains(s))
+        {
+            return Some(cut.clone());
+        }
+        cut_holding(cx.read_from_clipboard().as_ref(), sources)
+    }
+
+    pub(super) fn forget_cut(&mut self, cut: &[PathBuf], cx: &mut Context<Self>) {
+        if !file_clipboard::all_gone(cut) {
+            return;
+        }
+        if let Some((BatchKind::Move, own)) = &self.clipboard
+            && own == cut
+        {
+            self.clipboard = None;
+        }
+        let item = cx.read_from_clipboard();
+        if file_clipboard::effect() == Some(Effect::Move)
+            && item.as_ref().and_then(files_of).as_deref() == Some(cut)
+        {
+            file_clipboard::clear();
+        }
+    }
+
     pub(super) fn paste_items(
         &mut self,
         _: &PasteItems,
@@ -105,6 +138,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if kind == BatchKind::Move && self.cut_moving(&sources) {
+            return self.report(ALREADY_MOVING.into(), cx);
+        }
         if kind == BatchKind::Move && file_clipboard::all_gone(&sources) {
             self.clipboard = None;
             return self.report(NOTHING_TO_PASTE.into(), cx);
