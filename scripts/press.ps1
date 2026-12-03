@@ -6,6 +6,7 @@ param(
 )
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -161,6 +162,12 @@ function Start-App {
         if ($s.settle) { Start-Sleep -Milliseconds $s.settle }
     }
 }
+function Own-Clipboard {
+    $root = $files.TrimEnd("\") + "\"
+    $list = @([System.Windows.Forms.Clipboard]::GetFileDropList())
+    if ($list.Count -eq 0) { return $false }
+    return @($list | Where-Object { -not $_.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) }).Count -eq 0
+}
 function Wanted($name, $list) {
     if ($list.Count -eq 0) { return $true }
     return @($list | Where-Object { $name -like $_ }).Count -gt 0
@@ -194,6 +201,7 @@ try {
             if ($script:cfg.scroll -and $e) { $e = Into-View $t.Key }
             $id = "{0:d3}" -f $n
             if (-not $e) { Write-Output "$id|MISSING|$($t.Key)"; $script:bad = $true; continue }
+            if ($t.Name -like "Paste*" -and -not (Own-Clipboard)) { Write-Output "$id|SKIPPED|$($t.Key)|the clipboard holds something else"; continue }
             $secret = $private -contains $t.Name
             Mouse ($e.X + $e.W / 2) ($e.Y + $e.H / 2) "none"
             Start-Sleep -Milliseconds 700
