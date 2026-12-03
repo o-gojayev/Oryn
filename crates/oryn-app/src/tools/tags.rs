@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::input::InputState;
+use oryn_core::plain_error::plain_error;
 use oryn_core::tools::tag_defs::{SWATCHES, TagDef, TagDefs};
 use oryn_core::tools::tags::Tags;
 
@@ -73,7 +74,7 @@ impl TagsTool {
     }
 
     fn fail(&mut self, err: String, cx: &mut Context<Self>) {
-        self.error = Some(err);
+        self.error = Some(plain_error(&err));
         cx.notify();
     }
 

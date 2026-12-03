@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui_kit::component::input::InputState;
 use oryn_core::format::fmt_size;
+use oryn_core::plain_error::plain_error;
 use oryn_core::saved_searches::SavedSearch;
 use oryn_core::tools::find::{Hit, find};
 use parking_lot::Mutex;
@@ -153,7 +154,7 @@ impl SearchTool {
     }
 
     fn fail(&mut self, message: String, cx: &mut Context<Self>) {
-        self.status = Some((message, true));
+        self.status = Some((plain_error(&message), true));
         cx.notify();
     }
 

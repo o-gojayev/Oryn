@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use oryn_core::plain_error::plain_error;
 use oryn_core::trash_view::{self, TrashEntry};
 
 use super::*;
@@ -68,7 +69,7 @@ impl TrashTool {
     }
 
     pub fn fail(&mut self, text: String, cx: &mut Context<Self>) {
-        self.note = Some(Note::Failed(text));
+        self.note = Some(Note::Failed(plain_error(&text)));
         self.reload(cx);
     }
 

@@ -62,6 +62,7 @@ struct FakePlayer {
     log: Rc<Log>,
     playing: bool,
     at: Duration,
+    refuses_seek: bool,
 }
 
 impl AudioOutput for FakeOutput {
@@ -74,6 +75,7 @@ impl AudioOutput for FakeOutput {
             log: self.0.clone(),
             playing: false,
             at: Duration::ZERO,
+            refuses_seek: path.to_string_lossy().contains("unseekable"),
         }))
     }
 }
@@ -102,6 +104,9 @@ impl AudioPlayer for FakePlayer {
     }
 
     fn seek(&mut self, to: Duration) -> Result<()> {
+        if self.refuses_seek {
+            bail!("the seek failed (os error 5)");
+        }
         self.at = to;
         self.log.push(format!("seek {}", to.as_secs()));
         Ok(())

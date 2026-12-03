@@ -5457,6 +5457,7 @@ mod open_in;
 mod open_new_tab;
 mod paste_file;
 mod pinned_tabs;
+mod plain_error;
 mod plurals;
 mod queue;
 mod quit;
