@@ -123,7 +123,10 @@ fn clean_reason(text: &str, path: &Path) -> String {
         }
         _ => text,
     };
-    text.trim_matches('"').trim_end_matches('.').to_string()
+    match text.trim_matches('"').trim_end_matches('.') {
+        "" => NO_REASON.into(),
+        reason => reason.into(),
+    }
 }
 
 fn ensure_moved(name: &str, path: &Path) -> ServiceResult<()> {
@@ -409,6 +412,19 @@ mod tests {
             ),
             "Could not move a.txt to the Trash: the disk is full."
         );
+    }
+
+    #[test]
+    fn a_failure_without_a_description_says_so() {
+        for description in ["", "\"\"", "."] {
+            let error = trash::Error::Unknown {
+                description: description.into(),
+            };
+            assert_eq!(
+                trash_failure("report.txt", Path::new("/tmp/report.txt"), &error),
+                "Could not move report.txt to the Trash: the system did not say why."
+            );
+        }
     }
 
     #[test]

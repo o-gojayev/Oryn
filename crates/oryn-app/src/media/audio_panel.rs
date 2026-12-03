@@ -6,6 +6,7 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::media::{MediaInfo, Timeline, clock};
+use oryn_core::plain_error::plain_error;
 
 use super::facts::{Load, facts_row};
 use super::seek_bar::SeekBar;
@@ -91,7 +92,7 @@ impl AudioPanel {
                     self.error = None;
                 }
                 Err(e) => {
-                    self.error = Some(e.to_string());
+                    self.error = Some(plain_error(&e.to_string()));
                     cx.notify();
                     return;
                 }
@@ -119,7 +120,7 @@ impl AudioPanel {
         if let Some(player) = self.player.as_mut()
             && let Err(e) = player.seek(to)
         {
-            self.error = Some(e.to_string());
+            self.error = Some(plain_error(&e.to_string()));
         }
         cx.notify();
     }

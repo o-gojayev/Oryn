@@ -4,6 +4,7 @@ use gpui_kit::*;
 use oryn_core::batch::BatchKind;
 use oryn_core::file_clipboard::{self, Effect};
 use oryn_core::format::{fmt_size, row_date_text};
+use oryn_core::plain_error::plain_error;
 use oryn_core::services::remote::mount;
 use oryn_core::tools::launch::{Os, editor_command};
 use oryn_core::ui::arrange::SortField;
@@ -386,7 +387,7 @@ impl Workspace {
                         rows.push(("Permissions", props.mode_oct.clone()));
                     }
                 }
-                Err(e) => rows.push(("Error", e.to_string())),
+                Err(e) => rows.push(("Error", plain_error(&e.to_string()))),
             }
             if is_dir {
                 let target = path.clone();
@@ -779,6 +780,11 @@ impl Workspace {
 
     #[cfg(test)]
     pub fn trash_tool(&self) -> Option<Entity<crate::tools::trash::TrashTool>> {
+        self.tool_view()
+    }
+
+    #[cfg(test)]
+    pub fn disk_tool(&self) -> Option<Entity<crate::tools::disk::DiskTool>> {
         self.tool_view()
     }
 

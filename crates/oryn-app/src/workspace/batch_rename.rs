@@ -7,6 +7,7 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::format::plural;
+use oryn_core::plain_error::plain_error;
 use oryn_core::ui::rename::{
     CaseTransform, Day, MultiRename as Options, NumberPosition, apply_plan, plan,
 };
@@ -189,7 +190,7 @@ impl Workspace {
             Some(e) => {
                 self.tags_follow(&moves);
                 if let Some(b) = &mut self.batch {
-                    b.error = Some(e.into());
+                    b.error = Some(plain_error(&e).into());
                 }
                 cx.notify();
             }

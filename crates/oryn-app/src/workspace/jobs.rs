@@ -11,6 +11,7 @@ use oryn_core::batch::{self, BatchKind, BatchReport, Progress, RetryItem};
 use oryn_core::format::{fmt_duration, fmt_size};
 use oryn_core::group_folder::{Grouped, group_into_folder};
 use oryn_core::job_queue::{DriveKey, JobId, job_drive};
+use oryn_core::plain_error::plain_error;
 use oryn_core::services::fs_delete::delete_path;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
 use oryn_core::services::remote::{mount, transfer};
@@ -335,7 +336,7 @@ fn failure_lines(items: &[(String, String)]) -> Vec<String> {
     let mut lines: Vec<String> = items
         .iter()
         .take(SHOWN_FAILURES)
-        .map(|(name, error)| format!("{name}: {error}"))
+        .map(|(name, error)| format!("{name}: {}", plain_error(error)))
         .collect();
     if items.len() > SHOWN_FAILURES {
         lines.push(format!("and {} more", items.len() - SHOWN_FAILURES));

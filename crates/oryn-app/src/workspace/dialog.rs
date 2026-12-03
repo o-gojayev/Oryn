@@ -10,6 +10,7 @@ use oryn_core::batch::{self, BatchKind};
 use oryn_core::clash::{self, Clash, Facts, Preview, Side};
 use oryn_core::compare::{CompareFilesIn, compare_files};
 use oryn_core::format::{fmt_size, time_text};
+use oryn_core::plain_error::plain_error;
 use oryn_core::saved_searches::SavedSearch;
 use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::{mount, transfer};
@@ -707,7 +708,8 @@ impl Workspace {
     }
 
     fn fail(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
-        self.dialog_error = Some(text.into());
+        let text: SharedString = text.into();
+        self.dialog_error = Some(plain_error(&text).into());
         cx.notify();
     }
 

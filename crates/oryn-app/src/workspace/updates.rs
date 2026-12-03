@@ -1,4 +1,5 @@
 use gpui_kit::*;
+use oryn_core::plain_error::plain_error;
 use oryn_core::update::{Plan, Release};
 
 use super::Workspace;
@@ -109,7 +110,7 @@ impl Workspace {
                                 release,
                                 stage: UpdateStage::Failed,
                             });
-                            this.dialog_error = Some(error.into());
+                            this.dialog_error = Some(plain_error(&error).into());
                         }
                         cx.notify();
                     }

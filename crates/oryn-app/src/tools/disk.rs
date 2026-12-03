@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use oryn_core::format::fmt_size;
+use oryn_core::plain_error::plain_error;
 use oryn_core::services::fs_size::{DiskSpaceAnalysis, analyze_directory};
 
 use super::*;
@@ -58,7 +59,7 @@ impl DiskTool {
                 t.busy = false;
                 match res {
                     Ok(d) => t.data = Some(d),
-                    Err(e) => t.error = Some(e),
+                    Err(e) => t.error = Some(plain_error(&e)),
                 }
             },
         ));
@@ -317,5 +318,23 @@ mod tests {
         bounds_of(cx, window, "disk-two-2 files");
         bounds_of(cx, window, "disk-none-0 files");
         bounds_of(cx, window, "disk-summary-7 B in 3 files and 2 folders");
+    }
+
+    #[gpui_kit::test]
+    fn a_folder_that_is_gone_says_why_without_the_system_number(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (window, ws) = open(cx, &a, &b);
+        std::fs::remove_dir_all(&a).unwrap();
+        send(cx, window, crate::actions::ShowDiskSpace);
+        frame(cx, window);
+        let tool = cx
+            .update(|cx| ws.read(cx).disk_tool())
+            .expect("the disk tool is open");
+        let error = cx
+            .update(|cx| tool.read(cx).error.clone())
+            .expect("the folder error is shown");
+        assert!(!error.is_empty(), "{error}");
+        assert!(!error.contains("os error"), "{error}");
     }
 }

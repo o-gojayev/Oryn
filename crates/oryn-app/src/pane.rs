@@ -1,4 +1,5 @@
 use oryn_core::closed_tabs::ClosedTab;
+use oryn_core::plain_error::plain_error;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -1387,7 +1388,7 @@ impl FilePane {
                 self.read_media_missing(cx);
             }
             Err(err) => {
-                self.error = Some(format!("Can't open this folder: {err}").into());
+                self.error = Some(plain_error(&format!("Can't open this folder: {err}")).into());
             }
         }
         self.load_time = started.elapsed();
@@ -2094,7 +2095,9 @@ impl FilePane {
                 }
                 self.reset_columns(cx);
             }
-            Err(err) => self.error = Some(format!("Can't open this folder: {err}").into()),
+            Err(err) => {
+                self.error = Some(plain_error(&format!("Can't open this folder: {err}")).into())
+            }
         }
         self.decorate(cx);
         self.measure_missing(cx);
@@ -2236,11 +2239,11 @@ impl FilePane {
     }
 
     pub fn report_after_load(&mut self, text: String) {
-        self.queued_notice = Some(text.into());
+        self.queued_notice = Some(plain_error(&text).into());
     }
 
     pub fn report(&mut self, text: String, cx: &mut Context<Self>) {
-        self.notice = Some(text.into());
+        self.notice = Some(plain_error(&text).into());
         cx.notify();
     }
 

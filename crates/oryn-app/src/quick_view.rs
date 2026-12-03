@@ -8,6 +8,7 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::format::{fmt_size, time_text};
 use oryn_core::office::OfficeDoc;
+use oryn_core::plain_error::plain_error;
 use oryn_core::preview::{self, Block, Kind, Lang, Span, Tok};
 use oryn_core::ui::edit_text;
 
@@ -661,7 +662,7 @@ impl QuickView {
         let disk = match edit_text::read_for_edit(&self.path, MAX_TEXT as u64) {
             Ok(disk) => disk,
             Err(e) => {
-                self.edit_error = Some(e);
+                self.edit_error = Some(plain_error(&e));
                 cx.notify();
                 return;
             }
@@ -710,7 +711,7 @@ impl QuickView {
                 true
             }
             Err(e) => {
-                self.edit_error = Some(e);
+                self.edit_error = Some(plain_error(&e));
                 cx.notify();
                 false
             }
