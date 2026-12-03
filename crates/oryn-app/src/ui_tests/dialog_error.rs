@@ -67,3 +67,45 @@ fn a_short_error_keeps_the_dialog_size(cx: &mut TestAppContext) {
     assert_eq!(panel.size, size(px(440.0), px(166.5)));
     assert_eq!(error.size.height, px(18.0));
 }
+
+#[gpui_kit::test]
+fn an_error_with_a_very_long_path_scrolls_and_the_buttons_stay_in_the_window(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let deep = (0..4).fold(a, |dir, _| dir.join("n".repeat(200)));
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::write(deep.join("notes.txt"), "x").unwrap();
+    let (window, ws) = open(cx, &deep, &b);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(400.0)));
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, RenameItem);
+    std::fs::remove_file(deep.join("notes.txt")).unwrap();
+    type_into_dialog(cx, window, &ws, "other.txt");
+    click(cx, window, "dialog-Rename");
+    let panel = bounds_of(cx, window, "dialog-panel");
+    let error = bounds_of(cx, window, "dialog-error");
+    let text = bounds_of(cx, window, "dialog-error-text");
+    let buttons = bounds_of(cx, window, "dialog-Rename");
+    assert_eq!(error.size.height, px(108.0));
+    assert!(text.size.height > px(216.0), "{text:?}");
+    assert!(error.bottom() <= buttons.top());
+    assert!(buttons.bottom() <= panel.bottom());
+    assert!(
+        panel.top() >= px(0.0) && panel.bottom() <= px(400.0),
+        "{panel:?}"
+    );
+
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_event(gpui_kit::ScrollEvent {
+        position: error.center(),
+        delta: gpui_kit::ScrollDelta::Lines(gpui_kit::point(0.0, -500.0)),
+        modifiers: Modifiers::none(),
+        ..Default::default()
+    });
+    v.run_until_parked();
+    let end = bounds_of(cx, window, "dialog-error-text");
+    assert_eq!(end.bottom(), error.bottom());
+    assert_eq!(bounds_of(cx, window, "dialog-Rename"), buttons);
+}

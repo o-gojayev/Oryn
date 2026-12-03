@@ -1357,13 +1357,20 @@ impl Workspace {
                         }))
                         .child(
                             div()
+                                .id("dialog-error")
                                 .debug_selector(|| "dialog-error".to_string())
                                 .min_h(px(18.0))
+                                .max_h(px(108.0))
+                                .overflow_y_scroll()
                                 .mt(px(4.0))
                                 .text_size(px(12.0))
                                 .line_height(px(18.0))
                                 .text_color(hex(0xff6961))
-                                .children(self.dialog_error.clone()),
+                                .children(self.dialog_error.clone().map(|error| {
+                                    div()
+                                        .debug_selector(|| "dialog-error-text".to_string())
+                                        .child(error)
+                                })),
                         )
                         .child(
                             div()
