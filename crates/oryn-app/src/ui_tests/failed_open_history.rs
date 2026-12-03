@@ -29,3 +29,14 @@ fn a_folder_that_fails_to_open_leaves_back_and_forward_alone(cx: &mut TestAppCon
         b
     );
 }
+
+#[gpui_kit::test]
+fn a_first_folder_that_is_missing_shows_its_error_with_no_history(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, _a, b) = dirs();
+    let (_window, ws) = open(cx, &tmp.path().join("gone"), &b);
+    settle(cx, &ws, 0);
+    let error = cx.update(|cx| ws.read(cx).pane_at(0).read(cx).error.clone());
+    assert!(error.is_some_and(|e| e.starts_with("Can't open this folder")));
+    assert_eq!(history(cx, &ws), (vec![], vec![]));
+}

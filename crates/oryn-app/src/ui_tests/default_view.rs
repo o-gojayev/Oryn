@@ -94,3 +94,15 @@ fn the_look_view_waits_for_flat_view_to_end(cx: &mut TestAppContext) {
     settle(cx, &ws, 0);
     assert_eq!(folder_view(cx, &ws, 0).0, ViewMode::Columns);
 }
+
+#[gpui_kit::test]
+fn a_folder_with_its_own_saved_view_ignores_the_look_view(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b, _c) = three_folders();
+    let (window, ws) = open(cx, &a, &b);
+    settle(cx, &ws, 0);
+    send(cx, window, crate::actions::ViewColumns);
+    look_view(cx, window, "view-grid");
+    assert_eq!(folder_view(cx, &ws, 0).0, ViewMode::Columns);
+    assert_eq!(folder_view(cx, &ws, 1).0, ViewMode::Grid);
+}
