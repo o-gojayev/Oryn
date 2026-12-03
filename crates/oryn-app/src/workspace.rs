@@ -1889,8 +1889,11 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(10.0))
-            .h(px(46.0))
+            .flex_wrap()
+            .gap_x(px(10.0))
+            .gap_y(px(4.0))
+            .min_h(px(46.0))
+            .py(px(9.0))
             .px(px(18.0))
             .child(
                 Self::group()

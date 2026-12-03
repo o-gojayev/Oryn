@@ -43,3 +43,37 @@ fn the_current_folder_crumb_and_settings_stay_visible_in_a_small_window_with_man
         "crumb {crumb:?} past {width}"
     );
 }
+
+#[gpui_kit::test]
+fn every_toolbar_button_stays_inside_a_small_window(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, _ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "settings-scale-150");
+    click(cx, window, "btn-settings-done");
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(560.0)));
+    cx.run_until_parked();
+    for name in [
+        "tool-up",
+        "tool-view-list",
+        "tool-view-columns",
+        "tool-preview-panel",
+        "tool-more",
+    ] {
+        let button = bounds_of(cx, window, name);
+        assert!(button.right() <= px(900.0), "{name}: {button:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn the_toolbar_stays_on_one_line_in_a_wide_window(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, _ws) = open(cx, &a, &b);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(900.0)));
+    cx.run_until_parked();
+    let up = bounds_of(cx, window, "tool-up");
+    let more = bounds_of(cx, window, "tool-more");
+    assert_eq!(up.top(), more.top());
+}
