@@ -124,6 +124,7 @@ actions!(
         FocusSearch,
         CycleTray,
         NewTab,
+        OpenInNewTab,
         ReopenClosedTab,
         CloseTab,
         CloseOtherTabs,
