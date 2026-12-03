@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::format::{fmt_size, time_text};
 use crate::services::fs_delete::remove_exact;
+use crate::services::fs_rename::same_entry;
 use crate::ui::rename::numbered_name;
 
 #[cfg(target_os = "macos")]
@@ -154,29 +155,47 @@ pub fn restore(entries: &[TrashEntry], on_clash: OnClash) -> Result<usize, Strin
     if entries.iter().any(|e| !e.restorable()) {
         return Err(UNKNOWN_ORIGIN.into());
     }
-    let mut restored = 0;
+    let mut restored = Vec::new();
     for entry in &entries {
-        restored += usize::from(restore_one(entry, on_clash)?);
+        if let Some(path) = restore_one(entry, on_clash, &restored)? {
+            restored.push(path);
+        }
     }
-    Ok(restored)
+    Ok(restored.len())
 }
 
-fn restore_one(entry: &TrashEntry, on_clash: OnClash) -> Result<bool, String> {
+fn restore_one(
+    entry: &TrashEntry,
+    on_clash: OnClash,
+    earlier: &[PathBuf],
+) -> Result<Option<PathBuf>, String> {
     let original = entry.original.as_deref().unwrap_or(Path::new(""));
     let parent = original.parent().unwrap_or(Path::new(""));
     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     let taken = |name: &str| parent.join(name).symlink_metadata().is_ok();
+    let ours = earlier
+        .iter()
+        .any(|p| same_entry(p, &parent.join(&entry.name)));
+    let on_clash = match on_clash {
+        OnClash::Replace if ours => OnClash::KeepBoth,
+        other => other,
+    };
     match (taken(&entry.name), on_clash) {
-        (false, _) => sys::restore_as(entry, &entry.name).map(|()| true),
-        (true, OnClash::Skip) => Ok(false),
+        (false, _) => {
+            let landed = parent.join(&entry.name);
+            sys::restore_as(entry, &entry.name).map(|()| Some(landed))
+        }
+        (true, OnClash::Skip) => Ok(None),
         (true, OnClash::Replace) => replace(
             entry,
             original,
             &numbered_name(".oryn-replaced", true, taken),
-        ),
+        )
+        .map(|done| done.then(|| parent.join(&entry.name))),
         (true, OnClash::KeepBoth) => {
             let free = numbered_name(&entry.name, entry.is_dir, taken);
-            sys::restore_as(entry, &free).map(|()| true)
+            let landed = parent.join(&free);
+            sys::restore_as(entry, &free).map(|()| Some(landed))
         }
     }
 }
