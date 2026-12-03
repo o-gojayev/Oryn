@@ -353,6 +353,7 @@ mod tests {
                 to: moved,
                 stamp: 0,
                 case_only: false,
+                was: None,
             },
             Change::Copied {
                 src: dir.path().join("src"),
@@ -380,6 +381,7 @@ mod tests {
                 to: folder.clone(),
                 stamp: 0,
                 case_only: false,
+                was: None,
             },
             Change::Copied {
                 src: dir.path().join("src2"),

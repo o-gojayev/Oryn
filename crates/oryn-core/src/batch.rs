@@ -295,12 +295,12 @@ impl BatchReport {
     }
 }
 
-fn landed(kind: BatchKind, src: &Path, to: Option<&Path>) -> Option<Change> {
+fn landed(kind: BatchKind, src: &Path, to: Option<&Path>, was: Option<u64>) -> Option<Change> {
     let to = to?;
     if kind == BatchKind::Copy {
         Change::copied(src, to)
     } else {
-        Change::moved(src, to)
+        Change::moved_was(src, to, was)
     }
 }
 
@@ -636,6 +636,9 @@ fn run_steps(
         let mut replaced = false;
         let mut landings: Vec<(PathBuf, PathBuf)> = Vec::new();
         let mut trashed: Option<Change> = None;
+        let was = (kind == BatchKind::Move)
+            .then(|| crate::undo::folder_stamp_of(src))
+            .flatten();
         let result: Result<Option<TransferOut>, String> = match (kind, dest_dir) {
             (BatchKind::Copy | BatchKind::Move, Some(dir)) => {
                 let twin = claim.key.as_ref().is_some_and(|key| taken.contains(key));
@@ -720,7 +723,7 @@ fn run_steps(
                     if out.skipped.unwrap_or(0) == 0 && out.src_kept != Some(true) && !replaced {
                         report
                             .changes
-                            .extend(landed(kind, src, moved_to.as_deref()));
+                            .extend(landed(kind, src, moved_to.as_deref(), was));
                     } else if out.src_kept == Some(true) && !replaced {
                         report.changes.extend(
                             out.moved
@@ -1879,6 +1882,140 @@ mod tests {
         assert!(src.join("folder/sub/d.txt").exists());
         assert!(!dst.join("folder/a.txt").exists());
         assert!(!dst.join("folder/sub/d.txt").exists());
+    }
+
+    fn hop(journal: &mut crate::undo::Journal, folder: &Path, into: &Path) -> PathBuf {
+        fs::create_dir_all(into).unwrap();
+        let mut report = run(
+            BatchKind::Move,
+            &[folder.to_path_buf()],
+            Some(into),
+            OverwritePolicy::Skip,
+            &Progress::default(),
+        );
+        assert!(report.failed.is_empty());
+        journal.record("Move", std::mem::take(&mut report.changes));
+        into.join(folder.file_name().unwrap())
+    }
+
+    fn swap_for_new_folder(path: &Path) {
+        fs::rename(path, path.with_extension("old")).unwrap();
+        fs::create_dir(path).unwrap();
+        fs::write(path.join("new.txt"), "new").unwrap();
+    }
+
+    fn one_folder() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let start = tmp.path().join("d0/x");
+        fs::create_dir_all(&start).unwrap();
+        fs::write(start.join("f.txt"), "data").unwrap();
+        (tmp, start)
+    }
+
+    #[test]
+    fn a_rename_then_a_copied_move_of_a_folder_undoes_and_redoes_step_by_step() {
+        let (tmp, start) = one_folder();
+        let mut journal = crate::undo::Journal::default();
+        let renamed = tmp.path().join("d0/y");
+        fs::rename(&start, &renamed).unwrap();
+        journal.record(
+            "Rename",
+            vec![crate::undo::Change::moved(&start, &renamed).unwrap()],
+        );
+        let _refused = refuse_renames();
+        let landed = hop(&mut journal, &renamed, &tmp.path().join("d1"));
+        assert!(landed.join("f.txt").exists() && !renamed.exists());
+        journal.undo().unwrap();
+        assert!(renamed.join("f.txt").exists() && !landed.exists());
+        journal.undo().unwrap();
+        assert!(start.join("f.txt").exists() && !renamed.exists());
+        journal.redo().unwrap();
+        journal.redo().unwrap();
+        assert!(landed.join("f.txt").exists());
+        assert!(!start.exists() && !renamed.exists());
+    }
+
+    #[test]
+    fn three_copied_moves_of_a_folder_undo_and_redo_all_the_way() {
+        let (tmp, start) = one_folder();
+        let mut journal = crate::undo::Journal::default();
+        let _refused = refuse_renames();
+        let one = hop(&mut journal, &start, &tmp.path().join("d1"));
+        let two = hop(&mut journal, &one, &tmp.path().join("d2"));
+        let three = hop(&mut journal, &two, &tmp.path().join("d3"));
+        for _ in 0..2 {
+            journal.undo().unwrap();
+            journal.undo().unwrap();
+            journal.undo().unwrap();
+            assert!(start.join("f.txt").exists());
+            assert!(!one.exists() && !two.exists() && !three.exists());
+            journal.redo().unwrap();
+            journal.redo().unwrap();
+            journal.redo().unwrap();
+            assert!(three.join("f.txt").exists());
+            assert!(!start.exists() && !one.exists() && !two.exists());
+        }
+    }
+
+    #[test]
+    fn a_folder_replaced_between_two_copied_moves_stops_the_earlier_undo() {
+        let (tmp, start) = one_folder();
+        let mut journal = crate::undo::Journal::default();
+        let _refused = refuse_renames();
+        let one = hop(&mut journal, &start, &tmp.path().join("d1"));
+        swap_for_new_folder(&one);
+        let two = hop(&mut journal, &one, &tmp.path().join("d2"));
+        journal.undo().unwrap();
+        assert!(one.join("new.txt").exists() && !two.exists());
+        let err = journal.undo().unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        assert!(one.join("new.txt").exists() && !start.exists());
+    }
+
+    #[test]
+    fn a_folder_replaced_after_a_copied_move_is_undone_stops_the_earlier_undo() {
+        let (tmp, start) = one_folder();
+        let mut journal = crate::undo::Journal::default();
+        let _refused = refuse_renames();
+        let one = hop(&mut journal, &start, &tmp.path().join("d1"));
+        let two = hop(&mut journal, &one, &tmp.path().join("d2"));
+        journal.undo().unwrap();
+        swap_for_new_folder(&one);
+        let err = journal.undo().unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        assert!(one.join("new.txt").exists() && !start.exists() && !two.exists());
+    }
+
+    #[test]
+    fn a_folder_replaced_after_a_copied_move_stops_its_undo() {
+        let (tmp, start) = one_folder();
+        let mut journal = crate::undo::Journal::default();
+        let _refused = refuse_renames();
+        let one = hop(&mut journal, &start, &tmp.path().join("d1"));
+        let two = hop(&mut journal, &one, &tmp.path().join("d2"));
+        swap_for_new_folder(&two);
+        assert!(journal.undo().unwrap_err().contains("changed"));
+        assert!(two.join("new.txt").exists() && !one.exists());
+    }
+
+    #[test]
+    fn a_moved_file_keeps_no_folder_stamp_so_files_never_follow_a_new_identity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("f.txt");
+        fs::write(&file, "data").unwrap();
+        let _refused = refuse_renames();
+        fs::create_dir(tmp.path().join("d1")).unwrap();
+        let report = run(
+            BatchKind::Move,
+            &[file],
+            Some(&tmp.path().join("d1")),
+            OverwritePolicy::Skip,
+            &Progress::default(),
+        );
+        assert!(matches!(
+            report.changes[..],
+            [crate::undo::Change::Moved { was: None, .. }]
+        ));
     }
 
     struct RefusedRenames;
