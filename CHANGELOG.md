@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Items of one Copy, Move, New Folder with Selection or Trash restore no longer replace each other when they share a name, also when the names differ only in case. The later item gets a free numbered name instead of replacing the earlier one.
+- Stage and Discard in Git act only on the file you pick, also when its name has brackets or a `*`, such as `[id].tsx`, so `i.tsx` or other `.txt` files are no longer touched, and a rename that Git shows as unstaged no longer closes the app.
 - Files that a Paste has moved no longer count as cut, also when another program creates a new file with the same name right after the move.
 - A file dragged inside Oryn in the Columns view lands in the folder under the pointer, and that folder is highlighted, as in the list and the grid.
 - When Batch Rename stops halfway and a file stays under another name, Undo now gives this file its old name back.
