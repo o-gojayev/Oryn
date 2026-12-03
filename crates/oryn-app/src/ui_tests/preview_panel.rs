@@ -146,7 +146,7 @@ fn nothing_is_read_while_the_window_is_too_narrow(cx: &mut TestAppContext) {
     let (_tmp, a, b) = picture_folder();
     let (window, ws) = open(cx, &a, &b);
     click(cx, window, "tool-preview-panel");
-    VisualTestContext::from_window(window, cx).simulate_resize(size(px(899.0), px(700.0)));
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1099.0), px(700.0)));
     let before = reads();
     move_cursor(cx, &ws, "mid.png");
     cx.run_until_parked();
@@ -305,14 +305,16 @@ fn only_a_local_folder_is_read_from_the_disk() {
 }
 
 #[gpui_kit::test]
-fn the_panel_hides_below_900_pixels_and_comes_back_when_the_window_grows(cx: &mut TestAppContext) {
+fn the_panel_hides_in_a_narrow_window_and_comes_back_when_the_window_grows(
+    cx: &mut TestAppContext,
+) {
     let _serial = serial();
     let (_tmp, a, b) = picture_folder();
     let (window, _ws) = open(cx, &a, &b);
     click(cx, window, "tool-preview-panel");
-    VisualTestContext::from_window(window, cx).simulate_resize(size(px(899.0), px(700.0)));
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1099.0), px(700.0)));
     assert!(!panel_on(cx, window));
-    VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(700.0)));
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1100.0), px(700.0)));
     assert!(panel_on(cx, window));
 }
 

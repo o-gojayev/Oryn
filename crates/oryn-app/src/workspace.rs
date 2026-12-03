@@ -2263,9 +2263,11 @@ impl Workspace {
         }
         let terminal = self.show_terminal.then(|| self.terminal.clone()).flatten();
         let show_preview = self.preview_panel
-            && oryn_core::ui::preview::fits(crate::scale::logical(
-                window.viewport_size().width.as_f32(),
-            ));
+            && oryn_core::ui::preview::fits(
+                crate::scale::logical(window.viewport_size().width.as_f32()),
+                self.sidebar,
+                1 + usize::from(self.dual),
+            );
         let active = self.active;
         for i in 0..2 {
             let pane = self.pane(i).clone();
