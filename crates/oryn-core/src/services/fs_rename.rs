@@ -125,7 +125,7 @@ fn lowered(name: Option<&std::ffi::OsStr>) -> String {
 }
 
 #[cfg(unix)]
-fn same_entry(src: &Path, dst: &Path) -> bool {
+pub(crate) fn same_entry(src: &Path, dst: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     src.symlink_metadata()
         .ok()
@@ -134,7 +134,7 @@ fn same_entry(src: &Path, dst: &Path) -> bool {
 }
 
 #[cfg(windows)]
-fn same_entry(src: &Path, dst: &Path) -> bool {
+pub(crate) fn same_entry(src: &Path, dst: &Path) -> bool {
     use std::fs::OpenOptions;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -163,7 +163,7 @@ fn same_entry(src: &Path, dst: &Path) -> bool {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn same_entry(_src: &Path, _dst: &Path) -> bool {
+pub(crate) fn same_entry(_src: &Path, _dst: &Path) -> bool {
     false
 }
 

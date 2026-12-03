@@ -563,11 +563,11 @@ impl Workspace {
         let text = match result {
             Ok(text) => {
                 self.tags_follow(moves);
-                self.refresh_all(None, cx);
                 text
             }
             Err(text) => text,
         };
+        self.refresh_all(None, cx);
         self.notify_active(text, cx);
     }
 

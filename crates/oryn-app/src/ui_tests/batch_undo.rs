@@ -205,3 +205,31 @@ fn a_batch_rename_that_changes_no_name_is_no_step(cx: &mut TestAppContext) {
     assert_eq!(names_in(&a), ["a.txt"]);
     assert_eq!(label(cx, &ws), None);
 }
+
+#[gpui_kit::test]
+fn a_batch_rename_to_a_composed_letter_is_undone_and_redone(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("e\u{301}.txt"), "accent").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    mark(cx, window, &ws, &["e\u{301}.txt"]);
+    send(cx, window, crate::actions::MultiRename);
+    set_batch_rule(cx, window, &ws, "e\u{301}", "\u{e9}", false);
+    click(cx, window, "batch-apply");
+    cx.run_until_parked();
+    assert_eq!(names_in(&a), ["\u{e9}.txt"]);
+
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(names_in(&a), ["e\u{301}.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(a.join("e\u{301}.txt")).unwrap(),
+        "accent"
+    );
+
+    send(cx, window, crate::actions::Redo);
+    assert_eq!(names_in(&a), ["\u{e9}.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(a.join("\u{e9}.txt")).unwrap(),
+        "accent"
+    );
+}

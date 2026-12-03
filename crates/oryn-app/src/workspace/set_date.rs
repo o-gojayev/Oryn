@@ -36,8 +36,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let (changes, failed) = set_date::set_all(&sources, time);
-        let made = changes.len();
-        self.record_changes(format!("Set Modified Date of {}", count(made)), changes);
+        let made = sources.len() - failed.len();
+        self.record_changes(
+            format!("Set Modified Date of {}", count(changes.len())),
+            changes,
+        );
         self.close_prompt(window, cx);
         self.refresh_all(None, cx);
         let text = match (failed.is_empty(), made) {

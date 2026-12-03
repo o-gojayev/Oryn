@@ -305,7 +305,7 @@ fn stranded_message(message: String, stranded: &[(String, String)]) -> String {
     })
 }
 
-type Mover<'a> = &'a dyn Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
+pub(crate) type Mover<'a> = &'a dyn Fn(&std::path::Path, &std::path::Path) -> std::io::Result<()>;
 
 fn give_back(
     dir: &std::path::Path,
@@ -337,7 +337,7 @@ pub fn apply_plan(
     apply_plan_with(dir, planned, &rename_to_free_name)
 }
 
-fn apply_plan_with(
+pub(crate) fn apply_plan_with(
     dir: &std::path::Path,
     planned: &[Planned],
     mv: Mover,
