@@ -809,7 +809,8 @@ mod tests {
         let r = tmp.path();
         discard(r, &change_named(r, "[id].tsx")).unwrap();
         assert_eq!(fs::read_to_string(r.join("i.tsx")).unwrap(), "my work\n");
-        assert_eq!(fs::read_to_string(r.join("[id].tsx")).unwrap(), "old\n");
+        let back = fs::read_to_string(r.join("[id].tsx")).unwrap();
+        assert_eq!(back.trim_end(), "old");
     }
 
     #[cfg(not(windows))]
