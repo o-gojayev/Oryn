@@ -25,7 +25,9 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         "settings.json",
         "settings.json.bad",
         "favorites.json",
+        "favorites.json.bad",
         "tags.json",
+        "tags.json.bad",
         "bookmarks.json",
         "saved_searches.json",
         "tag_defs.json",
@@ -1671,8 +1673,8 @@ pub(crate) fn long_settings_descriptions_wrap_inside_their_row(cx: &mut TestAppC
     for (section, row, hint) in [
         (
             "section-files",
-            "settings-type-chips",
-            "settings-type-chips-hint",
+            "settings-dimensions",
+            "settings-dimensions-hint",
         ),
         (
             "section-copy-move",
@@ -5456,6 +5458,7 @@ mod file_clipboard;
 mod flat_view;
 mod folder_sizes;
 mod folder_with_selection;
+mod grid_right_click;
 mod hidden_flag;
 mod history_list;
 mod home;
@@ -5472,6 +5475,7 @@ mod name_rules;
 mod network_drives;
 mod open_in;
 mod open_new_tab;
+mod pane_paths;
 mod paste_file;
 mod pinned_tabs;
 mod plain_error;
@@ -5507,6 +5511,7 @@ mod theme_surfaces;
 mod trash_error;
 mod type_chips;
 mod type_jump;
+mod type_menu;
 mod window_place;
 mod zip_dates;
 mod zip_junk;

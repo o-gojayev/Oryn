@@ -1,5 +1,5 @@
+use crate::json_store;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -20,20 +20,11 @@ impl Tags {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        json_store::load::<Self>(path, |_| true).unwrap_or_default()
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        fs::write(&tmp, text)?;
-        fs::rename(tmp, path)
+        json_store::save(path, self)
     }
 
     pub fn load() -> Self {
@@ -135,6 +126,7 @@ fn is_within(k: &str, prefix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn toggles_lists_and_persists() {
@@ -223,6 +215,66 @@ mod tests {
         assert!(t.tagged("Red").is_empty());
         t.remove_tag("Blue");
         assert_eq!(t, Tags::default());
+    }
+
+    #[test]
+    fn a_missing_tags_file_gives_no_tags_and_no_bad_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("tags.json");
+        assert_eq!(Tags::load_from(&file), Tags::default());
+        assert!(!tmp.path().join("tags.json.bad").exists());
+    }
+
+    #[test]
+    fn damaged_tags_are_kept_as_bad_and_give_no_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("tags.json");
+        let bad = tmp.path().join("tags.json.bad");
+        fs::write(&file, "{ not json").unwrap();
+        assert_eq!(Tags::load_from(&file), Tags::default());
+        assert!(!file.exists());
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn non_utf8_tags_are_kept_as_bad_and_give_no_tags() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("tags.json");
+        let bad = tmp.path().join("tags.json.bad");
+        let old = [0xff, 0xfe, b'{', b'}'];
+        fs::write(&file, old).unwrap();
+        assert_eq!(Tags::load_from(&file), Tags::default());
+        assert!(!file.exists());
+        assert_eq!(fs::read(&bad).unwrap(), old);
+    }
+
+    #[test]
+    fn a_later_save_does_not_change_the_bad_tags_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("tags.json");
+        let bad = tmp.path().join("tags.json.bad");
+        let a = tmp.path().join("a");
+        fs::write(&file, "{ not json").unwrap();
+        let mut t = Tags::load_from(&file);
+        t.toggle(std::slice::from_ref(&a), "Red");
+        t.save_to(&file).unwrap();
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "{ not json");
+        assert_eq!(Tags::load_from(&file), t);
+        assert_eq!(fs::read_to_string(&bad).unwrap(), "{ not json");
+    }
+
+    #[test]
+    fn empty_and_wrongly_shaped_tags_are_kept_as_bad() {
+        for old in ["", "[1, 2]"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join("tags.json");
+            fs::write(&file, old).unwrap();
+            assert_eq!(Tags::load_from(&file), Tags::default());
+            assert_eq!(
+                fs::read_to_string(tmp.path().join("tags.json.bad")).unwrap(),
+                old
+            );
+        }
     }
 
     #[test]

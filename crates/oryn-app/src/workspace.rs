@@ -10,6 +10,7 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::disk_space::DiskSpace;
 use oryn_core::eject::ejectable;
+use oryn_core::file_types::FileType;
 use oryn_core::format::{fmt_size, plural};
 use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::Settings;
@@ -649,6 +650,13 @@ impl Workspace {
         let pane = self.active_pane().clone();
         pane.update(cx, |p, cx| p.calculate_sizes(cx));
         self.focus_pane(self.active, window, cx);
+    }
+
+    fn pick_type(&mut self, kind: Option<FileType>, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_pane(window, cx, |p, cx| match kind {
+            Some(kind) => p.toggle_type(kind, cx),
+            None => p.clear_types(cx),
+        });
     }
 
     fn toggle_flat_view(
@@ -1867,6 +1875,7 @@ impl Workspace {
 
     fn render_toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.active_pane().read(cx).view;
+        let typed = !self.active_pane().read(cx).picked_types().is_empty();
         let (back, fwd) = {
             let a = self.active_pane().read(cx);
             (a.can_go_back(), a.can_go_forward())
@@ -1979,6 +1988,15 @@ impl Workspace {
                         )
                         .on_click(
                             cx.listener(|this, _, w, cx| this.set_view(ViewMode::Columns, w, cx)),
+                        ),
+                    )
+                    .child(
+                        Self::tool("file-types", "filter", "File types", typed, p).on_click(
+                            cx.listener(|this, ev: &ClickEvent, w, cx| {
+                                let at = ev.position();
+                                let at = point(at.x, at.y + px(14.0));
+                                this.open_type_menu(at, w, cx)
+                            }),
                         ),
                     )
                     .child(
@@ -2320,6 +2338,28 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &ToggleLengthColumn, w, cx| {
                 this.toggle_media_column(MediaColumn::Length, w, cx)
             }))
+            .on_action(cx.listener(|this, _: &ToggleTypeFolders, w, cx| {
+                this.pick_type(Some(FileType::Folders), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTypeImages, w, cx| {
+                this.pick_type(Some(FileType::Images), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTypeVideos, w, cx| {
+                this.pick_type(Some(FileType::Videos), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTypeAudio, w, cx| {
+                this.pick_type(Some(FileType::Audio), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTypeDocuments, w, cx| {
+                this.pick_type(Some(FileType::Documents), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTypeArchives, w, cx| {
+                this.pick_type(Some(FileType::Archives), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTypeCode, w, cx| {
+                this.pick_type(Some(FileType::Code), w, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ClearTypeFilters, w, cx| this.pick_type(None, w, cx)))
             .on_action(
                 cx.listener(|this, _: &ViewGrid, w, cx| this.set_view(ViewMode::Grid, w, cx)),
             )
