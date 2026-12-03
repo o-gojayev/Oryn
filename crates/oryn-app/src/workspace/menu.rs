@@ -22,6 +22,7 @@ pub struct Menu {
     position: Point<Pixels>,
     entries: Vec<Entry>,
     selected: Option<usize>,
+    scroll: ScrollHandle,
     focus: FocusHandle,
     pub(super) drive: Option<PathBuf>,
     pub(super) search: Option<usize>,
@@ -115,6 +116,10 @@ fn read_image(path: &std::path::Path, format: Format) -> std::io::Result<(Image,
     Ok((Image::from_bytes(format, bytes), size))
 }
 
+fn menu_keys(keys: &str, mac: bool) -> String {
+    keys.replace("Shift+", ["Shift+", "\u{21e7}"][mac as usize])
+}
+
 pub(super) struct MenuCtx {
     pub on_item: bool,
     pub on_dir: bool,
@@ -130,6 +135,9 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
     let mut v = Vec::new();
     if m.on_item {
         v.push(item("folder-open", "Open", "Enter", OpenEntry));
+        if m.on_dir {
+            v.push(item("external-link", "Open in New Tab", "", OpenInNewTab));
+        }
         if !m.on_dir && !m.inside_archive {
             v.push(item("app-window", "Open With\u{2026}", "", OpenWith));
             v.push(item("file-pen", "Open in Editor", "F4", OpenInEditor));
@@ -183,7 +191,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 Entry::Separator,
                 item("copy", "Copy to Other Pane", "F5", CopyToOther),
                 item("folder-input", "Move to Other Pane", "F6", MoveToOther),
-                item("copy-plus", "Duplicate", "\u{21e7}F5", DuplicateItems),
+                item("copy-plus", "Duplicate", "Shift+F5", DuplicateItems),
                 item("link", "Make Link", "", MakeLink),
                 item("clock", "Set Modified Date", "", SetDate),
                 item("pencil", "Rename", "F2", RenameItem),
@@ -233,7 +241,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                 danger(
                     "archive-x",
                     "Delete Permanently",
-                    "\u{21e7}Del",
+                    "Shift+Del",
                     DeletePermanently,
                 ),
                 Entry::Separator,
@@ -243,7 +251,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
     if !m.inside_archive {
         v.extend([
             item("folder-plus", "New Folder", "F7", NewFolder),
-            item("file-plus", "New File", "\u{21e7}F7", NewFile),
+            item("file-plus", "New File", "Shift+F7", NewFile),
         ]);
         if m.can_paste && !m.on_item {
             v.push(item("clipboard-paste", "Paste", "", PasteItems));
@@ -358,7 +366,7 @@ fn more_entries(m: &MoreCtx) -> Vec<Entry> {
         ),
         Entry::Separator,
         item("folder-plus", "New Folder", "F7", NewFolder),
-        item("file-plus", "New File", "\u{21e7}F7", NewFile),
+        item("file-plus", "New File", "Shift+F7", NewFile),
         if m.favorite {
             item(
                 "star-off",
@@ -417,6 +425,9 @@ impl Workspace {
             PaneEvent::OpenedFile(path) => {
                 self.remember_path(path, RecentKind::File, Reason::Opened)
             }
+            PaneEvent::OpenTab(path) => self.open_background_tab(path.clone(), window, cx),
+            PaneEvent::Back => self.navigate_history(false, window, cx),
+            PaneEvent::Forward => self.navigate_history(true, window, cx),
             PaneEvent::ContextMenu(position, on_item) => {
                 let ctx = self.menu_ctx(pane, *on_item, cx);
                 self.show_menu(*position, entries(&ctx), window, cx);
@@ -427,23 +438,33 @@ impl Workspace {
                 self.show_menu(*position, column_entries(dimensions, length), window, cx);
             }
             PaneEvent::Drop { paths, dir } => {
-                let sources: Vec<_> = paths
-                    .iter()
-                    .filter(|p| p.parent() != Some(dir.as_path()))
-                    .cloned()
-                    .collect();
-                if sources.is_empty() {
-                    return;
-                }
-                let kind = if window.modifiers().shift {
-                    BatchKind::Move
-                } else {
-                    BatchKind::Copy
-                };
-                let value = dir.to_string_lossy().into_owned();
-                self.begin_transfer(kind, sources, value, true, window, cx);
+                self.drop_paths(paths.clone(), dir.clone(), window, cx)
             }
         }
+    }
+
+    pub(super) fn drop_paths(
+        &mut self,
+        paths: Vec<PathBuf>,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sources: Vec<_> = paths
+            .iter()
+            .filter(|p| p.parent() != Some(dir.as_path()) && **p != dir)
+            .cloned()
+            .collect();
+        if sources.is_empty() {
+            return;
+        }
+        let kind = if window.modifiers().shift {
+            BatchKind::Move
+        } else {
+            BatchKind::Copy
+        };
+        let value = dir.to_string_lossy().into_owned();
+        self.begin_transfer(kind, sources, value, true, window, cx);
     }
 
     fn menu_ctx(&self, pane: &Entity<FilePane>, on_item: bool, cx: &App) -> MenuCtx {
@@ -487,6 +508,7 @@ impl Workspace {
             position,
             entries,
             selected: None,
+            scroll: ScrollHandle::new(),
             focus,
             drive: None,
             search: None,
@@ -666,6 +688,7 @@ impl Workspace {
             Some(p) => (p as isize + delta).rem_euclid(items.len() as isize) as usize,
         };
         menu.selected = Some(items[next]);
+        menu.scroll.scroll_to_item(items[next]);
         cx.notify();
     }
 
@@ -838,6 +861,21 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn menu_item_keys(&self) -> Vec<(String, String)> {
+        self.menu
+            .iter()
+            .flat_map(|m| m.entries.iter())
+            .filter_map(|e| match e {
+                Entry::Item { label, keys, .. } => Some((
+                    label.to_string(),
+                    menu_keys(keys, cfg!(target_os = "macos")),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
     pub fn menu_selected(&self) -> Option<usize> {
         self.menu.as_ref()?.selected
     }
@@ -851,7 +889,12 @@ impl Workspace {
         })
     }
 
-    pub(super) fn render_menu(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_menu(
+        &self,
+        p: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
         let rows = menu
             .entries
@@ -962,7 +1005,7 @@ impl Workspace {
                                     .pl(px(10.0))
                                     .text_size(px(11.0))
                                     .text_color(if selected { hot } else { p.text_muted })
-                                    .child(*keys),
+                                    .child(menu_keys(keys, cfg!(target_os = "macos"))),
                             )
                         })
                         .into_any_element()
@@ -999,12 +1042,16 @@ impl Workspace {
                         .child(
                             div()
                                 .id("menu")
+                                .debug_selector(|| "menu-box".into())
                                 .role(Role::Menu)
                                 .aria_label("Context menu")
                                 .occlude()
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .min_w(px(230.0))
                                 .max_w(px(290.0))
+                                .max_h(window.viewport_size().height - px(16.0))
+                                .track_scroll(&menu.scroll)
+                                .overflow_y_scroll()
                                 .p(px(4.0))
                                 .flex()
                                 .flex_col()

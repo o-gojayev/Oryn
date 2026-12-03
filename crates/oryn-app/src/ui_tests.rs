@@ -23,6 +23,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
     let data = data_dir();
     for name in [
         "settings.json",
+        "settings.json.bad",
         "favorites.json",
         "tags.json",
         "bookmarks.json",
@@ -38,6 +39,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         let _ = std::fs::remove_file(data.join(name));
     }
     crate::opener::LAUNCHED.lock().clear();
+    file_clipboard::reset();
     unsafe {
         std::env::set_var("ORYN_DATA_DIR", data);
     }
@@ -91,6 +93,7 @@ pub(crate) fn open_with_watch(
         .expect("open window")
     });
     cx.run_until_parked();
+    cx.update(|cx| handle.1.update(cx, |w, _| w.drag_out = None));
     (handle.0, handle.1)
 }
 
@@ -1655,6 +1658,32 @@ pub(crate) fn settings_fit_a_small_window_and_scroll(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+pub(crate) fn long_settings_descriptions_wrap_inside_their_row(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, _ws) = open(cx, &a, &b);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1600.0)));
+    send(cx, window, crate::actions::OpenSettings);
+    let short = bounds_of(cx, window, "settings-dual-hint");
+    for (row, hint) in [
+        ("settings-type-chips", "settings-type-chips-hint"),
+        ("settings-verify", "settings-verify-hint"),
+        ("settings-length", "settings-length-hint"),
+    ] {
+        let row = bounds_of(cx, window, row);
+        let text = bounds_of(cx, window, hint);
+        assert!(
+            text.right() <= row.right() - px(48.0),
+            "{hint} {text:?} {row:?}"
+        );
+        assert!(
+            text.size.height >= short.size.height * 2.0,
+            "{hint} {text:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
 pub(crate) fn grid_cursor_stays_visible_after_mark_all(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
@@ -2478,8 +2507,8 @@ pub(crate) fn rename_step_rejects_an_invalid_name(cx: &mut TestAppContext) {
         Some("transfer-rename")
     );
     assert_eq!(
-        dialog_error(cx, &ws).as_deref(),
-        Some("Names can't contain a slash.")
+        dialog_error(cx, &ws),
+        Some(oryn_core::ui::rename::validate_name("bad/name.txt").unwrap_err())
     );
     assert!(!b.join("bad").exists());
     assert_eq!(std::fs::read_to_string(b.join("notes.txt")).unwrap(), "old");
@@ -3799,6 +3828,8 @@ mod sftp;
 mod stats;
 
 mod quick_view;
+
+mod long_menus;
 
 mod sync;
 mod trash;
@@ -5305,7 +5336,10 @@ fn the_failed_list_shows_fifty_and_counts_the_rest(cx: &mut TestAppContext) {
 
 fn corrupt_next_copy(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &'static str) {
     job_progress(cx, ws).on_copied(move |dst| {
-        if dst.file_name().is_some_and(|n| n == name) {
+        if dst
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy() == format!(".{name}.oryn-part"))
+        {
             std::fs::write(dst, "corrupted").unwrap();
         }
     });
@@ -5317,6 +5351,7 @@ fn verify_after_copy_catches_a_corrupted_copy_and_retry_repairs_it(cx: &mut Test
     let (_tmp, a, b) = dirs();
     tree_of(&a, "tree", &["x.txt", "y.txt"]);
     let (window, ws) = open(cx, &a, &b);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
     click(cx, window, "settings-verify");
     click(cx, window, "btn-settings-done");
@@ -5354,6 +5389,7 @@ fn without_verify_a_corrupted_copy_is_not_noticed(cx: &mut TestAppContext) {
     let (_tmp, a, b) = dirs();
     tree_of(&a, "tree", &["x.txt"]);
     let (window, ws) = open(cx, &a, &b);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
     click(cx, window, "settings-verify");
     click(cx, window, "settings-verify");
@@ -5391,25 +5427,62 @@ mod closed_tabs;
 mod cloud;
 mod copy_contents;
 mod copy_path;
+mod date_header;
+mod dialog_error;
+mod drag_out;
+mod drive_letter;
+mod drop_on_folder;
 mod eject;
 mod empty_folders;
+#[cfg(unix)]
+mod exact_names;
+mod file_clipboard;
 mod flat_view;
 mod folder_sizes;
 mod folder_with_selection;
+mod hidden_flag;
 mod history_list;
 mod home;
 mod icons;
 mod inspector_fit;
 mod jump;
+mod layout_keys;
 mod links;
+mod many_selected;
 mod media_columns;
+mod mouse_nav;
+mod name_rules;
+mod network_drives;
+mod open_in;
+mod open_new_tab;
 mod paste_file;
 mod pinned_tabs;
+mod plurals;
 mod queue;
+mod quit;
+mod refresh;
+mod rename_case;
+mod rename_stem;
+#[cfg(unix)]
+mod safe_replace;
 mod saved_searches;
 mod scale_zoom;
+mod select_visible;
 mod set_date;
+mod settings_delay;
+mod settings_scroll;
+mod settings_values;
 mod shelf;
+mod sidebar_rows;
+mod space_check;
 mod spring_folders;
+mod status_bar;
+mod tab_fields;
+mod terminal;
+mod trash_error;
 mod type_chips;
 mod type_jump;
+mod window_place;
+mod zip_dates;
+mod zip_junk;
+mod zip_modes;

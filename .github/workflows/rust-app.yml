@@ -59,6 +59,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      - name: Clippy with pictures
+        run: cargo clippy -p oryn-app --features pictures --all-targets -- -D warnings
+
       - name: Test
         run: cargo test --workspace
 

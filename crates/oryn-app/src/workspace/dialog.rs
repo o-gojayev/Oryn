@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -99,6 +100,9 @@ pub enum Dialog {
         entries: Vec<TrashEntry>,
         all: bool,
     },
+    Quit {
+        jobs: usize,
+    },
 }
 
 pub struct Conflicts {
@@ -176,6 +180,7 @@ pub enum Choice {
     Compare,
     Browse,
     Recent(usize),
+    QuitNow,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -298,6 +303,10 @@ impl Dialog {
             Dialog::TrashClash { .. } => "Restore".into(),
             Dialog::TrashPurge { all: true, .. } => "Empty Trash".into(),
             Dialog::TrashPurge { all: false, .. } => "Delete Permanently".into(),
+            Dialog::Quit { jobs } => format!(
+                "Quit with {jobs} unfinished job{}?",
+                if *jobs == 1 { "" } else { "s" }
+            ),
         }
     }
 
@@ -324,6 +333,7 @@ impl Dialog {
             Dialog::RenameSearch { .. } => "rename-search",
             Dialog::TrashClash { .. } => "trash-clash",
             Dialog::TrashPurge { .. } => "trash-purge",
+            Dialog::Quit { .. } => "quit",
         }
     }
 
@@ -385,6 +395,9 @@ impl Dialog {
                 sources,
                 permanent: true,
             } => format!("{}. This can't be undone.", names(sources)),
+            Dialog::Quit { .. } => {
+                "Running jobs are cancelled and waiting jobs are dropped.".into()
+            }
             Dialog::TrashClash { names, .. } => format!(
                 "{} already exists in the original folder. Your choice applies to all {}.",
                 names_text(names),
@@ -420,6 +433,7 @@ impl Dialog {
                 ..
             } => "Hide",
             Dialog::Update { .. } => "Later",
+            Dialog::Quit { .. } => "Keep working",
             _ if self.buttons().is_empty() => "Close",
             _ => "Cancel",
         }
@@ -434,6 +448,7 @@ impl Dialog {
                 | Dialog::Download { .. }
                 | Dialog::Info { .. }
                 | Dialog::Update { .. }
+                | Dialog::Quit { .. }
                 | Dialog::Transfer {
                     conflicts: Some(_),
                     ..
@@ -523,6 +538,7 @@ impl Dialog {
             Dialog::TrashPurge { all: false, .. } => {
                 vec![("Delete Permanently".into(), Choice::Confirm, Tone::Danger)]
             }
+            Dialog::Quit { .. } => vec![("Quit anyway".into(), Choice::QuitNow, Tone::Danger)],
             Dialog::GoTo => vec![("Go".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Info { .. } => Vec::new(),
             Dialog::Update { stage, .. } => match stage {
@@ -578,6 +594,14 @@ impl Workspace {
             window.focus(&self.dialog_focus, cx);
         }
         cx.notify();
+    }
+
+    pub(super) fn select_stem(&mut self, name: &str, cx: &mut Context<Self>) {
+        let stem = Path::new(name)
+            .file_stem()
+            .map_or(name.len(), |stem| stem.len());
+        self.dialog_input
+            .update(cx, |s, cx| s.set_selected_range(0..stem, cx));
     }
 
     pub(super) fn begin_transfer(
@@ -762,16 +786,24 @@ impl Workspace {
                     let name = name.to_string();
                     let src = dir.join(&old);
                     let dst = dir.join(&name);
-                    let result =
-                        if dst.symlink_metadata().is_ok() && !old.eq_ignore_ascii_case(&name) {
-                            Err(format!("\u{201c}{name}\u{201d} already exists."))
-                        } else {
-                            oryn_core::services::fs_rename::rename(
-                                &src.to_string_lossy(),
-                                &dst.to_string_lossy(),
+                    let result = oryn_core::services::fs_rename::rename(
+                        &src.to_string_lossy(),
+                        &dst.to_string_lossy(),
+                    )
+                    .map_err(|e| {
+                        if e.root_cause().downcast_ref::<std::io::Error>().is_some() {
+                            oryn_core::open_in::explain(
+                                &[
+                                    (src.as_path(), oryn_core::open_in::Need::Change),
+                                    (dst.as_path(), oryn_core::open_in::Need::Change),
+                                ],
+                                &e.to_string(),
+                                &oryn_core::open_in::Budget::start(),
                             )
-                            .map_err(|e| e.to_string())
-                        };
+                        } else {
+                            e.to_string()
+                        }
+                    });
                     match result {
                         Ok(()) => {
                             self.record(format!("Rename \"{old}\""), Change::moved(&src, &dst));
@@ -849,6 +881,7 @@ impl Workspace {
                             return self.close_prompt(window, cx);
                         };
                         let suggestion = rename_suggestion(&dest, &source);
+                        let is_dir = source.is_dir();
                         self.open_dialog(
                             Dialog::TransferRename {
                                 kind,
@@ -860,9 +893,12 @@ impl Workspace {
                             window,
                             cx,
                         );
+                        if !is_dir {
+                            self.select_stem(&suggestion, cx);
+                        }
                         return;
                     }
-                    Choice::Confirm | Choice::Browse | Choice::Recent(_) => {
+                    Choice::Confirm | Choice::Browse | Choice::Recent(_) | Choice::QuitNow => {
                         let clashes = match mount::parse(&dest) {
                             Some((id, remote)) => match transfer::clashes(&id, &remote, &sources) {
                                 Ok(clashes) => clashes,
@@ -1000,6 +1036,10 @@ impl Workspace {
             } => self.start_transfer(kind, sources, dest, dropped, window, cx),
             Dialog::TrashClash { entries, .. } => self.restore_chosen(entries, choice, window, cx),
             Dialog::TrashPurge { entries, .. } => self.purge_chosen(entries, window, cx),
+            Dialog::Quit { .. } => match choice {
+                Choice::QuitNow => self.quit_anyway(cx),
+                _ => self.close_prompt(window, cx),
+            },
             Dialog::Delete { sources, permanent } => {
                 self.close_prompt(window, cx);
                 let kind = if permanent {
@@ -1067,6 +1107,7 @@ impl Workspace {
     pub(super) fn render_dialog(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.dialog.as_ref()?;
         let restoring = matches!(dialog, Dialog::TrashClash { .. });
+        let quitting = matches!(dialog, Dialog::Quit { .. });
         let button = |id: usize, label: SharedString, tone: Tone, choice: Choice| {
             let selector = match choice {
                 Choice::Overwrite if restoring => "restore-replace".to_string(),
@@ -1074,6 +1115,8 @@ impl Workspace {
                 Choice::Skip if restoring => "restore-skip".to_string(),
                 Choice::ReplaceIfNewer => "conflict-replace-if-newer".to_string(),
                 Choice::Compare => "conflict-compare".to_string(),
+                Choice::QuitNow => "quit-now".to_string(),
+                Choice::Confirm if quitting => "quit-keep".to_string(),
                 _ => format!("dialog-{label}"),
             };
             div()
@@ -1140,7 +1183,7 @@ impl Workspace {
                 } else {
                     "ConfirmDialog"
                 })
-                .track_focus(&self.dialog_focus)
+                .focus_trap("dialog", &self.dialog_focus)
                 .on_action(cx.listener(Self::cancel_prompt))
                 .on_action(cx.listener(Self::confirm_prompt))
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
@@ -1165,6 +1208,7 @@ impl Workspace {
                 .child(
                     div()
                         .id("dialog")
+                        .debug_selector(|| "dialog-panel".to_string())
                         .role(Role::Dialog)
                         .aria_label(SharedString::from(title.clone()))
                         .on_click(|_, _, cx| cx.stop_propagation())
@@ -1313,9 +1357,11 @@ impl Workspace {
                         }))
                         .child(
                             div()
-                                .h(px(18.0))
+                                .debug_selector(|| "dialog-error".to_string())
+                                .min_h(px(18.0))
                                 .mt(px(4.0))
                                 .text_size(px(12.0))
+                                .line_height(px(18.0))
                                 .text_color(hex(0xff6961))
                                 .children(self.dialog_error.clone()),
                         )

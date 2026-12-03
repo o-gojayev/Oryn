@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 use oryn_core::batch::BatchKind;
+use oryn_core::file_clipboard::{self, Effect};
 use oryn_core::paste_file::{Pasted, write};
 use oryn_core::undo::Change;
 
@@ -56,6 +57,13 @@ fn content_of(item: &ClipboardItem) -> Option<Result<Pasted, &'static str>> {
     })
 }
 
+pub(super) fn cut_elsewhere(item: Option<&ClipboardItem>, sources: &[PathBuf]) -> bool {
+    file_clipboard::effect() == Some(Effect::Move)
+        && item
+            .and_then(files_of)
+            .is_some_and(|files| sources.iter().all(|s| files.contains(s)))
+}
+
 pub(super) fn has_content(item: Option<&ClipboardItem>) -> bool {
     item.is_some_and(|i| files_of(i).is_some() || content_of(i).is_some())
 }
@@ -76,13 +84,32 @@ impl Workspace {
                 .is_none_or(|i| i.text().as_deref() == Some(paths_text(sources).as_str()))
         });
         if let Some((kind, sources)) = own {
-            return self.paste_files(kind, sources, window, cx);
+            return self.paste_present(kind, sources, window, cx);
         }
         if let Some(sources) = item.as_ref().and_then(files_of) {
-            return self.paste_files(BatchKind::Copy, sources, window, cx);
+            let kind = if file_clipboard::effect() == Some(Effect::Move) {
+                BatchKind::Move
+            } else {
+                BatchKind::Copy
+            };
+            return self.paste_present(kind, sources, window, cx);
         }
         let content = item.as_ref().and_then(content_of);
         self.paste_content(content, NOTHING_TO_PASTE, window, cx);
+    }
+
+    fn paste_present(
+        &mut self,
+        kind: BatchKind,
+        sources: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if kind == BatchKind::Move && file_clipboard::all_gone(&sources) {
+            self.clipboard = None;
+            return self.report(NOTHING_TO_PASTE.into(), cx);
+        }
+        self.paste_files(kind, sources, window, cx)
     }
 
     pub(super) fn paste_as_file(
@@ -129,6 +156,7 @@ impl Workspace {
                     window,
                     cx,
                 );
+                self.select_stem(&name, cx);
             }
             Err(e) => self.report(format!("Could not paste: {e}"), cx),
         }

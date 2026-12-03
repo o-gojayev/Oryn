@@ -1,5 +1,9 @@
 use regex::Regex;
 
+use crate::open_in::{explain, Budget, Need};
+
+use crate::tools::launch::Os;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CaseTransform {
     #[default]
@@ -182,7 +186,18 @@ pub fn numbered_name(base: &str, is_dir: bool, exists: impl Fn(&str) -> bool) ->
     candidate
 }
 
+const WINDOWS_FORBIDDEN: [char; 9] = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+
+const WINDOWS_RESERVED: [&str; 22] = [
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
 pub fn validate_name(name: &str) -> Result<&str, String> {
+    validate_name_for(name, Os::current())
+}
+
+pub fn validate_name_for(name: &str, os: Os) -> Result<&str, String> {
     let name = name.trim();
     if name.is_empty() {
         return Err("Enter a name.".into());
@@ -190,10 +205,30 @@ pub fn validate_name(name: &str) -> Result<&str, String> {
     if name == "." || name == ".." {
         return Err(format!("\u{201c}{name}\u{201d} can't be used as a name."));
     }
-    if name.contains('/')
-        || (cfg!(windows) && name.contains(['\\', ':', '*', '?', '"', '<', '>', '|']))
+    if os != Os::Windows {
+        if name.contains('/') {
+            return Err("Names can't contain a slash.".into());
+        }
+        return Ok(name);
+    }
+    if let Some(c) = name.chars().find(|c| WINDOWS_FORBIDDEN.contains(c)) {
+        return Err(format!("Names can't contain \u{201c}{c}\u{201d}."));
+    }
+    if let Some(c) = name.chars().find(|c| c.is_control()) {
+        return Err(format!(
+            "Names can't contain a control character (U+{:04X}).",
+            c as u32
+        ));
+    }
+    let stem = name.split('.').next().unwrap_or(name);
+    if WINDOWS_RESERVED
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(stem))
     {
-        return Err("Names can't contain a slash.".into());
+        return Err(format!("Windows reserves the name \u{201c}{stem}\u{201d}."));
+    }
+    if name.ends_with('.') {
+        return Err("Names can't end with a dot on Windows.".into());
     }
     Ok(name)
 }
@@ -283,9 +318,10 @@ fn give_back(dir: &std::path::Path, staged: &[Staged], landed: usize) -> Vec<(St
 pub fn apply_plan(
     dir: &std::path::Path,
     planned: &[Planned],
-) -> Result<Vec<(String, String)>, String> {
+) -> (Vec<(String, String)>, Option<String>) {
     if let Some(bad) = planned.iter().find(|p| p.problem.is_some()) {
-        return Err(format!("{}: {}", bad.new, bad.problem.unwrap_or("problem")));
+        let e = format!("{}: {}", bad.new, bad.problem.unwrap_or("problem"));
+        return (Vec::new(), Some(e));
     }
     let moves: Vec<&Planned> = planned.iter().filter(|p| p.old != p.new).collect();
     let stamp = std::process::id();
@@ -294,7 +330,14 @@ pub fn apply_plan(
         let tmp = free_temp(dir, stamp, i);
         if let Err(e) = std::fs::rename(dir.join(&p.old), dir.join(&tmp)) {
             let stranded = give_back(dir, &staged, 0);
-            return Err(stranded_message(format!("{}: {e}.", p.old), &stranded));
+            let text = format!("{}: {e}.", p.old);
+            let text = explain(
+                &[(dir.join(&p.old).as_path(), Need::Change)],
+                &text,
+                &Budget::start(),
+            );
+            let message = stranded_message(text, &stranded);
+            return (stranded, Some(message));
         }
         staged.push(Staged {
             tmp,
@@ -307,18 +350,28 @@ pub fn apply_plan(
         .find(|p| std::fs::symlink_metadata(dir.join(&p.new)).is_ok())
     {
         let stranded = give_back(dir, &staged, 0);
-        return Err(stranded_message(
-            format!("\u{201c}{}\u{201d} already exists.", p.new),
-            &stranded,
-        ));
+        let taken = format!("\u{201c}{}\u{201d} already exists.", p.new);
+        let message = stranded_message(taken, &stranded);
+        return (stranded, Some(message));
     }
     for (landed, s) in staged.iter().enumerate() {
         if let Err(e) = std::fs::rename(dir.join(&s.tmp), dir.join(&s.new)) {
             let stranded = give_back(dir, &staged, landed);
-            return Err(stranded_message(format!("{}: {e}.", s.old), &stranded));
+            let text = format!("{}: {e}.", s.old);
+            let text = explain(
+                &[
+                    (dir.join(&s.new).as_path(), Need::Change),
+                    (dir.join(&s.old).as_path(), Need::Change),
+                ],
+                &text,
+                &Budget::start(),
+            );
+            let message = stranded_message(text, &stranded);
+            return (stranded, Some(message));
         }
     }
-    Ok(staged.into_iter().map(|s| (s.old, s.new)).collect())
+    let renamed = staged.into_iter().map(|s| (s.old, s.new)).collect();
+    (renamed, None)
 }
 
 #[cfg(test)]
@@ -463,7 +516,9 @@ mod tests {
         };
         let p = plan(&names, &swap, DAY, &others);
         assert_eq!(p[0].problem, Some("invalid name"));
-        assert!(apply_plan(std::path::Path::new("/nonexistent"), &p).is_err());
+        assert!(apply_plan(std::path::Path::new("/nonexistent"), &p)
+            .1
+            .is_some());
     }
 
     #[test]
@@ -483,8 +538,9 @@ mod tests {
                 problem: None,
             },
         ];
-        let renamed = apply_plan(tmp.path(), &planned).unwrap();
+        let (renamed, error) = apply_plan(tmp.path(), &planned);
         assert_eq!(renamed.len(), 2);
+        assert_eq!(error, None);
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("1.txt")).unwrap(),
             "two"
@@ -494,7 +550,7 @@ mod tests {
             new: "x".into(),
             problem: None,
         }];
-        assert!(apply_plan(tmp.path(), &missing).is_err());
+        assert!(apply_plan(tmp.path(), &missing).1.is_some());
     }
 
     #[test]
@@ -602,5 +658,102 @@ mod tests {
             give_back(tmp.path(), &staged, 0),
             [(long, "t0".to_string())]
         );
+    }
+
+    #[test]
+    fn windows_refuses_forbidden_characters_and_shows_the_one_it_found() {
+        for c in ['\\', '/', ':', '*', '?', '"', '<', '>', '|'] {
+            let name = format!("what{c}.txt");
+            assert_eq!(
+                validate_name_for(&name, Os::Windows),
+                Err(format!("Names can't contain \u{201c}{c}\u{201d}."))
+            );
+        }
+        assert_eq!(
+            validate_name_for("bad/name.txt", Os::Windows),
+            Err("Names can't contain \u{201c}/\u{201d}.".into())
+        );
+    }
+
+    #[test]
+    fn windows_refuses_control_characters_and_names_them_by_code() {
+        assert_eq!(
+            validate_name_for("a\u{7}b.txt", Os::Windows),
+            Err("Names can't contain a control character (U+0007).".into())
+        );
+    }
+
+    #[test]
+    fn windows_refuses_reserved_device_names_in_any_case_and_with_extensions() {
+        for name in [
+            "CON",
+            "prn.txt",
+            "Aux",
+            "NUL.tar.gz",
+            "com1",
+            "COM9.log",
+            "lpt1",
+            "LPT9.txt",
+        ] {
+            let stem = name.split('.').next().unwrap();
+            assert_eq!(
+                validate_name_for(name, Os::Windows),
+                Err(format!("Windows reserves the name \u{201c}{stem}\u{201d}."))
+            );
+        }
+    }
+
+    #[test]
+    fn windows_allows_names_that_only_start_with_a_reserved_word() {
+        for name in [
+            "CONTRACT.txt",
+            "console.txt",
+            "COM10",
+            "LPT0.txt",
+            "my CON.txt",
+        ] {
+            assert_eq!(validate_name_for(name, Os::Windows), Ok(name));
+        }
+    }
+
+    #[test]
+    fn windows_refuses_a_name_that_ends_with_a_dot() {
+        let msg = Err("Names can't end with a dot on Windows.".into());
+        assert_eq!(validate_name_for("draft.", Os::Windows), msg);
+        assert_eq!(validate_name_for("a.b.", Os::Windows), msg);
+        assert_eq!(validate_name_for(".hidden", Os::Windows), Ok(".hidden"));
+    }
+
+    #[test]
+    fn windows_keeps_the_empty_dot_and_dot_dot_refusals() {
+        assert!(validate_name_for("", Os::Windows).is_err());
+        assert!(validate_name_for(".", Os::Windows).is_err());
+        assert!(validate_name_for("..", Os::Windows).is_err());
+    }
+
+    #[test]
+    fn macos_and_linux_allow_every_name_except_empty_dot_dot_and_slash() {
+        for os in [Os::Mac, Os::Linux] {
+            for name in [
+                "what?.txt",
+                "a: b.txt",
+                "CON",
+                "draft.",
+                "NUL.tar.gz",
+                "a\\b",
+                "a*b\"<>|",
+                "tab\there",
+                "a\u{7}b",
+            ] {
+                assert_eq!(validate_name_for(name, os), Ok(name));
+            }
+            assert!(validate_name_for("", os).is_err());
+            assert!(validate_name_for(".", os).is_err());
+            assert!(validate_name_for("..", os).is_err());
+            assert_eq!(
+                validate_name_for("bad/name.txt", os),
+                Err("Names can't contain a slash.".into())
+            );
+        }
     }
 }

@@ -178,7 +178,7 @@ fn rename_all(dir: &Path, pairs: Vec<(String, String)>) -> Result<(), String> {
             problem: None,
         })
         .collect();
-    apply_plan(dir, &planned).map(drop)
+    apply_plan(dir, &planned).1.map_or(Ok(()), Err)
 }
 
 fn move_to(from: &Path, to: &Path, case_only: bool) -> Result<(), String> {
@@ -1087,6 +1087,8 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn a_trashed_item_comes_back_on_undo_and_goes_again_on_redo() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let t = tmp();
         let file = t.path().join("trash-me.txt");
         fs::write(&file, "bin").unwrap();
@@ -1170,6 +1172,8 @@ mod tests {
 
     #[test]
     fn emptied_folders_come_back_on_undo_and_go_again_on_redo() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let t = tmp();
         let (outer, inner) = (
             t.path().join("oryn-undo-outer"),
@@ -1268,12 +1272,12 @@ mod tests {
         let up = (1..=300)
             .map(|i| (format!("n{i:04}.txt"), format!("n{:04}.txt", i + 1)))
             .collect();
-        let done = apply_plan(t.path(), &planned(up)).unwrap();
+        let done = apply_plan(t.path(), &planned(up)).0;
         let moved = Change::renamed(t.path(), &done).unwrap();
         let case = (2..=301)
             .map(|i| (format!("n{i:04}.txt"), format!("N{i:04}.txt")))
             .collect();
-        let done = apply_plan(t.path(), &planned(case)).unwrap();
+        let done = apply_plan(t.path(), &planned(case)).0;
         let cased = Change::renamed(t.path(), &done).unwrap();
         let mut j = Journal::default();
         j.record("Batch Rename of 300 items", vec![moved]);
@@ -1310,7 +1314,7 @@ mod tests {
                 problem: None,
             })
             .collect();
-        let done = apply_plan(dir, &planned).unwrap();
+        let done = apply_plan(dir, &planned).0;
         Change::renamed(dir, &done).unwrap()
     }
 

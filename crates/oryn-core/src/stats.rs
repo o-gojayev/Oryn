@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use sysinfo::{Disk, Disks, System};
 
 use crate::eject::is_network_fs;
+use crate::network_drives::network_volumes;
 use crate::tools::launch::Os;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,19 +71,34 @@ fn volume_of(d: &Disk) -> Volume {
 }
 
 pub fn list_volumes() -> Vec<Volume> {
-    volumes_or_none(Disks::new_with_refreshed_list())
+    volumes_or_none(Disks::new_with_refreshed_list(), network_volumes())
 }
 
-fn volumes_or_none<E>(disks: Result<Disks, E>) -> Vec<Volume> {
-    match disks {
-        Ok(disks) => real_volumes(disks.iter().map(volume_of).collect()),
+fn volumes_or_none<E>(disks: Result<Disks, E>, network: Vec<Volume>) -> Vec<Volume> {
+    let mut vols: Vec<Volume> = match disks {
+        Ok(disks) => disks.iter().map(volume_of).collect(),
         Err(_) => Vec::new(),
-    }
+    };
+    vols.extend(network);
+    real_volumes(vols)
 }
 
 pub fn volume_label(v: &Volume, os: Os) -> String {
+    let (name, letter) = volume_label_parts(v, os);
+    name + &letter
+}
+
+pub fn volume_label_parts(v: &Volume, os: Os) -> (String, String) {
     let mount = v.mount.to_string_lossy();
     let name = v.name.trim();
+    if let (Os::Windows, Some(letter)) = (os, drive_letter(&mount)) {
+        let base = if name.is_empty() { "Local Disk" } else { name };
+        return (base.into(), format!(" ({letter}:)"));
+    }
+    (plain_label(v, &mount, name, os), String::new())
+}
+
+fn plain_label(v: &Volume, mount: &str, name: &str, os: Os) -> String {
     if mount == "/" {
         match os {
             Os::Linux => return "File System".into(),
@@ -90,16 +106,12 @@ pub fn volume_label(v: &Volume, os: Os) -> String {
             _ => {}
         }
     }
-    if let (Os::Windows, Some(letter)) = (os, drive_letter(&mount)) {
-        let base = if name.is_empty() { "Local Disk" } else { name };
-        return format!("{base} ({letter}:)");
-    }
     if !name.is_empty() {
         return name.into();
     }
     match v.mount.file_name() {
         Some(folder) => folder.to_string_lossy().into_owned(),
-        None => mount.into_owned(),
+        None => mount.into(),
     }
 }
 
@@ -268,6 +280,39 @@ mod tests {
     }
 
     #[test]
+    fn volume_label_parts_keep_the_drive_letter_apart_on_windows() {
+        let parts =
+            |name: &str, mount: &str| volume_label_parts(&named(name, mount, false), Os::Windows);
+        assert_eq!(
+            parts("Samsung Backup Disk", "E:\\"),
+            ("Samsung Backup Disk".into(), " (E:)".into())
+        );
+        assert_eq!(
+            parts("projects (\\\\fileserver01)", "P:\\"),
+            ("projects (\\\\fileserver01)".into(), " (P:)".into())
+        );
+        assert_eq!(parts("", "c:\\"), ("Local Disk".into(), " (C:)".into()));
+        assert_eq!(
+            parts("data", "C:\\mnt\\data"),
+            ("data".into(), " (C:)".into())
+        );
+        assert_eq!(parts("", "/"), ("/".into(), String::new()));
+    }
+
+    #[test]
+    fn volume_label_parts_have_no_letter_on_macos_and_linux() {
+        for os in [Os::Mac, Os::Linux] {
+            for (name, mount) in [("USB", "/Volumes/USB"), ("", "/"), ("odd", "E:\\")] {
+                let v = named(name, mount, false);
+                assert_eq!(
+                    volume_label_parts(&v, os),
+                    (volume_label(&v, os), String::new())
+                );
+            }
+        }
+    }
+
+    #[test]
     fn volume_label_falls_back_to_the_folder_name() {
         assert_eq!(
             volume_label(&named("USB", "/Volumes/USB", true), Os::Mac),
@@ -305,7 +350,15 @@ mod tests {
 
     #[test]
     fn a_failed_disk_list_gives_no_volumes() {
-        assert!(volumes_or_none::<&str>(Err("no disk list")).is_empty());
+        assert!(volumes_or_none::<&str>(Err("no disk list"), Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_failed_disk_list_still_shows_network_drives() {
+        let mut share = named("photos (\\\\nas)", "Z:\\", false);
+        share.network = true;
+        let kept = volumes_or_none::<&str>(Err("no disk list"), vec![share.clone()]);
+        assert_eq!(kept, [share]);
     }
 
     #[test]
