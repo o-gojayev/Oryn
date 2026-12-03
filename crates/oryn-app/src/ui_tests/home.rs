@@ -375,6 +375,7 @@ fn the_start_on_home_setting_opens_home_in_a_new_window(cx: &mut TestAppContext)
     assert!(overlays(cx, &ws).is_empty());
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1400.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-window");
     click(cx, window, "settings-home");
     click(cx, window, "btn-settings-done");
     assert!(

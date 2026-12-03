@@ -14,6 +14,8 @@ fn open_settings(
     let (window, _ws) = open(cx, &a, &b);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(width), px(height)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
+    click(cx, window, "settings-title");
     (tmp, window)
 }
 
@@ -31,7 +33,7 @@ fn scroll_body(cx: &mut TestAppContext, window: AnyWindowHandle, lines: f32) {
 
 fn scrolled(cx: &mut TestAppContext, window: AnyWindowHandle) -> f32 {
     let body = bounds_of(cx, window, "settings-body");
-    let first = bounds_of(cx, window, "settings-accent");
+    let first = bounds_of(cx, window, "settings-folders");
     (body.top() + px(REST) - first.top()).as_f32()
 }
 
@@ -64,6 +66,7 @@ fn is_below(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str)
 }
 
 fn scroll_to(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
+    click(cx, window, "settings-title");
     keys(cx, window, "home");
     let mut left = 200;
     while is_below(cx, window, sel) && left > 0 {
@@ -83,6 +86,7 @@ fn the_whole_last_row_shows_above_the_footer_at_every_scale_and_window_size(
         for percent in SCALES {
             let choice: &'static str =
                 Box::leak(format!("settings-scale-{percent}").into_boxed_str());
+            click(cx, window, "section-look");
             scroll_to(cx, window, choice);
             click(cx, window, choice);
             assert_eq!(
@@ -90,9 +94,10 @@ fn the_whole_last_row_shows_above_the_footer_at_every_scale_and_window_size(
                 gpui_kit::px(f32::from(percent)),
                 "{width}x{height}"
             );
+            click(cx, window, "section-files");
             scroll_body(cx, window, -500.0);
             let body = bounds_of(cx, window, "settings-body");
-            let row = bounds_of(cx, window, "editor-row");
+            let row = bounds_of(cx, window, "spring-delay-group");
             let done = bounds_of(cx, window, "btn-settings-done");
             let at = format!("{width}x{height} at {percent}%");
             assert!(
@@ -125,7 +130,7 @@ fn scrolled_rows_end_at_a_line_below_the_title_and_above_the_footer(cx: &mut Tes
     let body = bounds_of(cx, window, "settings-body");
     let bottom = bounds_of(cx, window, "settings-rule-bottom");
     let done = bounds_of(cx, window, "btn-settings-done");
-    let first = bounds_of(cx, window, "settings-accent");
+    let first = bounds_of(cx, window, "settings-folders");
     assert!(title.size.height > px(30.0), "{title:?}");
     assert!(top.top() >= title.bottom(), "{title:?} {top:?}");
     assert!(body.top() >= top.bottom(), "{top:?} {body:?}");
@@ -152,7 +157,7 @@ fn the_scroll_bar_shows_how_much_there_is_and_where_the_view_is(cx: &mut TestApp
 
     let (top, len) = only_thumb(cx, window);
     assert_eq!(top, track.top().as_f32());
-    assert!(len < track.size.height.as_f32() / 2.0, "{len}");
+    assert!(len < track.size.height.as_f32() * 0.75, "{len}");
 
     scroll_body(cx, window, -500.0);
     let (top, len) = only_thumb(cx, window);
@@ -266,7 +271,7 @@ fn clicking_other_parts_of_settings_does_not_move_the_scroll_bar(cx: &mut TestAp
     let before = only_thumb(cx, window);
     let mut v = VisualTestContext::from_window(window, cx);
     v.simulate_mouse_down(
-        bounds_of(cx, window, "settings-accent").center(),
+        bounds_of(cx, window, "settings-folders").center(),
         MouseButton::Right,
         Modifiers::none(),
     );
@@ -292,7 +297,7 @@ fn page_keys_home_end_and_arrows_scroll_the_list(cx: &mut TestAppContext) {
 
     keys(cx, window, "end");
     let body = bounds_of(cx, window, "settings-body");
-    let row = bounds_of(cx, window, "editor-row");
+    let row = bounds_of(cx, window, "spring-delay-group");
     assert!(
         (row.bottom() - body.bottom()).as_f32().abs() <= 4.0,
         "{row:?} {body:?}"
@@ -323,6 +328,7 @@ fn settings_open_at_the_top_each_time(cx: &mut TestAppContext) {
     assert!(scrolled(cx, window) > 0.0);
     click(cx, window, "btn-settings-done");
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     assert_eq!(scrolled(cx, window), 0.0);
 }
 

@@ -50,6 +50,7 @@ pub mod search;
 pub mod services;
 pub mod set_date;
 pub mod settings;
+pub mod settings_sections;
 pub mod shelf;
 pub mod spring;
 pub mod stats;

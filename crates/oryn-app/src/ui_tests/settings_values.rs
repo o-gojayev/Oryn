@@ -17,6 +17,7 @@ fn a_value_that_cannot_be_read_resets_only_its_own_setting(cx: &mut TestAppConte
     assert!(cx.update(|cx| ws.read(cx).pane_at(0).read(cx).show_length));
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     click(cx, window, "settings-dimensions");
     let saved = std::fs::read_to_string(settings_file()).unwrap();
     assert!(saved.contains(r#""showDimensions": true"#));
@@ -37,6 +38,7 @@ fn a_file_that_is_not_json_opens_with_defaults_and_is_kept_as_bad(cx: &mut TestA
     );
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     click(cx, window, "settings-length");
     let saved = std::fs::read_to_string(settings_file()).unwrap();
     assert!(saved.contains(r#""showLength": true"#));

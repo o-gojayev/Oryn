@@ -1,3 +1,4 @@
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -5,6 +6,7 @@ use crate::scale::px;
 
 use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::UI_SCALES;
+use oryn_core::settings_sections::{Section, matches};
 use oryn_core::spring::Delay;
 use oryn_core::ui::arrange::FoldersOnTop;
 
@@ -39,86 +41,120 @@ pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
     "List files and folders whose names start with a dot."
 };
 
-const TOGGLES: [(Toggle, &str, &str, &str); 13] = [
+const TOGGLES: [(Toggle, Section, &str, &str, &str); 13] = [
     (
         Toggle::ShowHidden,
+        Section::Files,
         "settings-hidden",
         "Show hidden files",
         HIDDEN_HELP,
     ),
     (
         Toggle::TypeChips,
+        Section::Files,
         "settings-type-chips",
         "Show type filters",
         "Show a row of chips above the file list that show only images, videos, documents and other types.",
     ),
     (
         Toggle::ConfirmDelete,
+        Section::Deleting,
         "settings-confirm",
         "Ask before deleting",
         "Show a confirmation before moving items to the Trash or deleting them.",
     ),
     (
         Toggle::UseTrash,
+        Section::Deleting,
         "settings-trash",
         "Move to Trash",
         "Delete sends items to the Trash. Turn off to delete them right away.",
     ),
     (
         Toggle::VerifyCopies,
+        Section::CopyMove,
         "settings-verify",
         "Verify after copy",
         "Compare a checksum of each copied file with its source and report any mismatch. Copying takes longer.",
     ),
     (
         Toggle::Dual,
+        Section::Window,
         "settings-dual",
         "Dual pane",
         "Show two file panes side by side.",
     ),
     (
         Toggle::Sidebar,
+        Section::Window,
         "settings-sidebar",
         "Sidebar",
         "Show favourites, drives and tags on the left.",
     ),
     (
         Toggle::StartOnHome,
+        Section::Window,
         "settings-home",
         "Start on Home",
         "Open Home with your recent files, favourites and drives when Oryn starts.",
     ),
     (
         Toggle::FolderSizes,
+        Section::Files,
         "settings-folder-sizes",
         "Measure folder sizes",
         "Fill the Size column for folders in the background whenever a folder opens.",
     ),
     (
         Toggle::Dimensions,
+        Section::Files,
         "settings-dimensions",
         "Show Dimensions column",
         "Add a column to the list view with the width and height of each image, filled in as the files are read.",
     ),
     (
         Toggle::Length,
+        Section::Files,
         "settings-length",
         "Show Length column",
         "Add a column to the list view with the length of each audio and video file, filled in as the files are read.",
     ),
     (
         Toggle::Spring,
+        Section::Files,
         "settings-spring",
         "Open folders while dragging",
         "Hold a drag over a folder, a tile or a path segment to open it in the same pane.",
     ),
     (
         Toggle::CheckUpdates,
+        Section::Updates,
         "settings-updates",
         "Check for updates",
         "Look for a newer Oryn release on GitHub when the app starts.",
     ),
 ];
+
+const DELAY_TITLE: &str = "How long to hold a drag over a folder before it opens";
+
+fn selector(section: Section) -> &'static str {
+    match section {
+        Section::Look => "section-look",
+        Section::Files => "section-files",
+        Section::Deleting => "section-deleting",
+        Section::CopyMove => "section-copy-move",
+        Section::Window => "section-window",
+        Section::Editor => "section-editor",
+        Section::Updates => "section-updates",
+    }
+}
+
+struct Control {
+    section: Section,
+    title: &'static str,
+    words: &'static str,
+    el: AnyElement,
+}
 
 impl Workspace {
     pub(super) fn open_settings(
@@ -131,6 +167,20 @@ impl Workspace {
         window.focus(&focus, cx);
         self.settings_open = Some(focus);
         self.settings_scroll = Default::default();
+        self.settings_section = Section::Look;
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        cx.subscribe_in(&search, window, |_, _, ev: &InputEvent, _, cx| {
+            if let InputEvent::Change = ev {
+                cx.notify();
+            }
+        })
+        .detach();
+        let focus_search = search.clone();
+        cx.defer_in(window, move |_, window, cx| {
+            focus_search.update(cx, |s, cx| s.focus(window, cx));
+        });
+        self.settings_search = Some(search);
+        self.settings_rows = Section::ALL.iter().map(|_| cx.focus_handle()).collect();
         cx.notify();
     }
 
@@ -139,8 +189,53 @@ impl Workspace {
         cx.notify();
     }
 
+    fn pick_section(&mut self, section: Section, cx: &mut Context<Self>) {
+        self.settings_section = section;
+        self.settings_scroll = Default::default();
+        cx.notify();
+    }
+
+    fn step_section(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let current = Section::ALL
+            .iter()
+            .position(|s| *s == self.settings_section)
+            .unwrap_or(0);
+        let next = current
+            .saturating_add_signed(step)
+            .min(Section::ALL.len() - 1);
+        self.pick_section(Section::ALL[next], cx);
+        window.focus(&self.settings_rows[next], cx);
+    }
+
+    fn settings_tab(&mut self, backwards: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let rows = self.settings_rows.clone();
+        let search = self
+            .settings_search
+            .as_ref()
+            .map(|s| s.read(cx).focus_handle(cx));
+        let row = rows.iter().position(|h| h.is_focused(window));
+        let in_search = search.as_ref().is_some_and(|h| h.is_focused(window));
+        let current = Section::ALL
+            .iter()
+            .position(|s| *s == self.settings_section)
+            .unwrap_or(0);
+        let target = match (backwards, row, in_search) {
+            (false, None, true) => rows.get(current).cloned(),
+            (false, Some(i), _) => rows.get(i + 1).cloned(),
+            (true, Some(0), _) => search,
+            (true, Some(i), _) => rows.get(i - 1).cloned(),
+            _ => None,
+        };
+        match target {
+            Some(handle) => window.focus(&handle, cx),
+            None if backwards => window.focus_prev(cx),
+            None => window.focus_next(cx),
+        }
+    }
+
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = None;
+        self.settings_search = None;
         self.focus_pane(self.active, window, cx);
     }
 
@@ -277,6 +372,13 @@ impl Workspace {
         cx.notify();
     }
 
+    fn settings_query(&self, cx: &App) -> String {
+        self.settings_search
+            .as_ref()
+            .map(|s| s.read(cx).value().to_string())
+            .unwrap_or_default()
+    }
+
     pub(super) fn render_settings(
         &self,
         p: &Palette,
@@ -284,10 +386,11 @@ impl Workspace {
     ) -> Option<AnyElement> {
         let focus = self.settings_open.as_ref()?;
         let scroll: Scroll = self.settings_scroll.clone();
+        let query = self.settings_query(cx).trim().to_string();
+        let searching = !query.is_empty();
         let current = cx.try_global::<OrynTheme>().map(|t| t.tray).unwrap_or(0) % TRAYS.len();
         let section = |label: &'static str| {
             div()
-                .mt(px(16.0))
                 .mb(px(8.0))
                 .text_size(px(11.0))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -309,6 +412,7 @@ impl Workspace {
                 .role(Role::RadioButton)
                 .aria_label(tray.name)
                 .aria_selected(on)
+                .tab_stop(true)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -356,6 +460,7 @@ impl Workspace {
                 .role(Role::RadioButton)
                 .aria_label(label)
                 .aria_selected(on)
+                .tab_stop(true)
                 .flex_1()
                 .flex()
                 .justify_center()
@@ -383,6 +488,7 @@ impl Workspace {
                 .role(Role::RadioButton)
                 .aria_label(label)
                 .aria_selected(on)
+                .tab_stop(true)
                 .flex_1()
                 .flex()
                 .justify_center()
@@ -404,6 +510,7 @@ impl Workspace {
                 .role(Role::RadioButton)
                 .aria_label(format!("{percent}%"))
                 .aria_selected(on)
+                .tab_stop(true)
                 .flex_1()
                 .flex()
                 .justify_center()
@@ -427,6 +534,7 @@ impl Workspace {
                 .role(Role::RadioButton)
                 .aria_label(label)
                 .aria_selected(on)
+                .tab_stop(true)
                 .flex_1()
                 .flex()
                 .justify_center()
@@ -445,8 +553,9 @@ impl Workspace {
         });
         let group = div()
             .id("spring-delay-group")
+            .debug_selector(|| "spring-delay-group".into())
             .role(Role::RadioGroup)
-            .aria_label("How long to hold a drag over a folder before it opens")
+            .aria_label(DELAY_TITLE)
             .test_support()
             .flex()
             .flex_col()
@@ -469,66 +578,6 @@ impl Workspace {
                     .text_color(p.text_muted)
                     .child("How long to hold a drag over a folder before it opens: 0.4, 0.7 or 1.2 seconds."),
             );
-        let mut toggles = TOGGLES
-            .iter()
-            .enumerate()
-            .map(|(ix, (t, sel, label, hint))| {
-                let t = *t;
-                let on = self.toggle_value(t);
-                div()
-                    .id(("toggle", ix))
-                    .debug_selector(|| (*sel).into())
-                    .role(Role::Switch)
-                    .aria_label(*label)
-                    .aria_toggled(if on { Toggled::True } else { Toggled::False })
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .py(px(8.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, w, cx| this.flip(t, w, cx)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(p.text_strong)
-                                    .child(*label),
-                            )
-                            .child(
-                                div()
-                                    .debug_selector(|| format!("{sel}-hint"))
-                                    .text_size(px(11.5))
-                                    .text_color(p.text_muted)
-                                    .child(*hint),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(36.0))
-                            .h(px(20.0))
-                            .p(px(2.0))
-                            .rounded_full()
-                            .flex()
-                            .when(on, |d| d.justify_end().bg(p.accent))
-                            .when(!on, |d| d.bg(white_alpha(0.16)))
-                            .child(div().size(px(16.0)).rounded_full().bg(hex(0xffffff))),
-                    )
-            })
-            .map(IntoElement::into_any_element)
-            .collect::<Vec<AnyElement>>();
-        let spring_at = TOGGLES
-            .iter()
-            .position(|(t, ..)| matches!(t, Toggle::Spring))
-            .expect("the spring toggle is listed")
-            + 1;
-        toggles.insert(spring_at, group.into_any_element());
         let editor = if self.settings.editor.trim().is_empty() {
             "System text editor".to_string()
         } else {
@@ -539,6 +588,7 @@ impl Workspace {
             .debug_selector(|| "editor-row".into())
             .role(Role::Button)
             .aria_label("Editor")
+            .tab_stop(true)
             .flex()
             .items_center()
             .gap(px(12.0))
@@ -564,18 +614,274 @@ impl Workspace {
                             .child(editor),
                     ),
             );
+        let mut controls: Vec<Control> = vec![
+            Control {
+                section: Section::Look,
+                title: "Accent color",
+                words: "Selection, folders and buttons. Pick a colour theme tray.",
+                el: div()
+                    .flex()
+                    .flex_col()
+                    .child(section("Accent"))
+                    .child(
+                        div()
+                            .debug_selector(|| "settings-accent".into())
+                            .flex()
+                            .justify_between()
+                            .children(swatches),
+                    )
+                    .into_any_element(),
+            },
+            Control {
+                section: Section::Look,
+                title: "View",
+                words: "List Grid Columns how a folder opens",
+                el: div()
+                    .flex()
+                    .flex_col()
+                    .child(section("View"))
+                    .child(
+                        div()
+                            .flex()
+                            .p(px(2.0))
+                            .gap(px(2.0))
+                            .rounded(px(8.0))
+                            .bg(white_alpha(0.06))
+                            .children(views),
+                    )
+                    .into_any_element(),
+            },
+        ];
+        controls.push(Control {
+            section: Section::Look,
+            title: "Interface scale",
+            words: "Zoom the whole interface from 80% to 150%",
+            el: div()
+                .flex()
+                .flex_col()
+                .child(section("Interface scale"))
+                .child(
+                    div()
+                        .flex()
+                        .p(px(2.0))
+                        .gap(px(2.0))
+                        .rounded(px(8.0))
+                        .bg(white_alpha(0.06))
+                        .children(scales),
+                )
+                .into_any_element(),
+        });
+        controls.push(Control {
+            section: Section::Files,
+            title: "Folders on top",
+            words: "Keep folders above files when sorting. Except by date mixes them when sorting by date modified.",
+            el: div()
+                .flex()
+                .flex_col()
+                .child(section("Folders on top"))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-folders".into())
+                        .flex()
+                        .p(px(2.0))
+                        .gap(px(2.0))
+                        .rounded(px(8.0))
+                        .bg(white_alpha(0.06))
+                        .children(folder_modes),
+                )
+                .child(
+                    div()
+                        .mt(px(6.0))
+                        .text_size(px(11.5))
+                        .text_color(p.text_muted)
+                        .child(
+                            "Keep folders above files when sorting. \"Except by date\" mixes them when sorting by date modified.",
+                        ),
+                )
+                .into_any_element(),
+        });
+        let mut group = Some(group);
+        for (t, sec, sel, label, hint) in TOGGLES {
+            let on = self.toggle_value(t);
+            let el = div()
+                .id(sel)
+                .debug_selector(|| sel.into())
+                .role(Role::Switch)
+                .aria_label(label)
+                .aria_toggled(if on { Toggled::True } else { Toggled::False })
+                .tab_stop(true)
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .py(px(8.0))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, w, cx| this.flip(t, w, cx)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(p.text_strong)
+                                .child(label),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(|| format!("{sel}-hint"))
+                                .text_size(px(11.5))
+                                .text_color(p.text_muted)
+                                .child(hint),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(36.0))
+                        .h(px(20.0))
+                        .p(px(2.0))
+                        .rounded_full()
+                        .flex()
+                        .when(on, |d| d.justify_end().bg(p.accent))
+                        .when(!on, |d| d.bg(white_alpha(0.16)))
+                        .child(div().size(px(16.0)).rounded_full().bg(hex(0xffffff))),
+                )
+                .into_any_element();
+            controls.push(Control {
+                section: sec,
+                title: label,
+                words: hint,
+                el,
+            });
+            if matches!(t, Toggle::Spring) {
+                controls.extend(group.take().map(|el| Control {
+                    section: Section::Files,
+                    title: DELAY_TITLE,
+                    words: "Short Normal Long 0.4 0.7 1.2 seconds",
+                    el: el.into_any_element(),
+                }));
+            }
+        }
+        controls.push(Control {
+            section: Section::Editor,
+            title: "Editor",
+            words: "Program used to open a file with F4",
+            el: editor_row.into_any_element(),
+        });
+        let mut body: Vec<AnyElement> = Vec::new();
+        let mut shown_section: Option<Section> = None;
+        for control in controls {
+            let visible = if searching {
+                matches(&query, &[control.title, control.words])
+            } else {
+                control.section == self.settings_section
+            };
+            if !visible {
+                continue;
+            }
+            if searching && shown_section != Some(control.section) {
+                shown_section = Some(control.section);
+                body.push(
+                    div()
+                        .mt(px(8.0))
+                        .mb(px(4.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text_muted)
+                        .child(control.section.title().to_uppercase())
+                        .into_any_element(),
+                );
+            }
+            body.push(control.el);
+        }
+        if searching && body.is_empty() {
+            body.push(
+                div()
+                    .py(px(12.0))
+                    .text_size(px(13.0))
+                    .text_color(p.text_muted)
+                    .child(format!("No settings match \"{query}\"."))
+                    .into_any_element(),
+            );
+        }
+        let heading = if searching {
+            "Search results"
+        } else {
+            self.settings_section.title()
+        };
+        let sidebar_rows = Section::ALL.iter().enumerate().map(|(ix, &s)| {
+            let on = !searching && s == self.settings_section;
+            div()
+                .id(selector(s))
+                .track_focus(&self.settings_rows[ix])
+                .debug_selector(move || selector(s).into())
+                .role(Role::Tab)
+                .aria_label(s.title())
+                .aria_selected(on)
+                .tab_stop(true)
+                .flex()
+                .items_center()
+                .px(px(10.0))
+                .py(px(6.0))
+                .rounded(px(7.0))
+                .text_size(px(13.0))
+                .cursor_pointer()
+                .text_color(if on { p.on_accent } else { p.text })
+                .when(on, |d| d.bg(p.accent))
+                .when(!on, |d| d.hover(|h| h.bg(white_alpha(0.08))))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_section(s, cx)))
+                .on_key_down(cx.listener(move |this, ev: &KeyDownEvent, _, cx| {
+                    if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
+                        this.pick_section(s, cx);
+                    }
+                }))
+                .child(s.title())
+        });
+        let search_box = self.settings_search.as_ref().map(|search| {
+            div()
+                .debug_selector(|| "settings-search".into())
+                .pb(px(8.0))
+                .child(Input::new(search))
+        });
         Some(
             div()
                 .id("settings-overlay")
                 .key_context("Dialog SettingsDialog")
                 .track_focus(focus)
                 .on_action(cx.listener(|this, _: &CancelPrompt, w, cx| this.close_settings(w, cx)))
-                .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.scroll_settings(Step::Line(-1.0), cx)))
-                .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.scroll_settings(Step::Line(1.0), cx)))
-                .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_settings(Step::Page(-1.0), cx)))
-                .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_settings(Step::Page(1.0), cx)))
-                .on_action(cx.listener(|this, _: &MoveHome, _, cx| this.scroll_settings(Step::Start, cx)))
-                .on_action(cx.listener(|this, _: &MoveEnd, _, cx| this.scroll_settings(Step::End, cx)))
+                .on_action(
+                    cx.listener(|this, _: &MoveUp, _, cx| {
+                        this.scroll_settings(Step::Line(-1.0), cx)
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                    this.scroll_settings(Step::Line(1.0), cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &PageUp, _, cx| {
+                        this.scroll_settings(Step::Page(-1.0), cx)
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &PageDown, _, cx| {
+                    this.scroll_settings(Step::Page(1.0), cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &MoveHome, _, cx| this.scroll_settings(Step::Start, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &MoveEnd, _, cx| this.scroll_settings(Step::End, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &SettingsNextFocus, w, cx| {
+                        this.settings_tab(false, w, cx)
+                    }),
+                )
+                .on_action(cx.listener(|this, _: &SettingsPreviousFocus, w, cx| {
+                    this.settings_tab(true, w, cx)
+                }))
                 .occlude()
                 .absolute()
                 .inset_0()
@@ -587,10 +893,13 @@ impl Workspace {
                 .child(
                     div()
                         .id("settings")
+                        .tab_group()
+                        .debug_selector(|| "settings-dialog".into())
                         .role(Role::Dialog)
                         .aria_label("Settings")
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .w(px(500.0))
+                        .w(px(720.0))
+                        .max_w(relative(0.95))
                         .max_h(relative(0.9))
                         .flex()
                         .flex_col()
@@ -619,75 +928,82 @@ impl Workspace {
                         .child(rule("settings-rule-top"))
                         .child(
                             div()
-                                .relative()
                                 .flex()
-                                .flex_col()
                                 .flex_1()
                                 .min_h_0()
                                 .child(
-                            div()
-                                .id("settings-body")
-                                .debug_selector(|| "settings-body".into())
-                                .track_scroll(scroll.handle())
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_h_0()
-                                .pt(px(4.0))
-                                .pb(px(4.0))
-                                .overflow_y_scroll()
-                        .child(section("Accent").mt(px(0.0)))
-                        .child(
-                            div()
-                                .debug_selector(|| "settings-accent".into())
-                                .flex()
-                                .justify_between()
-                                .children(swatches),
-                        )
-                        .child(section("View"))
-                        .child(
-                            div()
-                                .flex()
-                                .p(px(2.0))
-                                .gap(px(2.0))
-                                .rounded(px(8.0))
-                                .bg(white_alpha(0.06))
-                                .children(views),
-                        )
-                        .child(section("Interface scale"))
-                        .child(
-                            div()
-                                .flex()
-                                .p(px(2.0))
-                                .gap(px(2.0))
-                                .rounded(px(8.0))
-                                .bg(white_alpha(0.06))
-                                .children(scales),
-                        )
-                        .child(section("Folders on top"))
-                        .child(
-                            div()
-                                .flex()
-                                .p(px(2.0))
-                                .gap(px(2.0))
-                                .rounded(px(8.0))
-                                .bg(white_alpha(0.06))
-                                .children(folder_modes),
-                        )
-                        .child(
-                            div()
-                                .mt(px(6.0))
-                                .text_size(px(11.5))
-                                .text_color(p.text_muted)
-                                .child(
-                                    "Keep folders above files when sorting. \"Except by date\" mixes them when sorting by date modified.",
-                                ),
-                        )
-                        .child(section("Behaviour"))
-                        .children(toggles)
-                        .child(editor_row),
+                                    div()
+                                        .flex_none()
+                                        .w(px(180.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .pt(px(8.0))
+                                        .pr(px(12.0))
+                                        .children(search_box)
+                                        .child(
+                                            div()
+                                                .key_context("SettingsSections")
+                                                .on_action(cx.listener(
+                                                    |this, _: &MoveSectionUp, w, cx| {
+                                                        this.step_section(-1, w, cx)
+                                                    },
+                                                ))
+                                                .on_action(cx.listener(
+                                                    |this, _: &MoveSectionDown, w, cx| {
+                                                        this.step_section(1, w, cx)
+                                                    },
+                                                ))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .children(sidebar_rows),
+                                        ),
                                 )
-                                .child(Scrollbar::new("settings-scrollbar", &scroll)),
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .min_h_0()
+                                        .child(
+                                            div()
+                                                .debug_selector(|| "settings-section-title".into())
+                                                .pt(px(8.0))
+                                                .pb(px(8.0))
+                                                .text_size(px(14.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(p.text_strong)
+                                                .child(heading),
+                                        )
+                                        .child(
+                                            div()
+                                                .relative()
+                                                .flex()
+                                                .flex_col()
+                                                .flex_1()
+                                                .min_h_0()
+                                                .child(
+                                                    div()
+                                                        .id("settings-body")
+                                                        .debug_selector(|| "settings-body".into())
+                                                        .track_scroll(scroll.handle())
+                                                        .flex()
+                                                        .flex_col()
+                                                        .flex_1()
+                                                        .min_h_0()
+                                                        .pt(px(4.0))
+                                                        .pb(px(4.0))
+                                                        .overflow_y_scroll()
+                                                        .children(body),
+                                                )
+                                                .child(Scrollbar::new(
+                                                    "settings-scrollbar",
+                                                    &scroll,
+                                                )),
+                                        ),
+                                ),
                         )
                         .child(rule("settings-rule-bottom"))
                         .child(
@@ -708,6 +1024,7 @@ impl Workspace {
                                         .debug_selector(|| "btn-settings-done".into())
                                         .role(Role::Button)
                                         .aria_label("Done")
+                                        .tab_stop(true)
                                         .px(px(16.0))
                                         .py(px(6.0))
                                         .rounded(px(7.0))

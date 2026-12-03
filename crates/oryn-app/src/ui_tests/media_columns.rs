@@ -148,6 +148,7 @@ fn settings_turn_the_columns_on_and_the_choice_is_saved(cx: &mut TestAppContext)
     let (window, ws) = open(cx, &a, &b);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     click(cx, window, "settings-dimensions");
     click(cx, window, "settings-length");
     settled(cx, &ws);
