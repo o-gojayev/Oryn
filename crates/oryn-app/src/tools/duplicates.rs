@@ -202,7 +202,7 @@ impl DuplicatesTool {
                     .gap(px(10.0))
                     .text_size(px(12.5))
                     .cursor_pointer()
-                    .hover(|s| s.bg(white_alpha(0.04)))
+                    .hover(|s| s.bg(p.ink(0.04)))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         if ev.click_count() > 1 {
                             cx.emit(ToolEvent::Reveal(reveal.clone()));
@@ -227,7 +227,7 @@ impl DuplicatesTool {
                                     .text_color(hex(0xffffff))
                                     .child("\u{2713}")
                             })
-                            .when(!on, |d| d.border_color(white_alpha(0.3))),
+                            .when(!on, |d| d.border_color(p.ink(0.3))),
                     )
                     .child(file_icon(&f.name, false, false, p))
                     .child(

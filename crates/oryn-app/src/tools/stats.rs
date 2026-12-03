@@ -106,7 +106,7 @@ fn bar(pct: f32, p: &Palette) -> Div {
         .h(px(8.0))
         .w_full()
         .rounded_full()
-        .bg(white_alpha(0.06))
+        .bg(p.ink(0.06))
         .overflow_hidden()
         .child(
             div()

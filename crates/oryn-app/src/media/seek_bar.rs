@@ -5,7 +5,7 @@ use gpui_kit::*;
 
 use crate::scale::px;
 
-use crate::theme::{Palette, white_alpha};
+use crate::theme::Palette;
 
 type OnSeek = Rc<dyn Fn(f32, &mut Window, &mut App)>;
 
@@ -84,7 +84,7 @@ impl RenderOnce for SeekBar {
                     .w_full()
                     .h(px(4.0))
                     .rounded(px(2.0))
-                    .bg(white_alpha(0.14))
+                    .bg(p.ink(0.14))
                     .child(
                         div()
                             .h_full()

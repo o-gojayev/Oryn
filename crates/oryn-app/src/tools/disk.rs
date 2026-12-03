@@ -148,7 +148,7 @@ impl Render for DiskTool {
                             .items_center()
                             .gap(px(10.0))
                             .cursor_pointer()
-                            .hover(|s| s.bg(white_alpha(0.04)))
+                            .hover(|s| s.bg(p.ink(0.04)))
                             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                 if is_dir && ev.click_count() == 1 {
                                     this.enter(path.clone(), cx);
@@ -183,7 +183,7 @@ impl Render for DiskTool {
                                     .flex_1()
                                     .h(px(10.0))
                                     .rounded_full()
-                                    .bg(white_alpha(0.05))
+                                    .bg(p.ink(0.05))
                                     .overflow_hidden()
                                     .child(
                                         div()

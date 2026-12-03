@@ -8,7 +8,7 @@ use gpui_kit::*;
 use crate::scale::px;
 
 use crate::icons::icon;
-use crate::theme::{Palette, hex, white_alpha, with_alpha};
+use crate::theme::{Palette, hex, with_alpha};
 
 pub mod checksum;
 pub mod compare;
@@ -182,9 +182,9 @@ pub fn field(state: &Entity<InputState>, p: &Palette) -> Div {
         .h(px(30.0))
         .px(px(10.0))
         .rounded(px(6.0))
-        .bg(white_alpha(0.07))
+        .bg(p.ink(0.07))
         .border_1()
-        .border_color(white_alpha(0.14))
+        .border_color(p.ink(0.14))
         .child(
             Input::new(state)
                 .appearance(false)
@@ -235,11 +235,11 @@ pub fn button(
             .font_weight(FontWeight::SEMIBOLD)
             .hover(|s| s.bg(hex(0xe0382e))),
         Tone::Plain => base
-            .bg(white_alpha(0.08))
+            .bg(p.ink(0.08))
             .border_1()
-            .border_color(white_alpha(0.1))
-            .text_color(hex(0xd1d1d6))
-            .hover(|s| s.bg(white_alpha(0.14))),
+            .border_color(p.ink(0.1))
+            .text_color(p.text_sidebar)
+            .hover(|s| s.bg(p.ink(0.14))),
     }
     .child(label)
 }
@@ -265,9 +265,9 @@ pub fn chip(id: impl Into<ElementId>, label: &'static str, on: bool, p: &Palette
                 .text_color(p.text_strong)
         })
         .when(!on, |d| {
-            d.border_color(white_alpha(0.12))
+            d.border_color(p.ink(0.12))
                 .text_color(p.text_muted)
-                .hover(|s| s.bg(white_alpha(0.06)))
+                .hover(|s| s.bg(p.ink(0.06)))
         })
         .child(label)
 }
@@ -296,7 +296,11 @@ pub fn header(title: &'static str, subtitle: impl Into<SharedString>, p: &Palett
 pub fn status_line(text: impl Into<SharedString>, error: bool, p: &Palette) -> Div {
     div()
         .text_size(px(12.0))
-        .text_color(if error { hex(0xff6961) } else { p.text_muted })
+        .text_color(if error {
+            p.tone(0xff6961)
+        } else {
+            p.text_muted
+        })
         .child(text.into())
 }
 
@@ -323,7 +327,7 @@ pub fn list_box(p: &Palette) -> Div {
         .rounded(px(8.0))
         .bg(p.card)
         .border_1()
-        .border_color(white_alpha(0.08))
+        .border_color(p.ink(0.08))
         .overflow_hidden()
 }
 

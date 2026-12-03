@@ -16,7 +16,7 @@ use crate::actions::*;
 use crate::document::{DocumentServices, PdfPanel};
 use crate::icons::{file_icon, icon};
 use crate::media::{AudioPanel, MediaServices, VideoPanel};
-use crate::theme::{Palette, black_alpha, hex, mono_font, palette, white_alpha, with_alpha};
+use crate::theme::{Palette, black_alpha, mono_font, palette, with_alpha};
 
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 
@@ -84,22 +84,22 @@ fn button(id: &'static str, label: &'static str, primary: bool, p: &Palette) -> 
             .text_color(p.on_accent)
             .hover(|s| s.bg(p.accent_hover))
     } else {
-        base.bg(white_alpha(0.06))
+        base.bg(p.ink(0.06))
             .text_color(p.text_strong)
-            .hover(|s| s.bg(white_alpha(0.12)))
+            .hover(|s| s.bg(p.ink(0.12)))
     }
 }
 
 impl EventEmitter<QuickEvent> for QuickView {}
 
-fn tok_color(t: Tok) -> Option<Hsla> {
+fn tok_color(p: &Palette, t: Tok) -> Option<Hsla> {
     Some(match t {
-        Tok::Keyword => hex(0xff7ab2),
-        Tok::String => hex(0xff8170),
-        Tok::Number => hex(0xd9c97c),
-        Tok::Comment => hex(0x7f8c98),
-        Tok::Type => hex(0x5dd8ff),
-        Tok::Punct => hex(0xa9b1ba),
+        Tok::Keyword => p.tone(0xff7ab2),
+        Tok::String => p.tone(0xff8170),
+        Tok::Number => p.tone(0xd9c97c),
+        Tok::Comment => p.tone(0x7f8c98),
+        Tok::Type => p.tone(0x5dd8ff),
+        Tok::Punct => p.tone(0xa9b1ba),
         Tok::Plain => return None,
     })
 }
@@ -200,6 +200,7 @@ impl QuickView {
         } = &self.body
         {
             let mut block = false;
+            let p = palette(cx);
             self.highlights = lines
                 .iter()
                 .map(|l| {
@@ -209,7 +210,7 @@ impl QuickView {
                         .filter_map(|(t, s)| {
                             let r = at..at + s.len();
                             at = r.end;
-                            tok_color(t).map(|c| {
+                            tok_color(&p, t).map(|c| {
                                 (
                                     r,
                                     HighlightStyle {
@@ -314,7 +315,7 @@ impl QuickView {
                         .text_size(px(11.5))
                         .text_color(p.text_muted)
                         .border_t_1()
-                        .border_color(white_alpha(0.06))
+                        .border_color(p.ink(0.06))
                         .child("Showing the first 2 MB."),
                 )
             })
@@ -340,8 +341,8 @@ impl QuickView {
                         ..Default::default()
                     },
                     Span::Code => HighlightStyle {
-                        color: Some(hex(0xff8170)),
-                        background_color: Some(white_alpha(0.08)),
+                        color: Some(p.tone(0xff8170)),
+                        background_color: Some(p.ink(0.08)),
                         ..Default::default()
                     },
                     Span::Link => HighlightStyle {
@@ -386,7 +387,7 @@ impl QuickView {
                             .line_height(px(size * 1.3))
                             .font_weight(FontWeight::BOLD)
                             .when(*level <= 2, |d| {
-                                d.pb(px(6.0)).border_b_1().border_color(white_alpha(0.08))
+                                d.pb(px(6.0)).border_b_1().border_color(p.ink(0.08))
                             })
                             .child(rich(text, p.text_strong))
                             .into_any_element()
@@ -417,7 +418,7 @@ impl QuickView {
                         .rounded(px(8.0))
                         .bg(black_alpha(0.3))
                         .border_1()
-                        .border_color(white_alpha(0.06))
+                        .border_color(p.ink(0.06))
                         .font_family(mono_font())
                         .text_size(px(12.5))
                         .line_height(px(19.0))
@@ -427,7 +428,7 @@ impl QuickView {
                     Block::Rule => div()
                         .h(px(1.0))
                         .my(px(6.0))
-                        .bg(white_alpha(0.1))
+                        .bg(p.ink(0.1))
                         .into_any_element(),
                 }
             }))
@@ -460,7 +461,7 @@ impl QuickView {
                             div()
                                 .flex()
                                 .when(ri == 0, |d| {
-                                    d.font_weight(FontWeight::SEMIBOLD).bg(white_alpha(0.05))
+                                    d.font_weight(FontWeight::SEMIBOLD).bg(p.ink(0.05))
                                 })
                                 .children(row.iter().map(|cell| {
                                     div()
@@ -469,7 +470,7 @@ impl QuickView {
                                         .px(px(8.0))
                                         .py(px(4.0))
                                         .border_1()
-                                        .border_color(white_alpha(0.06))
+                                        .border_color(p.ink(0.06))
                                         .truncate()
                                         .text_size(px(12.0))
                                         .text_color(p.text)
@@ -912,7 +913,7 @@ impl Render for QuickView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_color(hex(0xff6961))
+                    .text_color(p.tone(0xff6961))
                     .child(e.clone())
                     .into_any_element(),
             }
@@ -930,7 +931,7 @@ impl Render for QuickView {
                 .text_size(px(12.0))
                 .cursor_pointer()
                 .text_color(if on { p.text_strong } else { p.text_muted })
-                .when(on, |d| d.bg(white_alpha(0.1)))
+                .when(on, |d| d.bg(p.ink(0.1)))
                 .when(!on, |d| d.hover(|s| s.text_color(p.text_strong)))
                 .child(label)
         };
@@ -977,9 +978,9 @@ impl Render for QuickView {
             .flex()
             .flex_col()
             .rounded(px(14.0))
-            .bg(hex(0x1c1c20).opacity(0.98))
+            .bg(p.quick_panel.opacity(0.98))
             .border_1()
-            .border_color(white_alpha(0.12))
+            .border_color(p.ink(0.12))
             .overflow_hidden()
             .shadow(vec![BoxShadow {
                 color: black_alpha(0.75),
@@ -997,7 +998,7 @@ impl Render for QuickView {
                     .h(px(48.0))
                     .px(px(14.0))
                     .border_b_1()
-                    .border_color(white_alpha(0.08))
+                    .border_color(p.ink(0.08))
                     .child(file_icon(&name, false, false, &p))
                     .child(
                         div()
@@ -1028,7 +1029,7 @@ impl Render for QuickView {
                                 .flex()
                                 .p(px(2.0))
                                 .rounded(px(7.0))
-                                .bg(white_alpha(0.05))
+                                .bg(p.ink(0.05))
                                 .child(
                                     tab("qv-preview", "Preview", !self.hex && !self.raw).on_click(
                                         cx.listener(|this, _, _, cx| this.show(false, false, cx)),
@@ -1098,7 +1099,7 @@ impl Render for QuickView {
                             .justify_center()
                             .rounded(px(6.0))
                             .cursor_pointer()
-                            .hover(|s| s.bg(white_alpha(0.08)))
+                            .hover(|s| s.bg(p.ink(0.08)))
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.request(QuickEvent::Close, cx)),
                             )
@@ -1115,7 +1116,7 @@ impl Render for QuickView {
                         .px(px(14.0))
                         .h(px(40.0))
                         .border_b_1()
-                        .border_color(white_alpha(0.08))
+                        .border_color(p.ink(0.08))
                         .child(
                             div()
                                 .flex_1()
@@ -1145,9 +1146,9 @@ impl Render for QuickView {
                         .px(px(14.0))
                         .py(px(5.0))
                         .text_size(px(11.5))
-                        .text_color(hex(0xff6961))
+                        .text_color(p.tone(0xff6961))
                         .border_t_1()
-                        .border_color(white_alpha(0.06))
+                        .border_color(p.ink(0.06))
                         .child(error),
                 )
             })
@@ -1159,7 +1160,7 @@ impl Render for QuickView {
                     .text_size(px(11.0))
                     .text_color(p.text_dim)
                     .border_t_1()
-                    .border_color(white_alpha(0.06))
+                    .border_color(p.ink(0.06))
                     .child(self.footer(can_hex)),
             )
     }

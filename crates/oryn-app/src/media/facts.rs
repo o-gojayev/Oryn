@@ -3,7 +3,7 @@ use gpui_kit::*;
 use crate::scale::px;
 use oryn_core::media::MediaInfo;
 
-use crate::theme::{Palette, white_alpha};
+use crate::theme::Palette;
 
 pub enum Load<T> {
     Loading,
@@ -44,9 +44,9 @@ pub fn facts_row(info: &MediaInfo, skip: &[&str], p: &Palette) -> Div {
                         .px(px(10.0))
                         .py(px(4.0))
                         .rounded(px(6.0))
-                        .bg(white_alpha(0.05))
+                        .bg(p.ink(0.05))
                         .border_1()
-                        .border_color(white_alpha(0.06))
+                        .border_color(p.ink(0.06))
                         .text_size(px(12.0))
                         .child(div().text_color(p.text_muted).child(label))
                         .child(div().text_color(p.text_strong).child(value))

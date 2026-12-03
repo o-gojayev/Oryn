@@ -14,6 +14,7 @@ use crate::pane::ViewMode;
 use crate::tools::ToolKind;
 use crate::tools::file_history::{FileHistoryTool, Tab};
 use crate::workspace::Workspace;
+use oryn_core::settings::ThemeChoice;
 use oryn_core::ui::arrange::{SortField, SortOrder};
 
 static SERIAL: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
@@ -75,7 +76,7 @@ pub(crate) fn open_with_watch(
         }
         std::env::set_var("ORYN_DATA_DIR", data);
     }
-    cx.update(|cx| crate::install_globals(cx, 0));
+    cx.update(|cx| crate::install_globals(cx, 0, ThemeChoice::Dark));
     let (left, right) = (left.to_path_buf(), right.to_path_buf());
     let handle = cx.update(|cx| {
         let bounds = Bounds {
@@ -5480,6 +5481,7 @@ mod spring_folders;
 mod status_bar;
 mod tab_fields;
 mod terminal;
+mod theme;
 mod trash_error;
 mod type_chips;
 mod type_jump;

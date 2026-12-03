@@ -13,7 +13,7 @@ use super::Workspace;
 use super::history_list::HistoryList;
 use crate::actions::*;
 use crate::icons::icon;
-use crate::theme::{Palette, black_alpha, hex, white_alpha};
+use crate::theme::{Palette, black_alpha};
 
 type Make = fn() -> Box<dyn Action>;
 
@@ -564,7 +564,7 @@ impl Workspace {
                         .text_color(if on { p.on_accent } else { p.text })
                         .when(missing, |d| d.opacity(0.4))
                         .when(on, |d| d.bg(p.accent))
-                        .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.06))))
+                        .when(!on, |d| d.hover(|s| s.bg(p.ink(0.06))))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             this.palette.iter_mut().for_each(|p| p.selected = row);
                             this.run_palette(w, cx);
@@ -627,7 +627,7 @@ impl Workspace {
                     .px(px(10.0))
                     .h(px(32.0))
                     .rounded(px(6.0))
-                    .bg(white_alpha(0.08))
+                    .bg(p.ink(0.08))
                     .text_size(px(13.0))
                     .text_color(if ok { p.text_strong } else { p.text_muted })
                     .child(icon(
@@ -665,7 +665,7 @@ impl Workspace {
                         .cursor_pointer()
                         .text_color(if on { p.on_accent } else { p.text })
                         .when(on, |d| d.bg(p.accent))
-                        .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.06))))
+                        .when(!on, |d| d.hover(|s| s.bg(p.ink(0.06))))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             if let Some(p) = &mut this.palette {
                                 p.selected = row;
@@ -726,9 +726,9 @@ impl Workspace {
                         .p(px(8.0))
                         .gap(px(6.0))
                         .rounded(px(14.0))
-                        .bg(hex(0x242428).opacity(0.97))
+                        .bg(p.card.opacity(0.97))
                         .border_1()
-                        .border_color(white_alpha(0.12))
+                        .border_color(p.ink(0.12))
                         .shadow(vec![BoxShadow {
                             color: black_alpha(0.7),
                             offset: point(px(0.0), px(24.0)),
@@ -744,7 +744,7 @@ impl Workspace {
                                 .h(px(40.0))
                                 .px(px(10.0))
                                 .border_b_1()
-                                .border_color(white_alpha(0.08))
+                                .border_color(p.ink(0.08))
                                 .child(icon("command", 15.0, p.text_muted))
                                 .child(
                                     div()
