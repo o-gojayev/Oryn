@@ -298,6 +298,7 @@ fn wide_text(units: &[u16]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     static LOCK: Mutex<()> = Mutex::new(());
 
@@ -335,8 +336,12 @@ mod tests {
         }
     }
 
+    static ANSWER: AtomicBool = AtomicBool::new(false);
+
     fn slow(path: &Path, need: Need) -> Vec<String> {
-        std::thread::sleep(Duration::from_millis(2_100));
+        while !ANSWER.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         held(path, need)
     }
 
@@ -489,6 +494,7 @@ mod tests {
             ),
             "Failed"
         );
+        ANSWER.store(true, Ordering::Release);
         assert!(budget.left().is_zero());
     }
 
