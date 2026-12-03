@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::*;
 use oryn_core::batch::BatchKind;
+use oryn_core::file_clipboard::{self, Effect};
 use oryn_core::format::{fmt_size, row_date_text};
+use oryn_core::services::remote::mount;
 use oryn_core::tools::launch::{Os, editor_command};
 use oryn_core::ui::arrange::SortField;
 
@@ -199,6 +201,23 @@ impl Workspace {
             .for_each(|index| self.saved_searches.remove(index));
         self.saved_searches.save();
         cx.notify();
+    }
+
+    pub(super) fn open_bookmark_in_tab(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self
+            .bookmarks
+            .list
+            .get(index)
+            .map(|b| b.target())
+            .filter(|t| t.is_dir() && mount::parse(t).is_none());
+        if let Some(dir) = folder {
+            self.open_background_tab(dir, window, cx);
+        }
     }
 
     pub(super) fn open_bookmark(
@@ -554,24 +573,29 @@ impl Workspace {
         if kind == BatchKind::Move && self.read_only(cx) {
             return;
         }
-        cx.write_to_clipboard(ClipboardItem::new_string(paths_text(&targets)));
+        let text = paths_text(&targets);
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        let effect = if kind == BatchKind::Move {
+            Effect::Move
+        } else {
+            Effect::Copy
+        };
+        let refused = file_clipboard::publish(&targets, effect, &text).err();
         let n = targets.len();
         let what = if n == 1 {
             "1 item".to_string()
         } else {
             format!("{n} items")
         };
-        self.report(
-            format!(
-                "{what} {} Paste with Ctrl+V.",
-                if kind == BatchKind::Move {
-                    "cut."
-                } else {
-                    "copied."
-                }
-            ),
-            cx,
+        let done = format!(
+            "{what} {} Paste with Ctrl+V.",
+            if kind == BatchKind::Move {
+                "cut."
+            } else {
+                "copied."
+            }
         );
+        self.report(refused.unwrap_or(done), cx);
         self.clipboard = Some((kind, targets));
     }
 
@@ -699,6 +723,11 @@ impl Workspace {
     #[cfg(test)]
     pub fn dialog_error(&self) -> Option<String> {
         self.dialog_error.as_ref().map(|e| e.to_string())
+    }
+
+    #[cfg(test)]
+    pub fn dialog_input_for_test(&self) -> Entity<gpui_kit::component::input::InputState> {
+        self.dialog_input.clone()
     }
 
     #[cfg(test)]

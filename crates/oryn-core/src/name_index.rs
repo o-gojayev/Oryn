@@ -174,8 +174,8 @@ impl Query {
     }
 }
 
-fn skipped(name: &str, include_hidden: bool) -> bool {
-    !include_hidden && (name.starts_with('.') || IGNORED.contains(&name))
+fn skipped(name: &str, meta: Option<&std::fs::Metadata>, include_hidden: bool) -> bool {
+    !include_hidden && (IGNORED.contains(&name) || crate::hidden::is_hidden(name, meta))
 }
 
 fn stat(meta: &std::fs::Metadata) -> (u64, i64) {
@@ -237,11 +237,8 @@ impl NameIndex {
 
     fn scan(&mut self, start: &Path, cancelled: &dyn Fn() -> bool) {
         let hidden = self.include_hidden;
-        let walk = WalkDir::new(start)
-            .min_depth(1)
-            .into_iter()
-            .filter_entry(|e| !skipped(&e.file_name().to_string_lossy(), hidden));
-        for item in walk {
+        let mut walk = WalkDir::new(start).min_depth(1).into_iter();
+        while let Some(item) = walk.next() {
             let Ok(item) = item else {
                 self.incomplete = true;
                 continue;
@@ -249,14 +246,18 @@ impl NameIndex {
             if cancelled() {
                 return;
             }
+            let name = item.file_name().to_string_lossy();
+            let is_dir = item.file_type().is_dir();
+            let meta = item.metadata().ok();
+            if !hidden && skipped(&name, meta.as_ref(), false) {
+                if is_dir {
+                    walk.skip_current_dir();
+                }
+                continue;
+            }
             let rel = item.path().strip_prefix(&self.root).unwrap_or(item.path());
-            let (len, mtime) = item.metadata().map(|m| stat(&m)).unwrap_or_default();
-            let entry = Entry::new(
-                &item.file_name().to_string_lossy(),
-                item.file_type().is_dir(),
-                len,
-                mtime,
-            );
+            let (len, mtime) = meta.as_ref().map(stat).unwrap_or_default();
+            let entry = Entry::new(&name, is_dir, len, mtime);
             if !self.insert(rel.to_path_buf(), entry) {
                 return;
             }
@@ -273,14 +274,21 @@ impl NameIndex {
     }
 
     fn rel_of(&self, dir: &Path) -> Option<PathBuf> {
-        let rel = dir
-            .strip_prefix(&self.root)
-            .or_else(|_| dir.strip_prefix(&self.real_root))
-            .ok()?;
-        let ignored = rel
-            .components()
-            .any(|c| skipped(&c.as_os_str().to_string_lossy(), self.include_hidden));
-        (!ignored).then(|| rel.to_path_buf())
+        let (base, rel) = match dir.strip_prefix(&self.root) {
+            Ok(rel) => (&self.root, rel),
+            Err(_) => (&self.real_root, dir.strip_prefix(&self.real_root).ok()?),
+        };
+        let mut at = base.to_path_buf();
+        for c in rel.components() {
+            at.push(c);
+            let name = c.as_os_str().to_string_lossy();
+            if !self.include_hidden
+                && skipped(&name, std::fs::symlink_metadata(&at).ok().as_ref(), false)
+            {
+                return None;
+            }
+        }
+        Some(rel.to_path_buf())
     }
 
     fn remove_subtree(&mut self, rel: &Path) {
@@ -331,11 +339,12 @@ impl NameIndex {
         let mut fresh: BTreeMap<PathBuf, Entry> = BTreeMap::new();
         for item in children.into_iter().flatten() {
             let name = item.file_name().to_string_lossy().into_owned();
-            if skipped(&name, self.include_hidden) {
+            let meta = item.metadata().ok();
+            if skipped(&name, meta.as_ref(), self.include_hidden) {
                 continue;
             }
             let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or_default();
-            let (len, mtime) = item.metadata().map(|m| stat(&m)).unwrap_or_default();
+            let (len, mtime) = meta.as_ref().map(stat).unwrap_or_default();
             fresh.insert(rel.join(&name), Entry::new(&name, is_dir, len, mtime));
         }
         let gone: Vec<PathBuf> = self

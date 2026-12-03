@@ -11,6 +11,7 @@ use oryn_core::ui::arrange::FoldersOnTop;
 use super::Workspace;
 use crate::actions::*;
 use crate::pane::ViewMode;
+use crate::scrollbar::{Scroll, Scrollbar, Step};
 use crate::theme::{OrynTheme, Palette, TRAYS, black_alpha, hex, white_alpha, with_alpha};
 
 #[derive(Clone, Copy)]
@@ -30,12 +31,20 @@ enum Toggle {
     Length,
 }
 
+pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
+    "List files and folders whose names start with a dot, and those with the Windows Hidden attribute."
+} else if cfg!(target_os = "macos") {
+    "List files and folders whose names start with a dot, and those with the macOS hidden flag."
+} else {
+    "List files and folders whose names start with a dot."
+};
+
 const TOGGLES: [(Toggle, &str, &str, &str); 13] = [
     (
         Toggle::ShowHidden,
         "settings-hidden",
         "Show hidden files",
-        "List files and folders whose names start with a dot.",
+        HIDDEN_HELP,
     ),
     (
         Toggle::TypeChips,
@@ -121,6 +130,12 @@ impl Workspace {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.settings_open = Some(focus);
+        self.settings_scroll = Default::default();
+        cx.notify();
+    }
+
+    fn scroll_settings(&mut self, step: Step, cx: &mut Context<Self>) {
+        self.settings_scroll.step(step);
         cx.notify();
     }
 
@@ -268,6 +283,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let focus = self.settings_open.as_ref()?;
+        let scroll: Scroll = self.settings_scroll.clone();
         let current = cx.try_global::<OrynTheme>().map(|t| t.tray).unwrap_or(0) % TRAYS.len();
         let section = |label: &'static str| {
             div()
@@ -277,6 +293,13 @@ impl Workspace {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_muted)
                 .child(label.to_uppercase())
+        };
+        let rule = |sel: &'static str| {
+            div()
+                .debug_selector(move || sel.into())
+                .flex_none()
+                .h(px(1.0))
+                .bg(white_alpha(0.1))
         };
         let swatches = TRAYS.iter().enumerate().map(|(ix, tray)| {
             let on = ix == current;
@@ -394,6 +417,7 @@ impl Workspace {
                 .on_click(cx.listener(move |this, _, w, cx| this.pick_scale(percent, w, cx)))
                 .child(format!("{percent}%"))
         });
+        let spring_on = self.settings.spring_loading;
         let delays = Delay::ALL.into_iter().map(|delay| {
             let on = self.settings.spring_delay == delay;
             let label = delay.label();
@@ -409,16 +433,43 @@ impl Workspace {
                 .py(px(5.0))
                 .rounded(px(6.0))
                 .text_size(px(12.5))
-                .cursor_pointer()
                 .text_color(if on { p.on_accent } else { p.text })
                 .when(on, |d| d.bg(p.accent))
                 .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_spring(this.settings.spring_loading, delay, cx)
-                }))
+                .when(spring_on, |d| {
+                    d.cursor_pointer().on_click(
+                        cx.listener(move |this, _, _, cx| this.set_spring(true, delay, cx)),
+                    )
+                })
                 .child(label)
         });
-        let toggles = TOGGLES
+        let group = div()
+            .id("spring-delay-group")
+            .role(Role::RadioGroup)
+            .aria_label("How long to hold a drag over a folder before it opens")
+            .test_support()
+            .flex()
+            .flex_col()
+            .pb(px(8.0))
+            .when(!spring_on, |d| d.opacity(0.5))
+            .child(
+                div()
+                    .mt(px(4.0))
+                    .flex()
+                    .p(px(2.0))
+                    .gap(px(2.0))
+                    .rounded(px(8.0))
+                    .bg(white_alpha(0.06))
+                    .children(delays),
+            )
+            .child(
+                div()
+                    .mt(px(6.0))
+                    .text_size(px(11.5))
+                    .text_color(p.text_muted)
+                    .child("How long to hold a drag over a folder before it opens: 0.4, 0.7 or 1.2 seconds."),
+            );
+        let mut toggles = TOGGLES
             .iter()
             .enumerate()
             .map(|(ix, (t, sel, label, hint))| {
@@ -469,7 +520,15 @@ impl Workspace {
                             .when(!on, |d| d.bg(white_alpha(0.16)))
                             .child(div().size(px(16.0)).rounded_full().bg(hex(0xffffff))),
                     )
-            });
+            })
+            .map(IntoElement::into_any_element)
+            .collect::<Vec<AnyElement>>();
+        let spring_at = TOGGLES
+            .iter()
+            .position(|(t, ..)| matches!(t, Toggle::Spring))
+            .expect("the spring toggle is listed")
+            + 1;
+        toggles.insert(spring_at, group.into_any_element());
         let editor = if self.settings.editor.trim().is_empty() {
             "System text editor".to_string()
         } else {
@@ -508,9 +567,15 @@ impl Workspace {
         Some(
             div()
                 .id("settings-overlay")
-                .key_context("Dialog")
+                .key_context("Dialog SettingsDialog")
                 .track_focus(focus)
                 .on_action(cx.listener(|this, _: &CancelPrompt, w, cx| this.close_settings(w, cx)))
+                .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.scroll_settings(Step::Line(-1.0), cx)))
+                .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.scroll_settings(Step::Line(1.0), cx)))
+                .on_action(cx.listener(|this, _: &PageUp, _, cx| this.scroll_settings(Step::Page(-1.0), cx)))
+                .on_action(cx.listener(|this, _: &PageDown, _, cx| this.scroll_settings(Step::Page(1.0), cx)))
+                .on_action(cx.listener(|this, _: &MoveHome, _, cx| this.scroll_settings(Step::Start, cx)))
+                .on_action(cx.listener(|this, _: &MoveEnd, _, cx| this.scroll_settings(Step::End, cx)))
                 .occlude()
                 .absolute()
                 .inset_0()
@@ -544,22 +609,41 @@ impl Workspace {
                         }])
                         .child(
                             div()
+                                .debug_selector(|| "settings-title".into())
+                                .pb(px(12.0))
                                 .text_size(px(15.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_strong)
                                 .child("Settings"),
                         )
+                        .child(rule("settings-rule-top"))
                         .child(
                             div()
-                                .id("settings-body")
-                                .debug_selector(|| "settings-body".into())
+                                .relative()
                                 .flex()
                                 .flex_col()
                                 .flex_1()
                                 .min_h_0()
+                                .child(
+                            div()
+                                .id("settings-body")
+                                .debug_selector(|| "settings-body".into())
+                                .track_scroll(scroll.handle())
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_h_0()
+                                .pt(px(4.0))
+                                .pb(px(4.0))
                                 .overflow_y_scroll()
-                        .child(section("Accent"))
-                        .child(div().flex().justify_between().children(swatches))
+                        .child(section("Accent").mt(px(0.0)))
+                        .child(
+                            div()
+                                .debug_selector(|| "settings-accent".into())
+                                .flex()
+                                .justify_between()
+                                .children(swatches),
+                        )
                         .child(section("View"))
                         .child(
                             div()
@@ -601,25 +685,11 @@ impl Workspace {
                         )
                         .child(section("Behaviour"))
                         .children(toggles)
-                        .child(
-                            div()
-                                .mt(px(4.0))
-                                .flex()
-                                .p(px(2.0))
-                                .gap(px(2.0))
-                                .rounded(px(8.0))
-                                .bg(white_alpha(0.06))
-                                .children(delays),
-                        )
-                        .child(
-                            div()
-                                .mt(px(6.0))
-                                .text_size(px(11.5))
-                                .text_color(p.text_muted)
-                                .child("How long to hold a drag over a folder before it opens: 0.4, 0.7 or 1.2 seconds."),
-                        )
                         .child(editor_row),
+                                )
+                                .child(Scrollbar::new("settings-scrollbar", &scroll)),
                         )
+                        .child(rule("settings-rule-bottom"))
                         .child(
                             div()
                                 .mt(px(16.0))
