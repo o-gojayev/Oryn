@@ -585,7 +585,11 @@ impl Workspace {
                 self.tags_follow(moves);
                 text
             }
-            Err(text) => text,
+            Err(text) => {
+                let committed = self.journal.committed_moves().to_vec();
+                self.tags_follow(&committed);
+                text
+            }
         };
         self.refresh_all(None, cx);
         self.notify_active(text, cx);

@@ -2,7 +2,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -275,21 +275,30 @@ fn remove(path: &Path, use_trash: bool) -> Result<(), String> {
     delete_path(&path.to_string_lossy(), use_trash, None).map_err(|e| e.to_string())
 }
 
-fn expect_original(src: &Path) -> Result<(), String> {
-    if src.symlink_metadata().is_ok() {
-        return Ok(());
+fn expect_original(src: &Path, want: u64) -> Result<(), String> {
+    if src.symlink_metadata().is_err() {
+        return Err(format!(
+            "The original \u{201c}{}\u{201d} is gone, so the copy was kept. Nothing was changed.",
+            name_of(src)
+        ));
     }
-    Err(format!(
-        "The original \u{201c}{}\u{201d} is gone, so the copy was kept. Nothing was changed.",
-        name_of(src)
-    ))
+    if stamp(src) != Some(want) {
+        return Err(format!(
+            "The original \u{201c}{}\u{201d} changed since the copy, so the copy was kept. Nothing was changed.",
+            name_of(src)
+        ));
+    }
+    Ok(())
 }
 
 fn keep_content(path: &Path) -> Option<Vec<u8>> {
-    if fs::metadata(path).ok()?.len() > KEEP_LIMIT {
-        return None;
-    }
-    fs::read(path).ok()
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(KEEP_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= KEEP_LIMIT).then_some(bytes)
 }
 
 fn not_kept(path: &Path) -> String {
@@ -353,6 +362,14 @@ fn park(path: &Path) -> Result<PathBuf, String> {
             Err(e) => return Err(could_not("set aside", path, e)),
         }
     }
+}
+
+fn partly_removed(home: &Path, hidden: &Path, e: &str) -> String {
+    format!(
+        "Could not remove \u{201c}{}\u{201d}: {e}. What is left of it stays at \u{201c}{}\u{201d} and will not be put back.",
+        name_of(home),
+        hidden.display()
+    )
 }
 
 fn removal_failed(home: &Path, hidden: &Path, e: &str, back: &std::io::Result<()>) -> String {
@@ -608,10 +625,11 @@ impl Change {
             Change::Copied {
                 src,
                 dst,
+                src_stamp,
                 dst_stamp,
                 ..
             } => {
-                expect_original(src)?;
+                expect_original(src, *src_stamp)?;
                 expect_stamp(dst, *dst_stamp)
             }
             Change::Created { path, stamp, .. } => expect_stamp(path, *stamp),
@@ -677,17 +695,42 @@ impl Change {
         }
     }
 
-    fn discard_parked(&mut self, remove_it: Dropper<'_>) -> Result<(), String> {
-        if let Change::Copied {
-            dst: home, parked, ..
+    fn parked_slot(&mut self) -> Option<(&Path, &mut Option<PathBuf>, u64)> {
+        match self {
+            Change::Copied {
+                dst,
+                dst_stamp,
+                parked,
+                ..
+            } => Some((dst, parked, *dst_stamp)),
+            Change::Created {
+                path,
+                stamp,
+                parked,
+                ..
+            } => Some((path, parked, *stamp)),
+            _ => None,
         }
-        | Change::Created {
-            path: home, parked, ..
-        } = self
-        {
+    }
+
+    fn put_home(&mut self) -> Result<(), String> {
+        if let Some((home, parked, _)) = self.parked_slot() {
+            if let Some(hidden) = parked.as_deref() {
+                rename_to_free_name(hidden, home).map_err(|e| could_not("put back", home, e))?;
+                *parked = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn discard_parked(&mut self, remove_it: Dropper<'_>) -> Result<(), String> {
+        if let Some((home, parked, want)) = self.parked_slot() {
             if let Some(hidden) = parked.clone() {
                 if let Err(e) = remove_it(&hidden) {
-                    let back = rename_to_free_name(&hidden, &*home);
+                    if stamp(&hidden) != Some(want) {
+                        return Err(partly_removed(home, &hidden, &e));
+                    }
+                    let back = rename_to_free_name(&hidden, home);
                     if back.is_ok() {
                         *parked = None;
                     }
@@ -700,31 +743,35 @@ impl Change {
     }
 
     fn discard_rollback(&mut self, remove_it: Dropper<'_>) -> Result<(), String> {
-        if let Change::Copied { parked, .. } | Change::Created { parked, .. } = self {
+        if let Some((home, parked, want)) = self.parked_slot() {
             if let Some(hidden) = parked.clone() {
-                remove_it(&hidden).map_err(|e| {
-                    format!(
+                if let Err(e) = remove_it(&hidden) {
+                    if stamp(&hidden) != Some(want) {
+                        *parked = None;
+                        return Err(partly_removed(home, &hidden, &e));
+                    }
+                    return Err(format!(
                         "Could not remove the temporary file \u{201c}{}\u{201d}: {e}. It is kept there until the next Redo.",
                         name_of(&hidden)
-                    )
-                })?;
+                    ));
+                }
                 *parked = None;
             }
         }
         Ok(())
     }
 
-    fn is_parked(&self) -> bool {
-        matches!(
-            self,
-            Change::Copied {
-                parked: Some(_),
-                ..
-            } | Change::Created {
-                parked: Some(_),
-                ..
-            }
-        )
+    fn is_parked(&mut self) -> bool {
+        self.parked_slot()
+            .is_some_and(|(_, parked, _)| parked.is_some())
+    }
+
+    fn parked_whole(&mut self) -> bool {
+        self.parked_slot().is_some_and(|(_, parked, want)| {
+            parked
+                .as_deref()
+                .is_some_and(|hidden| stamp(hidden) == Some(want))
+        })
     }
 
     fn restamp(&mut self) {
@@ -904,6 +951,8 @@ fn split_undone(
                 if !change.is_parked() {
                     change.restamp();
                     kept.push(change);
+                } else if change.parked_whole() {
+                    kept.push(change);
                 }
             }
         }
@@ -922,6 +971,7 @@ pub struct Journal {
     done: Vec<Entry>,
     undone: Vec<Entry>,
     budget: u64,
+    committed: Vec<(PathBuf, PathBuf)>,
 }
 
 impl Default for Journal {
@@ -936,6 +986,7 @@ impl Journal {
             done: Vec::new(),
             undone: Vec::new(),
             budget,
+            committed: Vec::new(),
         }
     }
 
@@ -994,12 +1045,18 @@ impl Journal {
         })
     }
 
+    pub fn committed_moves(&self) -> &[(PathBuf, PathBuf)] {
+        &self.committed
+    }
+
     pub fn undo(&mut self) -> Result<String, String> {
         self.undo_with(&rename_to_free_name, &remove_for_good)
     }
 
     fn undo_with(&mut self, mv: Mover<'_>, remove_it: Dropper<'_>) -> Result<String, String> {
-        let last = self.done.last().ok_or("Nothing to undo.")?;
+        self.committed.clear();
+        let last = self.done.last_mut().ok_or("Nothing to undo.")?;
+        last.changes.iter_mut().try_for_each(Change::put_home)?;
         last.changes.iter().try_for_each(Change::undo_check)?;
         let mut entry = self.done.pop().ok_or("Nothing to undo.")?;
         if let Err(e) = apply(&mut entry.changes, true, mv) {
@@ -1007,6 +1064,14 @@ impl Journal {
             return Err(e);
         }
         let (undone, kept, errors) = split_undone(entry.changes, remove_it);
+        if !errors.is_empty() {
+            self.committed = undone
+                .iter()
+                .rev()
+                .flat_map(Change::moved_pairs)
+                .map(|(from, to)| (to, from))
+                .collect();
+        }
         let text = format!("Undid {}.", entry.label);
         if !kept.is_empty() {
             self.done.push(Entry {
@@ -1031,6 +1096,7 @@ impl Journal {
     }
 
     fn redo_with(&mut self, mv: Mover<'_>, remove_it: Dropper<'_>) -> Result<String, String> {
+        self.committed.clear();
         let last = self.undone.last().ok_or("Nothing to redo.")?;
         last.changes.iter().try_for_each(Change::redo_check)?;
         let mut entry = self.undone.pop().ok_or("Nothing to redo.")?;
@@ -2105,7 +2171,6 @@ mod tests {
                 Change::copied(&b, &copy_b).unwrap(),
             ],
         );
-        fs::write(&b, "changed").unwrap();
         fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
         let res = j.undo();
         fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
@@ -2344,16 +2409,18 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_removal_that_cannot_be_put_back_names_the_hidden_file() {
+    fn a_failed_removal_that_cannot_be_put_back_names_the_hidden_file_and_keeps_both() {
         let t = tmp();
         let home = t.path().join("copy.txt");
         let hidden = t.path().join(hidden_name("copy.txt", 0));
+        fs::write(&hidden, "parked").unwrap();
+        fs::write(&home, "other").unwrap();
         let mut change = Change::Copied {
             src: t.path().join("a.txt"),
-            dst: home,
+            dst: home.clone(),
             src_stamp: 0,
-            dst_stamp: 0,
-            parked: Some(hidden),
+            dst_stamp: stamp(&hidden).unwrap(),
+            parked: Some(hidden.clone()),
         };
         let refuse = |_: &Path| -> Result<(), String> { Err("denied".into()) };
         let err = change.discard_parked(&refuse).unwrap_err();
@@ -2367,6 +2434,9 @@ mod tests {
             "It is still at \u{201c}{}\u{201d}.",
             hidden_name("copy.txt", 0)
         )));
+        assert_eq!(fs::read_to_string(&hidden).unwrap(), "parked");
+        assert_eq!(fs::read_to_string(&home).unwrap(), "other");
+        assert!(change.is_parked() && change.parked_whole());
     }
 
     #[test]
@@ -2502,6 +2572,7 @@ mod tests {
             "{err}"
         );
         assert!(orig.is_file() && !moved.exists() && !other.exists());
+        assert_eq!(j.committed_moves(), [(moved.clone(), orig.clone())]);
         assert_eq!(fs::read_to_string(&copy).unwrap(), "S");
         j.redo().unwrap();
         assert!(moved.is_file() && !orig.exists() && other.is_file());
@@ -2509,7 +2580,7 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_that_cannot_be_put_back_is_dropped_and_older_entries_still_undo() {
+    fn a_copy_that_cannot_be_put_back_stays_in_history_and_undoes_when_the_way_is_clear() {
         let t = tmp();
         let (src, dst) = (t.path().join("a.txt"), t.path().join("copy.txt"));
         let old = t.path().join("old.txt");
@@ -2527,17 +2598,225 @@ mod tests {
             Err("denied".into())
         };
         let err = j.undo_with(&rename_to_free_name, &blocked).unwrap_err();
-        assert!(
-            err.starts_with(
-                "Could not remove \u{201c}copy.txt\u{201d}: denied. It could not be put back:"
-            ),
-            "{err}"
-        );
         assert!(err.contains("It is still at"), "{err}");
         assert_eq!(fs::read_to_string(&dst).unwrap(), "in the way");
-        assert_eq!(j.undo_label(), Some("New file \"old.txt\""));
+        assert_eq!(j.undo_label(), Some("Copy of 1 item"));
+        let again = j.undo().unwrap_err();
+        assert!(
+            again.starts_with("Could not put back \u{201c}copy.txt\u{201d}"),
+            "{again}"
+        );
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "in the way");
+        assert_eq!(j.undo_label(), Some("Copy of 1 item"));
+        fs::remove_file(&dst).unwrap();
+        j.undo().unwrap();
+        assert!(!dst.exists());
+        assert_eq!(names_sorted(t.path()), ["a.txt", "old.txt"]);
         j.undo().unwrap();
         assert!(!old.exists());
+    }
+
+    #[test]
+    fn undo_puts_a_parked_file_home_before_it_checks_anything() {
+        let t = tmp();
+        let (made, hidden) = (
+            t.path().join("made.txt"),
+            t.path().join(hidden_name("made.txt", 0)),
+        );
+        fs::write(&hidden, "kept").unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "New file",
+            vec![Change::Created {
+                path: made.clone(),
+                folder: false,
+                stamp: stamp(&hidden).unwrap(),
+                content: Some(b"kept".to_vec()),
+                parked: Some(hidden),
+            }],
+        );
+        j.undo().unwrap();
+        assert!(names_sorted(t.path()).is_empty());
+        j.redo().unwrap();
+        assert_eq!(fs::read_to_string(&made).unwrap(), "kept");
+    }
+
+    #[test]
+    fn undo_never_replaces_a_file_that_took_the_place_of_a_parked_one() {
+        let t = tmp();
+        let (made, hidden) = (
+            t.path().join("made.txt"),
+            t.path().join(hidden_name("made.txt", 0)),
+        );
+        fs::write(&hidden, "kept").unwrap();
+        fs::write(&made, "theirs").unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "New file",
+            vec![Change::Created {
+                path: made.clone(),
+                folder: false,
+                stamp: stamp(&hidden).unwrap(),
+                content: None,
+                parked: Some(hidden.clone()),
+            }],
+        );
+        let err = j.undo().unwrap_err();
+        assert!(
+            err.starts_with("Could not put back \u{201c}made.txt\u{201d}"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&made).unwrap(), "theirs");
+        assert_eq!(fs::read_to_string(&hidden).unwrap(), "kept");
+        assert_eq!(j.undo_label(), Some("New file"));
+    }
+
+    fn folder_of_two(dir: &Path, name: &str) -> PathBuf {
+        let folder = dir.join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("one.txt"), "1").unwrap();
+        fs::write(folder.join("two.txt"), "2").unwrap();
+        folder
+    }
+
+    fn removes_one_then_fails(p: &Path) -> Result<(), String> {
+        fs::remove_file(p.join("one.txt")).unwrap();
+        Err("denied".into())
+    }
+
+    #[test]
+    fn a_folder_copy_removed_only_partly_is_not_put_back_and_leaves_history() {
+        let t = tmp();
+        let src = folder_of_two(t.path(), "src");
+        let dst = t.path().join("copy");
+        copy_to(&src, &dst).unwrap();
+        let mut j = Journal::default();
+        j.record("Copy of 1 item", vec![Change::copied(&src, &dst).unwrap()]);
+        let err = j
+            .undo_with(&rename_to_free_name, &removes_one_then_fails)
+            .unwrap_err();
+        let hidden = names_sorted(t.path())
+            .into_iter()
+            .find(|n| n.starts_with(".oryn-undo-"))
+            .unwrap();
+        assert!(
+            err.contains(&t.path().join(&hidden).display().to_string()),
+            "{err}"
+        );
+        assert!(err.contains("will not be put back"), "{err}");
+        assert!(!dst.exists());
+        assert_eq!(names_sorted(&t.path().join(&hidden)), ["two.txt"]);
+        assert_eq!(j.undo_label(), None);
+        assert_eq!(j.redo_label(), None);
+    }
+
+    #[test]
+    fn a_folder_removal_that_failed_before_changing_anything_is_put_back_whole() {
+        let t = tmp();
+        let src = folder_of_two(t.path(), "src");
+        let dst = t.path().join("copy");
+        copy_to(&src, &dst).unwrap();
+        let mut j = Journal::default();
+        j.record("Copy of 1 item", vec![Change::copied(&src, &dst).unwrap()]);
+        let refuse = |_: &Path| -> Result<(), String> { Err("denied".into()) };
+        let err = j.undo_with(&rename_to_free_name, &refuse).unwrap_err();
+        assert!(
+            err.ends_with("It was put back under its own name."),
+            "{err}"
+        );
+        assert_eq!(names_sorted(&dst), ["one.txt", "two.txt"]);
+        assert_eq!(j.undo_label(), Some("Copy of 1 item"));
+    }
+
+    #[test]
+    fn a_partly_removed_leftover_of_a_failed_redo_is_forgotten_and_the_next_redo_copies_again() {
+        let t = tmp();
+        let src = folder_of_two(t.path(), "src");
+        let dst = t.path().join("copy");
+        copy_to(&src, &dst).unwrap();
+        let mut change = Change::copied(&src, &dst).unwrap();
+        change.undo_act(&rename_to_free_name).unwrap();
+        let err = change
+            .discard_rollback(&removes_one_then_fails)
+            .unwrap_err();
+        assert!(err.contains("will not be put back"), "{err}");
+        assert!(!change.is_parked());
+        change.redo_check().unwrap();
+        change.redo_act(&rename_to_free_name).unwrap();
+        assert_eq!(names_sorted(&dst), ["one.txt", "two.txt"]);
+    }
+
+    #[test]
+    fn a_whole_leftover_of_a_failed_redo_stays_parked_for_the_next_redo() {
+        let t = tmp();
+        let src = folder_of_two(t.path(), "src");
+        let dst = t.path().join("copy");
+        copy_to(&src, &dst).unwrap();
+        let mut change = Change::copied(&src, &dst).unwrap();
+        change.undo_act(&rename_to_free_name).unwrap();
+        let refuse = |_: &Path| -> Result<(), String> { Err("denied".into()) };
+        let err = change.discard_rollback(&refuse).unwrap_err();
+        assert!(err.contains("kept there until the next Redo"), "{err}");
+        assert!(change.is_parked());
+    }
+
+    #[test]
+    fn a_non_parking_change_has_no_slot_and_nothing_to_put_home() {
+        let t = tmp();
+        let mut change = Change::EmptyFolder {
+            path: t.path().join("e"),
+        };
+        assert!(!change.is_parked() && !change.parked_whole());
+        assert!(change.put_home().is_ok());
+        assert!(change.discard_rollback(&remove_for_good).is_ok());
+    }
+
+    #[test]
+    fn undo_of_a_copy_is_refused_when_its_original_changed_since() {
+        let t = tmp();
+        let (src, dst) = (t.path().join("a.txt"), t.path().join("copy.txt"));
+        fs::write(&src, "precious").unwrap();
+        fs::copy(&src, &dst).unwrap();
+        let mut j = Journal::default();
+        j.record("Copy of 1 item", vec![Change::copied(&src, &dst).unwrap()]);
+        fs::write(&src, "replaced by something else").unwrap();
+        let err = j.undo().unwrap_err();
+        assert_eq!(
+            err,
+            "The original \u{201c}a.txt\u{201d} changed since the copy, so the copy was kept. Nothing was changed."
+        );
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "precious");
+        assert_eq!(j.undo_label(), Some("Copy of 1 item"));
+    }
+
+    #[test]
+    fn a_file_of_exactly_the_keep_limit_is_kept_and_one_byte_more_is_not() {
+        let t = tmp();
+        let (at, over) = (t.path().join("at.bin"), t.path().join("over.bin"));
+        fs::write(&at, vec![1u8; KEEP_LIMIT as usize]).unwrap();
+        fs::write(&over, vec![1u8; KEEP_LIMIT as usize + 1]).unwrap();
+        assert_eq!(keep_content(&at).map(|b| b.len() as u64), Some(KEEP_LIMIT));
+        assert!(keep_content(&over).is_none());
+        assert!(keep_content(&t.path().join("missing")).is_none());
+    }
+
+    #[test]
+    fn a_failed_step_reports_no_committed_move() {
+        let t = tmp();
+        let (orig, moved) = (t.path().join("orig.txt"), t.path().join("moved.txt"));
+        fs::write(&moved, "M").unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "Move",
+            vec![
+                Change::moved(&orig, &moved).unwrap(),
+                Change::created(&moved, false).unwrap(),
+            ],
+        );
+        let nothing_moves =
+            |_: &Path, _: &Path| -> std::io::Result<()> { Err(std::io::Error::other("boom")) };
+        assert!(j.undo_with(&nothing_moves, &remove_for_good).is_err());
+        assert!(j.committed_moves().is_empty());
     }
 
     #[cfg(unix)]
