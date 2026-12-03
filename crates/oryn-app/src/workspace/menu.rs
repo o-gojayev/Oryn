@@ -433,6 +433,11 @@ impl Workspace {
                 let ctx = self.menu_ctx(pane, *on_item, cx);
                 self.show_menu(*position, entries(&ctx), window, cx);
             }
+            PaneEvent::SelectionMenu(position) => {
+                let mut ctx = self.menu_ctx(pane, true, cx);
+                (ctx.on_dir, ctx.on_link) = pane.read(cx).marked_mix();
+                self.show_menu(*position, entries(&ctx), window, cx);
+            }
             PaneEvent::HeaderMenu(position) => {
                 let (dimensions, length) =
                     (self.settings.show_dimensions, self.settings.show_length);

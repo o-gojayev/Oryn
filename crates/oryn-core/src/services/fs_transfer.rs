@@ -307,6 +307,7 @@ mod tests {
         stamped(&src.join("a.txt"), "old", 1_000);
         let file = src.join("a.txt");
         let sink = HookSink(|| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
             fs::write(&file, new_body).unwrap();
             filetime::set_file_mtime(&file, filetime::FileTime::from_unix_time(new_mtime, 0))
                 .unwrap();

@@ -72,7 +72,7 @@ impl Workspace {
         let Some(sources) = self.sources(cx) else {
             return;
         };
-        let target: Option<(PathBuf, bool)> = link_target(&sources[0]);
+        let target: Option<(PathBuf, bool)> = sources.iter().find_map(|s| link_target(s));
         match target {
             None => self.report(NOT_A_LINK.into(), cx),
             Some((target, false)) => self.report(

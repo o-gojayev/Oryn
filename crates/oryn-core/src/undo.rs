@@ -12,7 +12,7 @@ use crate::batch::Progress;
 use crate::links::{make_link, remove_link};
 use crate::no_replace::rename_to_free_name;
 use crate::services::fs_delete::delete_path;
-use crate::services::fs_rename::{entry_id, same_entry};
+use crate::services::fs_rename::{entry_id, same_entry, EntryId};
 use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
 use crate::set_date;
 use crate::ui::rename::{apply_plan_with, Mover, Planned};
@@ -66,8 +66,12 @@ pub fn shallow_stamp(path: &Path) -> Option<u64> {
     if !meta.is_dir() {
         return stamp(path);
     }
+    folder_stamp(entry_id(path, &meta))
+}
+
+fn folder_stamp(id: Option<EntryId>) -> Option<u64> {
     let mut hasher = DefaultHasher::new();
-    entry_id(path, &meta).hash(&mut hasher);
+    id?.hash(&mut hasher);
     Some(hasher.finish())
 }
 
@@ -1239,6 +1243,19 @@ mod tests {
         assert_eq!(shallow_stamp(&dir), dir_before);
         assert_ne!(shallow_stamp(&file), file_before);
         assert_eq!(shallow_stamp(&t.path().join("nope")), None);
+    }
+
+    #[test]
+    fn a_folder_whose_identity_cannot_be_read_gets_no_stamp_so_undo_refuses() {
+        assert_eq!(folder_stamp(None), None);
+        let known = folder_stamp(Some(entry_id_for_test()));
+        assert!(known.is_some());
+    }
+
+    fn entry_id_for_test() -> EntryId {
+        let t = tmp();
+        let meta = t.path().symlink_metadata().unwrap();
+        entry_id(t.path(), &meta).unwrap()
     }
 
     fn tmp() -> tempfile::TempDir {

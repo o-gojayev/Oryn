@@ -50,9 +50,15 @@ pub fn read_media(path: &Path, column: MediaColumn) -> Option<MediaValue> {
 pub struct PreviewRead {
     pub media: Option<MediaValue>,
     pub created: Option<String>,
+    pub tags: Vec<String>,
 }
 
-pub fn read_preview(path: &Path, dims: Option<(u64, i64)>, store: &MediaStore) -> PreviewRead {
+pub fn read_preview(
+    path: &Path,
+    dims: Option<(u64, i64)>,
+    with_tags: bool,
+    store: &MediaStore,
+) -> PreviewRead {
     let media = dims.and_then(|(size, mtime_ms)| {
         let value = read_media(path, MediaColumn::Dimensions);
         store.put(path, size, mtime_ms, value);
@@ -61,6 +67,11 @@ pub fn read_preview(path: &Path, dims: Option<(u64, i64)>, store: &MediaStore) -
     PreviewRead {
         media,
         created: read_created(path),
+        tags: if with_tags {
+            oryn_core::tools::tags::Tags::load().of(path).to_vec()
+        } else {
+            Vec::new()
+        },
     }
 }
 
