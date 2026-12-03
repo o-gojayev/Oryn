@@ -80,7 +80,8 @@ fn command(root: &Path, args: &[&str]) -> Command {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("LC_ALL", "C");
+        .env("LC_ALL", "C")
+        .env("GIT_LITERAL_PATHSPECS", "1");
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -122,7 +123,10 @@ pub fn parse_status(raw: &str) -> Status {
     while let Some(entry) = parts.next() {
         if let Some(head) = entry.strip_prefix("## ") {
             let (names, counts) = match head.find(" [") {
-                Some(i) => (&head[..i], &head[i + 2..head.len().saturating_sub(1)]),
+                Some(i) => (
+                    &head[..i],
+                    head.get(i + 2..head.len().saturating_sub(1)).unwrap_or(""),
+                ),
                 None => (head, ""),
             };
             match names.split_once("...") {
@@ -152,11 +156,14 @@ pub fn parse_status(raw: &str) -> Status {
         let mut chars = entry.chars();
         let staged = chars.next().unwrap_or(' ');
         let unstaged = chars.next().unwrap_or(' ');
-        if matches!(staged, 'R' | 'C') {
+        if matches!(staged, 'R' | 'C') || matches!(unstaged, 'R' | 'C') {
             parts.next();
         }
+        let Some(path) = entry.get(3..) else {
+            continue;
+        };
         status.changes.push(Change {
-            path: entry[3..].to_string(),
+            path: path.to_string(),
             staged,
             unstaged,
         });
@@ -772,5 +779,97 @@ mod tests {
         assert!(plain
             .iter()
             .any(|l| l.kind == LineKind::Added && l.text == "two"));
+    }
+
+    fn modified_repo(files: &[&str]) -> tempfile::TempDir {
+        let tmp = history_repo();
+        let r = tmp.path();
+        for f in files {
+            fs::write(r.join(f), "old\n").unwrap();
+        }
+        commit_all(r, "first");
+        for f in files {
+            fs::write(r.join(f), "my work\n").unwrap();
+        }
+        tmp
+    }
+
+    fn change_named(r: &Path, path: &str) -> Change {
+        status(r)
+            .unwrap()
+            .changes
+            .into_iter()
+            .find(|c| c.path == path)
+            .unwrap()
+    }
+
+    #[test]
+    fn discard_touches_only_the_named_file_when_its_name_has_brackets() {
+        let tmp = modified_repo(&["[id].tsx", "i.tsx"]);
+        let r = tmp.path();
+        discard(r, &change_named(r, "[id].tsx")).unwrap();
+        assert_eq!(fs::read_to_string(r.join("i.tsx")).unwrap(), "my work\n");
+        let back = fs::read_to_string(r.join("[id].tsx")).unwrap();
+        assert_eq!(back.trim_end(), "old");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn discard_touches_only_the_named_file_when_its_name_has_a_star() {
+        let tmp = modified_repo(&["*.txt", "notes.txt"]);
+        let r = tmp.path();
+        discard(r, &change_named(r, "*.txt")).unwrap();
+        assert_eq!(
+            fs::read_to_string(r.join("notes.txt")).unwrap(),
+            "my work\n"
+        );
+    }
+
+    #[test]
+    fn stage_touches_only_the_named_file_when_its_name_has_brackets() {
+        let tmp = modified_repo(&["[id].tsx", "i.tsx"]);
+        let r = tmp.path();
+        stage(r, &["[id].tsx".into()]).unwrap();
+        let staged: Vec<String> = status(r)
+            .unwrap()
+            .changes
+            .into_iter()
+            .filter(|c| c.is_staged())
+            .map(|c| c.path)
+            .collect();
+        assert_eq!(staged, ["[id].tsx"]);
+    }
+
+    #[test]
+    fn status_reads_an_unstaged_rename_without_listing_its_old_name() {
+        let tmp = history_repo();
+        let r = tmp.path();
+        fs::write(
+            r.join("ab日.txt"),
+            "some text long enough to be similar\n1\n2\n3\n",
+        )
+        .unwrap();
+        commit_all(r, "first");
+        fs::rename(r.join("ab日.txt"), r.join("new.txt")).unwrap();
+        run(r, &["add", "-N", "new.txt"]).unwrap();
+        let s = status(r).unwrap();
+        assert_eq!(s.changes.len(), 1, "{:?}", s.changes);
+        assert_eq!(s.changes[0].path, "new.txt");
+        assert_eq!(s.changes[0].label(), "Renamed");
+    }
+
+    #[test]
+    fn parse_status_skips_the_old_name_of_a_rename_in_the_second_column() {
+        let s = parse_status("## main\0 R new.rs\0old.rs\0?? x.md\0");
+        assert_eq!(s.changes.len(), 2);
+        assert_eq!(s.changes[0].path, "new.rs");
+        assert!(!s.changes[0].is_staged() && s.changes[0].is_unstaged());
+        assert_eq!(s.changes[1].path, "x.md");
+    }
+
+    #[test]
+    fn parse_status_reads_malformed_text_without_a_crash() {
+        assert_eq!(parse_status("## x [").branch, "x");
+        assert!(parse_status("a日\0").changes.is_empty());
     }
 }
