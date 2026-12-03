@@ -322,12 +322,8 @@ fn join(modifier: &str, key: &str) -> &'static str {
 
 fn sync_layout_keys(cx: &mut App, bound: &Bound) {
     let mapper = cx.keyboard_mapper().clone();
-    add_layout_keys(
-        cx,
-        &|key| typed_key(mapper.as_ref(), key),
-        bound,
-        cfg!(windows),
-    );
+    let typed = |key| typed_key(mapper.as_ref(), key);
+    add_layout_keys(cx, &typed, bound, cfg!(windows));
 }
 
 pub(crate) fn typed_key(mapper: &dyn PlatformKeyboardMapper, key: &'static str) -> String {
