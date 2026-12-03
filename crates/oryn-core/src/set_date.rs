@@ -85,6 +85,7 @@ pub fn set_all(paths: &[PathBuf], time: SystemTime) -> (Vec<Change>, Vec<String>
         let done =
             modified(path).and_then(|before| set_modified(path, time).map(|after| (before, after)));
         match done {
+            Ok((before, after)) if before == after => {}
             Ok((before, after)) => changes.push(Change::dated(path, before, after)),
             Err(e) => failed.push(format!("\u{201c}{name}\u{201d} could not be changed: {e}.")),
         }
@@ -321,5 +322,19 @@ mod tests {
         assert_eq!(modified(&folder).unwrap(), want);
         assert_eq!(failed.len(), 1);
         assert!(failed[0].contains("gone.txt"), "{failed:?}");
+    }
+
+    #[test]
+    fn set_all_records_one_change_for_two_names_of_one_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = file_in(tmp.path(), "a.txt", 1_700_000_000);
+        let link = tmp.path().join("b.txt");
+        std::fs::hard_link(&file, &link).unwrap();
+        let want = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let (changes, failed) = set_all(&[file.clone(), link.clone()], want);
+        assert!(failed.is_empty());
+        assert_eq!(changes.len(), 1);
+        assert_eq!(modified(&file).unwrap(), want);
+        assert_eq!(modified(&link).unwrap(), want);
     }
 }

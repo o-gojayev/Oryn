@@ -259,3 +259,41 @@ fn an_empty_folder_has_no_item_to_set(cx: &mut TestAppContext) {
         Some("Select a file or folder first.")
     );
 }
+
+#[gpui_kit::test]
+fn undo_and_redo_of_a_date_on_two_names_of_one_file(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let file = a.join("notes.txt");
+    let link = a.join("link.txt");
+    std::fs::write(&file, "x").unwrap();
+    std::fs::hard_link(&file, &link).unwrap();
+    age(&file, OLD);
+    let (window, ws) = open(cx, &a, &b);
+    mark(cx, window, &ws, &["notes.txt", "link.txt"]);
+    run_command(cx, window, "Set Modified Date");
+    let want = parse_local("2026-12-02 14:05:09").unwrap();
+    set_to(cx, window, &ws, "2026-12-02 14:05:09");
+    assert_eq!(date_of(&link), want);
+    let set = Some("Set the date of 2 items.");
+    assert_eq!(notice_of(cx, &ws, 0).as_deref(), set);
+    run_command(cx, window, "Set Modified Date");
+    set_to(cx, window, &ws, "2026-12-02 14:05:09");
+    assert_eq!(notice_of(cx, &ws, 0).as_deref(), set);
+
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(date_of(&file), at(OLD));
+    assert_eq!(date_of(&link), at(OLD));
+    assert_eq!(
+        notice_of(cx, &ws, 0).as_deref(),
+        Some("Undid Set Modified Date of 1 item.")
+    );
+
+    send(cx, window, crate::actions::Redo);
+    assert_eq!(date_of(&file), want);
+    assert_eq!(date_of(&link), want);
+    assert_eq!(
+        notice_of(cx, &ws, 0).as_deref(),
+        Some("Redid Set Modified Date of 1 item.")
+    );
+}

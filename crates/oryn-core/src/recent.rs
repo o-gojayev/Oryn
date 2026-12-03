@@ -104,7 +104,7 @@ impl Recent {
             Change::Copied { dst, .. } => self.note(dst, dst.is_dir(), at),
             Change::Created { path, folder, .. } => self.note(path, *folder, at),
             Change::Linked { link, .. } => self.note(link, link.is_dir(), at),
-            Change::Renamed { dir, files } => {
+            Change::Renamed { dir, files, .. } => {
                 for (_, new, _) in files {
                     let path = dir.join(new);
                     self.note(&path, path.is_dir(), at);
@@ -400,6 +400,7 @@ mod tests {
         let change = Change::Renamed {
             dir: dir.path().to_path_buf(),
             files: vec![("a".into(), "b".into(), 0), ("c".into(), "d".into(), 0)],
+            stranded: Vec::new(),
         };
         let mut recent = Recent::default();
         recent.note_change(&change, 1);
