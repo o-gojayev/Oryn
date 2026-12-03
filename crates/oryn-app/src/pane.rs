@@ -1511,10 +1511,8 @@ impl FilePane {
 
     pub fn set_row_height(&mut self, height: RowHeight, cx: &mut Context<Self>) {
         self.row_height = height;
-        if !self.rows.is_empty() {
-            self.scroll
-                .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
-        }
+        self.scroll
+            .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
         cx.notify();
     }
 
