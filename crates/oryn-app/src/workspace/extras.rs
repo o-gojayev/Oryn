@@ -828,6 +828,11 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn tab_pane_at(&self, side: usize, ix: usize) -> Entity<crate::pane::FilePane> {
+        self.tabs[side][ix].clone()
+    }
+
+    #[cfg(test)]
     pub fn tab_index(&self, side: usize) -> usize {
         self.tab_ix[side]
     }
