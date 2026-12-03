@@ -1340,6 +1340,7 @@ pub(crate) fn folders_on_top_follows_the_setting_and_persists(cx: &mut TestAppCo
     let (window, ws) = open(cx, &a, &b);
     assert_eq!(row_names(cx, &ws), ["music", "notes.txt"]);
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     click(cx, window, "folders-Never");
     assert_eq!(row_names(cx, &ws), ["music", "notes.txt"]);
     std::fs::create_dir(a.join("zebra")).unwrap();
@@ -1619,6 +1620,7 @@ pub(crate) fn settings_open_from_the_title_bar_and_cover_the_drag_area(cx: &mut 
     assert!(overlays(cx, &ws).is_empty());
 
     click(cx, window, "btn-settings");
+    click(cx, window, "section-files");
     click(cx, window, "folders-Never");
     let saved = std::fs::read_to_string(data_dir().join("settings.json")).unwrap();
     assert!(saved.contains(r#""foldersOnTop": "never""#));
@@ -1664,12 +1666,22 @@ pub(crate) fn long_settings_descriptions_wrap_inside_their_row(cx: &mut TestAppC
     let (window, _ws) = open(cx, &a, &b);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1600.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-window");
     let short = bounds_of(cx, window, "settings-dual-hint");
-    for (row, hint) in [
-        ("settings-type-chips", "settings-type-chips-hint"),
-        ("settings-verify", "settings-verify-hint"),
-        ("settings-length", "settings-length-hint"),
+    for (section, row, hint) in [
+        (
+            "section-files",
+            "settings-type-chips",
+            "settings-type-chips-hint",
+        ),
+        (
+            "section-copy-move",
+            "settings-verify",
+            "settings-verify-hint",
+        ),
+        ("section-files", "settings-length", "settings-length-hint"),
     ] {
+        click(cx, window, section);
         let row = bounds_of(cx, window, row);
         let text = bounds_of(cx, window, hint);
         assert!(
@@ -4997,6 +5009,7 @@ fn the_settings_editor_row_shows_a_saved_editor(cx: &mut TestAppContext) {
     type_into_dialog(cx, window, &ws, "code --wait");
     click(cx, window, "dialog-Save");
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-editor");
     bounds_of(cx, window, "editor-row");
     assert_eq!(saved_editor(), "code --wait");
 }
@@ -5353,6 +5366,7 @@ fn verify_after_copy_catches_a_corrupted_copy_and_retry_repairs_it(cx: &mut Test
     let (window, ws) = open(cx, &a, &b);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-copy-move");
     click(cx, window, "settings-verify");
     click(cx, window, "btn-settings-done");
 
@@ -5391,6 +5405,7 @@ fn without_verify_a_corrupted_copy_is_not_noticed(cx: &mut TestAppContext) {
     let (window, ws) = open(cx, &a, &b);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-copy-move");
     click(cx, window, "settings-verify");
     click(cx, window, "settings-verify");
     click(cx, window, "btn-settings-done");
@@ -5472,6 +5487,7 @@ mod select_visible;
 mod set_date;
 mod settings_delay;
 mod settings_scroll;
+mod settings_sections;
 mod settings_values;
 mod shelf;
 mod sidebar_rows;

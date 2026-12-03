@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Settings are split into sections (Look, Files and folders, Deleting, Copy and move, Window, Editor and terminal, Updates) with a search field above them that lists matching settings from every section.
 - A Theme row in Settings under Look chooses Light, Dark or System. Dark stays the default, and System follows the computer while Oryn runs.
 - Set Modified Date (command palette and context menu) sets the modified date of the selected files and folders, typed as `2026-12-02 14:05:09`, `2026-12-02 14:05` or `2026-12-02` in local time, and Undo and Redo give each item its date back, unless it changed in the meantime.
 - Files can be dragged out of the list, the grid and the columns view into other programs, such as the desktop, File Explorer, Finder, a browser or a chat. All selected items go along when you drag one of them, and the other program gets the real files. Items on the Shelf can be dragged out on Windows too.

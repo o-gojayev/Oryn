@@ -180,12 +180,14 @@ fn turning_the_setting_off_hides_the_chips_and_shows_everything(cx: &mut TestApp
     send(cx, window, crate::actions::TogglePanes);
     click(cx, window, "chip-images");
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     click(cx, window, "settings-type-chips");
     click(cx, window, "btn-settings-done");
     assert_eq!(sorted(cx, &ws), EVERYTHING);
     let mut v = VisualTestContext::from_window(window, cx);
     assert!(v.debug_bounds("chip-images").is_none());
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     click(cx, window, "settings-type-chips");
     click(cx, window, "btn-settings-done");
     click(cx, window, "chip-images");

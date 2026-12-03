@@ -101,6 +101,7 @@ fn set_spring_in_settings(
     choose: &[&'static str],
 ) {
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     for sel in choose {
         click(cx, window, sel);
     }
