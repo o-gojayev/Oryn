@@ -80,12 +80,11 @@ impl Scroll {
     }
 
     fn press(&self, y: f32, track: f32) {
-        if let Some((top, len)) = self.geometry(track) {
+        self.grab.set(self.geometry(track).map(|(top, len)| {
             let on_thumb = (top..=top + len).contains(&y);
-            self.grab
-                .set(Some(if on_thumb { y - top } else { len / 2.0 }));
-            self.drag(y, track);
-        }
+            if on_thumb { y - top } else { len / 2.0 }
+        }));
+        self.drag(y, track);
     }
 
     fn drag(&self, y: f32, track: f32) {
