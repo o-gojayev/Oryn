@@ -44,6 +44,7 @@ pub struct Settings {
     pub type_chips: bool,
     pub show_dimensions: bool,
     pub show_length: bool,
+    pub preview_panel: bool,
     pub window: Option<WindowPlace>,
 }
 
@@ -73,6 +74,7 @@ impl Default for Settings {
             type_chips: true,
             show_dimensions: false,
             show_length: false,
+            preview_panel: false,
             window: None,
         }
     }
@@ -380,5 +382,23 @@ mod tests {
         fs::write(&path, r#"{"tray": 1}"#).unwrap();
         assert_eq!(Settings::load_from(&path).tray, 1);
         assert!(!bad.exists());
+    }
+
+    #[test]
+    fn the_preview_panel_is_off_until_chosen_and_old_files_keep_it_off() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        assert!(!Settings::default().preview_panel);
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert!(!Settings::load_from(&path).preview_panel);
+        let on = Settings {
+            preview_panel: true,
+            ..Default::default()
+        };
+        on.save_to(&path).unwrap();
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains(r#""previewPanel": true"#));
+        assert_eq!(Settings::load_from(&path), on);
     }
 }

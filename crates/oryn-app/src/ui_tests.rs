@@ -5459,6 +5459,7 @@ mod paste_file;
 mod pinned_tabs;
 mod plain_error;
 mod plurals;
+mod preview_panel;
 mod queue;
 mod quit;
 mod refresh;

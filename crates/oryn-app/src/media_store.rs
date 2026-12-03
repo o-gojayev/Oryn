@@ -46,3 +46,27 @@ pub fn read_media(path: &Path, column: MediaColumn) -> Option<MediaValue> {
             .map(MediaValue::Length),
     }
 }
+
+pub struct PreviewRead {
+    pub media: Option<MediaValue>,
+    pub created: Option<String>,
+}
+
+pub fn read_preview(path: &Path, dims: Option<(u64, i64)>, store: &MediaStore) -> PreviewRead {
+    let media = dims.and_then(|(size, mtime_ms)| {
+        let value = read_media(path, MediaColumn::Dimensions);
+        store.put(path, size, mtime_ms, value);
+        value
+    });
+    PreviewRead {
+        media,
+        created: read_created(path),
+    }
+}
+
+pub fn read_created(path: &Path) -> Option<String> {
+    #[cfg(test)]
+    READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let created = std::fs::metadata(path).ok()?.created().ok()?;
+    Some(oryn_core::format::system_time_rfc3339(created))
+}

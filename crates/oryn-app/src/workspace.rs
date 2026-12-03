@@ -90,6 +90,7 @@ pub struct Workspace {
     sync: Option<[PathBuf; 2]>,
     pub(crate) mirrored: Option<(usize, PathBuf)>,
     sidebar: bool,
+    preview_panel: bool,
     terminal: Option<Entity<TerminalView>>,
     show_terminal: bool,
     shelf: oryn_core::shelf::Shelf,
@@ -376,6 +377,7 @@ impl Workspace {
             sync: None,
             mirrored: None,
             sidebar: settings.sidebar,
+            preview_panel: settings.preview_panel,
             terminal: None,
             show_terminal: false,
             shelf: oryn_core::shelf::Shelf::load(),
@@ -724,6 +726,17 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn toggle_preview_panel(
+        &mut self,
+        _: &TogglePreviewPanel,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.preview_panel = !self.preview_panel;
+        self.persist(cx);
+        cx.notify();
+    }
+
     pub(super) fn toggle_sidebar(
         &mut self,
         _: &ToggleSidebar,
@@ -789,6 +802,7 @@ impl Workspace {
         s.view = self.view.name().into();
         s.dual = self.dual;
         s.sidebar = self.sidebar;
+        s.preview_panel = self.preview_panel;
         s.tray = cx.try_global::<OrynTheme>().map(|t| t.tray).unwrap_or(0);
         s.save();
     }
@@ -1940,6 +1954,18 @@ impl Workspace {
                         .on_click(
                             cx.listener(|this, _, w, cx| this.set_view(ViewMode::Columns, w, cx)),
                         ),
+                    )
+                    .child(
+                        Self::tool(
+                            "preview-panel",
+                            "preview",
+                            "Preview panel",
+                            self.preview_panel,
+                            p,
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.toggle_preview_panel(&TogglePreviewPanel, w, cx)
+                        })),
                     ),
             )
             .child(Self::group().child(
@@ -2219,6 +2245,16 @@ impl Workspace {
                 .update(cx, |s, cx| s.set_placeholder(ph, window, cx));
         }
         let terminal = self.show_terminal.then(|| self.terminal.clone()).flatten();
+        let show_preview = self.preview_panel
+            && oryn_core::ui::preview::fits(crate::scale::logical(
+                window.viewport_size().width.as_f32(),
+            ));
+        let active = self.active;
+        for i in 0..2 {
+            let pane = self.pane(i).clone();
+            let on = show_preview && i == active;
+            pane.update(cx, |p, cx| p.set_preview_shown(on, cx));
+        }
 
         div()
             .id("workspace")
@@ -2266,6 +2302,7 @@ impl Workspace {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_preview_panel))
             .on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::reopen_closed_tab))
             .on_action(cx.listener(Self::toggle_shelf))
@@ -2415,7 +2452,10 @@ impl Workspace {
                             .px(px(16.0))
                             .pb(px(12.0))
                             .child(self.pane(0).clone())
-                            .when(self.dual, |d| d.child(self.pane(1).clone())),
+                            .when(self.dual, |d| d.child(self.pane(1).clone()))
+                            .when(show_preview, |d| {
+                                d.child(self.active_pane().read(cx).render_preview_panel(&p, cx))
+                            }),
                     )
                     .when_some(terminal, |d, t| {
                         d.child(

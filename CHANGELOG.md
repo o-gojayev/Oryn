@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- A preview panel on the right shows the picture or preview, name, type, size, dimensions, dates and tags of the file under the cursor. Turn it on with the toolbar button or in Settings. With nothing under the cursor it shows the folder and its item count, with several selected items it shows their count, and it hides itself in windows narrower than 900 pixels.
 - Set Modified Date (command palette and context menu) sets the modified date of the selected files and folders, typed as `2026-12-02 14:05:09`, `2026-12-02 14:05` or `2026-12-02` in local time, and Undo and Redo give each item its date back, unless it changed in the meantime.
 - Files can be dragged out of the list, the grid and the columns view into other programs, such as the desktop, File Explorer, Finder, a browser or a chat. All selected items go along when you drag one of them, and the other program gets the real files. Items on the Shelf can be dragged out on Windows too.
 - On Windows, files copied or cut in Oryn can be pasted in File Explorer, on the desktop and in an e-mail, and a cut in File Explorer now moves the files when you paste in Oryn. The paths still go to the clipboard as text.

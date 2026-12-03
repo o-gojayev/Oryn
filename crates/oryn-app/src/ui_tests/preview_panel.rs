@@ -1,0 +1,390 @@
+use super::*;
+use crate::media_store::{PreviewRead, READS};
+use crate::pane::{FilePane, Preview, listing_is_local};
+use oryn_core::media_columns::MediaValue;
+use oryn_core::services::remote::mount;
+use std::sync::atomic::Ordering;
+
+fn write_png(path: &Path, width: u32, height: u32) {
+    image::RgbImage::new(width, height).save(path).unwrap();
+}
+
+fn panel_on(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    frame(cx, window);
+    VisualTestContext::from_window(window, cx)
+        .debug_bounds("preview-panel")
+        .is_some()
+}
+
+fn facts(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Preview {
+    cx.update(|cx| ws.read(cx).pane_at(0).read(cx).preview_facts())
+}
+
+fn file_fact(cx: &mut TestAppContext, ws: &Entity<Workspace>, label: &str) -> Option<String> {
+    match facts(cx, ws) {
+        Preview::File { facts, .. } => facts.into_iter().find(|(l, _)| *l == label).map(|(_, v)| v),
+        _ => None,
+    }
+}
+
+fn folder_fact(cx: &mut TestAppContext, ws: &Entity<Workspace>, label: &str) -> Option<String> {
+    match facts(cx, ws) {
+        Preview::Folder { facts, .. } => {
+            facts.into_iter().find(|(l, _)| *l == label).map(|(_, v)| v)
+        }
+        _ => None,
+    }
+}
+
+fn pane_do<R>(
+    cx: &mut TestAppContext,
+    ws: &Entity<Workspace>,
+    side: usize,
+    f: impl FnOnce(&mut FilePane, &mut gpui_kit::Context<FilePane>) -> R,
+) -> R {
+    cx.update(|cx| ws.read(cx).pane_at(side).update(cx, f))
+}
+
+fn move_cursor_in(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, name: &str) {
+    pane_do(cx, ws, side, |p, cx| {
+        p.cursor = p.rows.iter().position(|r| r.name.as_ref() == name).unwrap();
+        cx.notify();
+    });
+}
+
+fn move_cursor(cx: &mut TestAppContext, ws: &Entity<Workspace>, name: &str) {
+    move_cursor_in(cx, ws, 0, name);
+}
+
+fn reads() -> usize {
+    READS.load(Ordering::SeqCst)
+}
+
+fn picture_folder() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let (tmp, a, b) = dirs();
+    write_png(&a.join("mid.png"), 40, 30);
+    write_png(&a.join("tiny.png"), 10, 10);
+    (tmp, a, b)
+}
+
+#[gpui_kit::test]
+fn the_panel_is_off_until_the_toolbar_button_turns_it_on_and_saves_the_choice(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, _ws) = open(cx, &a, &b);
+    assert!(!panel_on(cx, window));
+    click(cx, window, "tool-preview-panel");
+    assert!(panel_on(cx, window));
+    let saved = std::fs::read_to_string(data_dir().join("settings.json")).unwrap();
+    assert!(saved.contains(r#""previewPanel": true"#));
+    click(cx, window, "tool-preview-panel");
+    assert!(!panel_on(cx, window));
+}
+
+#[gpui_kit::test]
+fn the_settings_toggle_turns_the_panel_on_and_off(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, _ws) = open(cx, &a, &b);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1600.0)));
+    send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "settings-preview");
+    let saved = std::fs::read_to_string(data_dir().join("settings.json")).unwrap();
+    assert!(saved.contains(r#""previewPanel": true"#));
+    click(cx, window, "settings-preview");
+    let saved = std::fs::read_to_string(data_dir().join("settings.json")).unwrap();
+    assert!(saved.contains(r#""previewPanel": false"#));
+}
+
+#[gpui_kit::test]
+fn a_picture_shows_its_name_kind_size_dimensions_and_date(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    match facts(cx, &ws) {
+        Preview::File { name, picture, .. } => {
+            assert_eq!(name, "mid.png");
+            assert!(picture);
+        }
+        other => panic!("expected a file, got {other:?}"),
+    }
+    assert_eq!(file_fact(cx, &ws, "Kind").as_deref(), Some("PNG"));
+    assert!(file_fact(cx, &ws, "Size").is_some());
+    assert!(file_fact(cx, &ws, "Modified").is_some());
+    assert_eq!(
+        file_fact(cx, &ws, "Dimensions").as_deref(),
+        Some("40\u{d7}30")
+    );
+}
+
+#[gpui_kit::test]
+fn a_changed_picture_is_read_again(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    assert_eq!(
+        file_fact(cx, &ws, "Dimensions").as_deref(),
+        Some("40\u{d7}30")
+    );
+    write_png(&a.join("mid.png"), 80, 60);
+    pane_do(cx, &ws, 0, |p, cx| p.refresh(None, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        file_fact(cx, &ws, "Dimensions").as_deref(),
+        Some("80\u{d7}60")
+    );
+}
+
+#[gpui_kit::test]
+fn the_dimensions_follow_the_cursor_and_are_not_read_while_the_panel_is_hidden(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    let before = reads();
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    assert_eq!(reads(), before);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "tiny.png");
+    cx.run_until_parked();
+    assert_eq!(
+        file_fact(cx, &ws, "Dimensions").as_deref(),
+        Some("10\u{d7}10")
+    );
+}
+
+#[gpui_kit::test]
+fn nothing_is_read_while_the_window_is_too_narrow(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(899.0), px(700.0)));
+    let before = reads();
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    assert_eq!(reads(), before);
+}
+
+#[gpui_kit::test]
+fn nothing_is_read_for_the_pane_that_is_not_active(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    send(cx, window, crate::actions::SwitchPane);
+    cx.run_until_parked();
+    let before = reads();
+    move_cursor_in(cx, &ws, 0, "mid.png");
+    cx.run_until_parked();
+    assert_eq!(reads(), before);
+}
+
+#[gpui_kit::test]
+fn the_parent_row_shows_the_folder_and_its_item_count(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "..");
+    cx.run_until_parked();
+    match facts(cx, &ws) {
+        Preview::Folder { name, summary, .. } => {
+            assert_eq!(name, "a");
+            assert_eq!(summary, "1 item");
+        }
+        other => panic!("expected a folder, got {other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+fn an_empty_folder_says_0_items(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::remove_file(a.join("notes.txt")).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "..");
+    cx.run_until_parked();
+    match facts(cx, &ws) {
+        Preview::Folder { summary, .. } => assert_eq!(summary, "0 items"),
+        other => panic!("expected a folder, got {other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+fn one_marked_item_is_shown_when_the_cursor_is_on_another_item(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "mid.png");
+    send(cx, window, crate::actions::ToggleMark);
+    move_cursor(cx, &ws, "tiny.png");
+    cx.run_until_parked();
+    match facts(cx, &ws) {
+        Preview::File { name, .. } => assert_eq!(name, "mid.png"),
+        other => panic!("expected the marked file, got {other:?}"),
+    }
+}
+
+#[gpui_kit::test]
+fn several_marked_items_show_their_count(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    send(cx, window, crate::actions::MarkAll);
+    cx.run_until_parked();
+    assert!(matches!(facts(cx, &ws), Preview::Several { count: 3, .. }));
+}
+
+#[gpui_kit::test]
+fn a_file_and_a_folder_show_when_they_were_created_where_the_system_knows(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let known = |path: &Path| std::fs::metadata(path).and_then(|m| m.created()).is_ok();
+    let file_known = known(&a.join("mid.png"));
+    let folder_known = known(&a);
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    assert_eq!(file_fact(cx, &ws, "Created").is_some(), file_known);
+    move_cursor(cx, &ws, "..");
+    cx.run_until_parked();
+    assert_eq!(folder_fact(cx, &ws, "Created").is_some(), folder_known);
+}
+
+#[gpui_kit::test]
+fn a_late_answer_for_an_old_file_is_dropped(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    let late = PreviewRead {
+        media: Some(MediaValue::Dimensions(1, 1)),
+        created: Some("2020-01-01T00:00:00+00:00".into()),
+    };
+    let old = a.join("tiny.png");
+    pane_do(cx, &ws, 0, |p, cx| p.finish_preview(&old, late, cx));
+    assert_eq!(
+        file_fact(cx, &ws, "Dimensions").as_deref(),
+        Some("40\u{d7}30")
+    );
+    let current = PreviewRead {
+        media: Some(MediaValue::Dimensions(1, 1)),
+        created: None,
+    };
+    let now = a.join("mid.png");
+    pane_do(cx, &ws, 0, |p, cx| p.finish_preview(&now, current, cx));
+    assert_eq!(
+        file_fact(cx, &ws, "Dimensions").as_deref(),
+        Some("1\u{d7}1")
+    );
+}
+
+#[gpui_kit::test]
+fn an_archive_shows_name_kind_size_and_date_and_reads_nothing_from_the_disk(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let png = a.join("pic.png");
+    write_png(&png, 40, 30);
+    let zip = a.join("bundle.zip");
+    {
+        use std::io::Write;
+        let file = std::fs::File::create(&zip).unwrap();
+        let mut w = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        w.start_file("pic.png", opts).unwrap();
+        w.write_all(&std::fs::read(&png).unwrap()).unwrap();
+        w.finish().unwrap();
+    }
+    std::fs::remove_file(&png).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    double_click(cx, window, "row-bundle.zip");
+    cx.run_until_parked();
+    let before = reads();
+    move_cursor(cx, &ws, "pic.png");
+    cx.run_until_parked();
+    assert_eq!(reads(), before);
+    match facts(cx, &ws) {
+        Preview::File {
+            name,
+            facts,
+            picture,
+            ..
+        } => {
+            assert_eq!(name, "pic.png");
+            assert!(!picture);
+            let labels: Vec<&str> = facts.iter().map(|(l, _)| *l).collect();
+            assert_eq!(labels, vec!["Kind", "Size", "Modified"]);
+        }
+        other => panic!("expected the archive entry, got {other:?}"),
+    }
+}
+
+#[test]
+fn only_a_local_folder_is_read_from_the_disk() {
+    let tmp = tempfile::tempdir().unwrap();
+    assert!(listing_is_local(tmp.path()));
+    assert!(!listing_is_local(&mount::remote_path("gone", "/")));
+    let zip = tmp.path().join("bundle.zip");
+    make_zip(&zip);
+    assert!(!listing_is_local(&zip));
+}
+
+#[gpui_kit::test]
+fn the_panel_hides_below_900_pixels_and_comes_back_when_the_window_grows(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, _ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(899.0), px(700.0)));
+    assert!(!panel_on(cx, window));
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(700.0)));
+    assert!(panel_on(cx, window));
+}
+
+#[gpui_kit::test]
+fn the_panel_scrolls_when_the_window_is_short(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let (window, _ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1200.0), px(260.0)));
+    let panel = bounds_of(cx, window, "preview-panel");
+    assert!(panel.bottom() <= px(260.0), "{panel:?}");
+}
+
+#[gpui_kit::test]
+fn tags_of_the_cursor_file_are_listed(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = picture_folder();
+    let mut tags = oryn_core::tools::tags::Tags::load();
+    tags.toggle(&[a.join("mid.png")], "Red");
+    tags.save();
+    let (window, ws) = open(cx, &a, &b);
+    click(cx, window, "tool-preview-panel");
+    move_cursor(cx, &ws, "mid.png");
+    cx.run_until_parked();
+    match facts(cx, &ws) {
+        Preview::File { tags, .. } => assert_eq!(tags, vec!["Red".to_string()]),
+        other => panic!("expected a file, got {other:?}"),
+    }
+}
