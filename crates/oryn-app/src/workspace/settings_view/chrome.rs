@@ -77,7 +77,7 @@ fn dialog(
         .on_click(|_, _, cx| cx.stop_propagation())
         .w(px(720.0))
         .max_w(relative(0.95))
-        .h(px(560.0))
+        .h(px(780.0))
         .max_h(relative(0.9))
         .flex()
         .flex_col()

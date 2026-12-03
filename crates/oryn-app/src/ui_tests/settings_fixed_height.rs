@@ -48,7 +48,7 @@ fn the_settings_dialog_keeps_its_height_in_every_section_at_150_percent(cx: &mut
 }
 
 #[gpui_kit::test]
-fn the_settings_dialog_is_560_tall_at_100_percent_in_a_large_window(cx: &mut TestAppContext) {
+fn the_settings_dialog_is_780_tall_at_100_percent_in_a_large_window(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, _ws) = open(cx, &a, &b);
@@ -61,6 +61,5 @@ fn the_settings_dialog_is_560_tall_at_100_percent_in_a_large_window(cx: &mut Tes
         heights.push(dialog.size.height.as_f32());
     }
     assert!(heights.iter().all(|h| *h == heights[0]), "{heights:?}");
-    assert!(heights[0] <= 560.0, "{heights:?}");
-    assert!(heights[0] == 560.0, "{heights:?}");
+    assert!(heights[0] == 780.0, "{heights:?}");
 }
