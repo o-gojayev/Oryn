@@ -5366,6 +5366,7 @@ fn verify_after_copy_catches_a_corrupted_copy_and_retry_repairs_it(cx: &mut Test
     let (window, ws) = open(cx, &a, &b);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-copy-move");
     click(cx, window, "settings-verify");
     click(cx, window, "btn-settings-done");
 
@@ -5404,6 +5405,7 @@ fn without_verify_a_corrupted_copy_is_not_noticed(cx: &mut TestAppContext) {
     let (window, ws) = open(cx, &a, &b);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-copy-move");
     click(cx, window, "settings-verify");
     click(cx, window, "settings-verify");
     click(cx, window, "btn-settings-done");
