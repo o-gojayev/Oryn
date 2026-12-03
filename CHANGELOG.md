@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.15] - 2026-12-03
+
 ### Added
 - The sidebar shows Home, Trash and the folders under Home (Desktop, Documents, Downloads, Pictures, Music, Movies, Videos and other favourites) on coloured tiles, and files in the grid show a sheet with a coloured band and the letters of their type, such as PDF or XLSX. Both read well in the light and dark theme. Pictures with a thumbnail still show the picture.
 - A selection bar under the files shows how many items are selected and their size, with Cut, Copy, Delete and More buttons that act on the selected items, and a Paste button that pastes into the folder you are in. It sits below the list, so it never covers the last row, and you can turn it off in Settings under Look.
