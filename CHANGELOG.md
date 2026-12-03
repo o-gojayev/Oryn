@@ -64,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Oryn forgot the window size and position and always opened at 1440 x 900 in the middle of the screen. The window now reopens with the size and place it had when you closed it, and a maximized window opens maximized. When the saved place is on no connected display, the window opens in the middle of the main screen with its saved size, and it is never smaller than 900 x 560.
 - Extract gives a TAR entry the exact date its extended header holds, with its fraction of a second, instead of the whole-second date of the old header. An entry without a date, such as a second copy of a file, leaves the time of extraction, and no longer takes the date of an earlier entry with the same path.
 - Messages about a failed copy, move, rename, new folder or undo no longer show the system's error number, such as `(os error 2)`, in the failure list, the status bar, the dialogs and the folder error. The sentence the system gives stays as it is.
+- A middle click on a row that disappeared at the same moment no longer closes Oryn.
 
 ## [0.0.14] - 2026-12-02
 

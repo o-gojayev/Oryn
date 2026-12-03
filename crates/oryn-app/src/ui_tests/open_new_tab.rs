@@ -84,6 +84,30 @@ pub(crate) fn middle_click_works_in_the_grid_and_the_columns_views(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn middle_click_on_a_row_that_is_gone_does_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, root) = tree();
+    let other = tempfile::tempdir().unwrap();
+    for (columns, row) in [(false, "row-z"), (true, "col-0-z")] {
+        let (window, ws) = open(cx, &root, other.path());
+        if columns {
+            send(cx, window, ViewColumns);
+        }
+        let at = bounds_of(cx, window, row).center();
+        let mut v = VisualTestContext::from_window(window, cx);
+        v.simulate_mouse_down(at, MouseButton::Middle, Modifiers::none());
+        v.run_until_parked();
+        cx.update(|cx| {
+            let pane = ws.read(cx).pane_at(0);
+            pane.update(cx, |p, _| p.lose_rows_for_test());
+        });
+        let mut v = VisualTestContext::from_window(window, cx);
+        v.simulate_mouse_up(at, MouseButton::Middle, Modifiers::none());
+        assert_eq!(tab_paths(cx, &ws), [root.clone()]);
+    }
+}
+
+#[gpui_kit::test]
 pub(crate) fn middle_click_on_the_parent_row_opens_the_parent(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, root) = tree();
