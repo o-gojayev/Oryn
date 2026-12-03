@@ -1,3 +1,4 @@
+use crate::file_types::{self, FileType};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
@@ -179,12 +180,15 @@ pub fn arrange<E: ArrangeEntry>(
     filter: &str,
     order: SortOrder,
     folders: FoldersOnTop,
+    types: &[FileType],
 ) -> Vec<usize> {
     let filter = filter.trim();
+    let allowed = |it: &E| it.base() == ".." || file_types::matches(types, it.base(), it.is_dir());
     if !filter.is_empty() {
         let mut scored: Vec<(usize, i64)> = items
             .iter()
             .enumerate()
+            .filter(|(_, it)| allowed(it))
             .filter_map(|(i, it)| {
                 let score = if it.base() == ".." {
                     9999
@@ -200,7 +204,9 @@ pub fn arrange<E: ArrangeEntry>(
 
     let folders_first = folders.applies(order.field);
     let parent = items.iter().position(|it| it.base() == "..");
-    let mut rest: Vec<usize> = (0..items.len()).filter(|&i| Some(i) != parent).collect();
+    let mut rest: Vec<usize> = (0..items.len())
+        .filter(|&i| Some(i) != parent && allowed(&items[i]))
+        .collect();
     rest.sort_by(|&ia, &ib| {
         let (a, b) = (&items[ia], &items[ib]);
         if folders_first && a.is_dir() != b.is_dir() {
@@ -300,7 +306,10 @@ mod tests {
         ];
         let order = SortOrder::default();
         assert_eq!(
-            names(&items, arrange(&items, "app", order, FoldersOnTop::Always)),
+            names(
+                &items,
+                arrange(&items, "app", order, FoldersOnTop::Always, &[])
+            ),
             ["..", "app.ts", "apple.png"]
         );
     }
@@ -323,6 +332,7 @@ mod tests {
                     "",
                     SortOrder { field, ascending },
                     FoldersOnTop::Always,
+                    &[],
                 ),
             )
         };
@@ -371,7 +381,7 @@ mod tests {
                 field,
                 ascending: true,
             };
-            let sorted = arrange(&items, "", order, FoldersOnTop::Always);
+            let sorted = arrange(&items, "", order, FoldersOnTop::Always, &[]);
             assert_eq!(names(&items, sorted), ["a.txt", "b.txt"]);
         }
     }
@@ -403,7 +413,7 @@ mod tests {
         let order = SortOrder { field, ascending };
         let plain = &items[0];
         assert!(!plain.is_dir() && plain.size() == 0 && plain.mtime_ms() == 0);
-        arrange(items, "", order, FoldersOnTop::Always)
+        arrange(items, "", order, FoldersOnTop::Always, &[])
             .into_iter()
             .map(|i| items[i].0)
             .collect()
@@ -493,7 +503,7 @@ mod tests {
         let sort = |field, ascending, folders| {
             names(
                 &items,
-                arrange(&items, "", SortOrder { field, ascending }, folders),
+                arrange(&items, "", SortOrder { field, ascending }, folders, &[]),
             )
         };
         assert_eq!(
@@ -565,5 +575,37 @@ mod tests {
         assert!(!o.toggled(SortField::Size).ascending);
         assert_eq!(short_extension("Archive.TAR", false), "tar");
         assert_eq!(short_extension("folder", true), "\u{2014}");
+    }
+
+    #[test]
+    fn types_narrow_the_list_before_the_text_filter_and_keep_the_parent() {
+        let items = [
+            It("..", true, 0, 0),
+            It("pics", true, 0, 0),
+            It("big.png", false, 900, 0),
+            It("small.png", false, 10, 0),
+            It("clip.mp4", false, 500, 0),
+            It("song.mp3", false, 5, 0),
+            It("data.xyz", false, 1, 0),
+        ];
+        let size = SortOrder {
+            field: SortField::Size,
+            ascending: false,
+        };
+        let go = |filter: &str, types: &[FileType]| {
+            names(
+                &items,
+                arrange(&items, filter, size, FoldersOnTop::Always, types),
+            )
+        };
+        assert_eq!(go("", &[FileType::Images]), ["..", "big.png", "small.png"]);
+        assert_eq!(
+            go("", &[FileType::Images, FileType::Videos]),
+            ["..", "big.png", "clip.mp4", "small.png"]
+        );
+        assert_eq!(go("", &[FileType::Folders]), ["..", "pics"]);
+        assert_eq!(go("small", &[FileType::Images]), ["..", "small.png"]);
+        assert_eq!(go("song", &[FileType::Images]), [".."]);
+        assert_eq!(go("", &[]).len(), items.len());
     }
 }

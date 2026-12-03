@@ -989,9 +989,10 @@ impl Workspace {
                     items(count)
                 );
                 self.record_changes(label, grouped.changes);
-                self.active_pane()
-                    .clone()
-                    .update(cx, |p, cx| p.set_filter("", cx));
+                self.active_pane().clone().update(cx, |p, cx| {
+                    p.set_filter("", cx);
+                    p.clear_types(cx);
+                });
                 self.refresh_all(Some(&name), cx);
                 let old = name.clone();
                 self.open_dialog(Dialog::Rename { dir, old }, &name, w, cx);

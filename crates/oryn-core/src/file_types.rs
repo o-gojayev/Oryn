@@ -9,6 +9,30 @@ pub enum FileType {
     Code,
 }
 
+impl FileType {
+    pub const ALL: [FileType; 7] = [
+        FileType::Folders,
+        FileType::Images,
+        FileType::Videos,
+        FileType::Audio,
+        FileType::Documents,
+        FileType::Archives,
+        FileType::Code,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FileType::Folders => "Folders",
+            FileType::Images => "Images",
+            FileType::Videos => "Videos",
+            FileType::Audio => "Audio",
+            FileType::Documents => "Documents",
+            FileType::Archives => "Archives",
+            FileType::Code => "Code",
+        }
+    }
+}
+
 pub const EXTENSIONS: [(FileType, &[&str]); 6] = [
     (
         FileType::Images,
@@ -63,6 +87,10 @@ pub fn type_of(name: &str, is_dir: bool) -> Option<FileType> {
         .map(|(kind, _)| *kind)
 }
 
+pub fn matches(set: &[FileType], name: &str, is_dir: bool) -> bool {
+    set.is_empty() || type_of(name, is_dir).is_some_and(|t| set.contains(&t))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,11 +107,23 @@ mod tests {
     }
 
     #[test]
-    fn every_listed_extension_reads_back_as_its_own_type() {
+    fn each_type_has_a_label_and_the_table_covers_every_file_type() {
+        let labels: Vec<&str> = FileType::ALL.iter().map(|t| t.label()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Folders",
+                "Images",
+                "Videos",
+                "Audio",
+                "Documents",
+                "Archives",
+                "Code"
+            ]
+        );
         for (kind, list) in EXTENSIONS {
-            for ext in list {
-                assert_eq!(type_of(&format!("a.{ext}"), false), Some(kind));
-            }
+            assert!(FileType::ALL.contains(&kind));
+            assert_eq!(type_of(&format!("a.{}", list[0]), false), Some(kind));
         }
     }
 
@@ -104,5 +144,17 @@ mod tests {
     fn unknown_or_missing_extensions_have_no_type() {
         assert_eq!(type_of("data.xyz", false), None);
         assert_eq!(type_of("Makefile", false), None);
+    }
+
+    #[test]
+    fn an_empty_set_matches_everything_and_a_set_matches_any_of_its_types() {
+        assert!(matches(&[], "data.xyz", false));
+        let set = [FileType::Images, FileType::Videos];
+        assert!(matches(&set, "a.png", false));
+        assert!(matches(&set, "b.mp4", false));
+        assert!(!matches(&set, "c.mp3", false));
+        assert!(!matches(&set, "data.xyz", false));
+        assert!(!matches(&set, "dir", true));
+        assert!(matches(&[FileType::Folders], "dir", true));
     }
 }

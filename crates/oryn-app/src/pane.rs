@@ -16,6 +16,7 @@ use gpui_kit::*;
 
 use crate::scale::px;
 use oryn_core::cloud::CloudState;
+use oryn_core::file_types::FileType;
 use oryn_core::flat::{self, FlatFile};
 use oryn_core::folder_views::{DEFAULT_ICON, FolderView, step_icon};
 use oryn_core::format::{
@@ -55,7 +56,7 @@ mod row_events;
 mod selection;
 mod sizes;
 mod thumbs;
-mod type_jump_view;
+mod type_filter;
 mod view;
 
 #[cfg(test)]
@@ -138,6 +139,18 @@ const MEDIA_PARALLEL: usize = 3;
 const FLAT_THROTTLE: Duration = Duration::from_millis(150);
 #[cfg(test)]
 const FLAT_THROTTLE: Duration = Duration::ZERO;
+
+fn chip_id(kind: FileType) -> &'static str {
+    match kind {
+        FileType::Folders => "chip-folders",
+        FileType::Images => "chip-images",
+        FileType::Videos => "chip-videos",
+        FileType::Audio => "chip-audio",
+        FileType::Documents => "chip-documents",
+        FileType::Archives => "chip-archives",
+        FileType::Code => "chip-code",
+    }
+}
 
 fn leaf(name: &str) -> &str {
     name.rfind(MAIN_SEPARATOR).map_or(name, |i| &name[i + 1..])
@@ -558,12 +571,14 @@ pub struct FilePane {
     pub default_view: ViewMode,
     pub notice: Option<SharedString>,
     pub show_hidden: bool,
+    pub type_chips: bool,
     pub row_height: RowHeight,
     pub show_dimensions: bool,
     pub show_length: bool,
     preview: PreviewState,
     selection_bar: bool,
     bar_was_shown: bool,
+    types: Vec<FileType>,
     grid_width: f32,
     date_head_w: f32,
     column: ColumnState,
@@ -627,6 +642,7 @@ impl FilePane {
             default_view: ViewMode::List,
             notice: None,
             show_hidden: true,
+            type_chips: true,
             row_height: RowHeight::Normal,
             show_dimensions: false,
             show_length: false,
@@ -637,6 +653,7 @@ impl FilePane {
             },
             selection_bar: false,
             bar_was_shown: false,
+            types: Vec::new(),
             grid_width: 0.0,
             date_head_w: DATE_COL,
             column: ColumnState {
@@ -979,6 +996,8 @@ impl Render for FilePane {
             message(err.clone())
         } else if count <= 1 && !self.filter.is_empty() {
             message(format!("Nothing here matches \u{201c}{}\u{201d}", self.filter).into())
+        } else if count <= 1 && !self.types.is_empty() {
+            message("Nothing here matches the type filter".into())
         } else if count == 0 {
             message("This folder is empty".into())
         } else if self.view == ViewMode::Grid {
@@ -1097,6 +1116,7 @@ impl Render for FilePane {
             .when(highlight, |d| d.border_color(with_alpha(p.accent, 0.55)))
             .when(!highlight, |d| d.border_color(p.card_border))
             .when(self.dual && !active, |d| d.opacity(0.92))
+            .when(self.type_chips, |d| d.child(self.render_type_chips(&p, cx)))
             .when(self.view == ViewMode::List, |d| {
                 d.child(self.render_header(&p, cx))
             })

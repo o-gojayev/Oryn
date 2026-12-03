@@ -27,6 +27,16 @@ fn one_item_in_a_folder_says_one_item(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn one_item_left_by_a_type_filter_says_one_item(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::TogglePanes);
+    click(cx, window, "chip-documents");
+    assert_eq!(status(cx, &ws), "1 item \u{2014} 5 B");
+}
+
+#[gpui_kit::test]
 fn a_long_message_is_cut_before_the_terminal_button_in_two_window_sizes(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();

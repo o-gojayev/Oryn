@@ -30,6 +30,7 @@ enum Toggle {
     FolderSizes,
     Spring,
     CheckUpdates,
+    TypeChips,
     Dimensions,
     Length,
     Preview,
@@ -44,13 +45,20 @@ pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
     "List files and folders whose names start with a dot."
 };
 
-const TOGGLES: [(Toggle, Section, &str, &str, &str); 14] = [
+const TOGGLES: [(Toggle, Section, &str, &str, &str); 15] = [
     (
         Toggle::ShowHidden,
         Section::Files,
         "settings-hidden",
         "Show hidden files",
         HIDDEN_HELP,
+    ),
+    (
+        Toggle::TypeChips,
+        Section::Files,
+        "settings-type-chips",
+        "Show type filters",
+        "Show a row of chips above the file list that show only images, videos, documents and other types.",
     ),
     (
         Toggle::ConfirmDelete,
@@ -262,6 +270,7 @@ impl Workspace {
             Toggle::FolderSizes => self.settings.auto_folder_sizes,
             Toggle::Spring => self.settings.spring_loading,
             Toggle::CheckUpdates => self.settings.check_updates,
+            Toggle::TypeChips => self.settings.type_chips,
             Toggle::Dimensions => self.settings.show_dimensions,
             Toggle::Length => self.settings.show_length,
             Toggle::Preview => self.preview_panel,
@@ -304,6 +313,13 @@ impl Workspace {
             Toggle::Spring => {
                 let on = !self.settings.spring_loading;
                 self.set_spring(on, self.settings.spring_delay, cx);
+            }
+            Toggle::TypeChips => {
+                let on = !self.settings.type_chips;
+                self.settings.type_chips = on;
+                for pane in self.tabs.iter().flatten().cloned().collect::<Vec<_>>() {
+                    pane.update(cx, |p, cx| p.set_type_chips(on, cx));
+                }
             }
             Toggle::Dimensions => {
                 self.set_media_column(MediaColumn::Dimensions, !self.settings.show_dimensions, cx)

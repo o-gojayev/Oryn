@@ -237,6 +237,23 @@ fn a_text_filter_is_cleared_so_the_folder_is_under_the_cursor(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
+fn a_type_chip_is_cleared_so_the_folder_is_under_the_cursor(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    write_all(&a, &PHOTOS);
+    let (window, ws) = open(cx, &a, &b);
+    mark(cx, window, &ws, &PHOTOS);
+    cx.update(|cx| {
+        ws.read(cx).pane_at(0).update(cx, |p, cx| {
+            p.toggle_type(oryn_core::file_types::FileType::Images, cx)
+        })
+    });
+    run_command(cx, window, LABEL);
+
+    assert_eq!(cursor_name(cx, &ws), "IMG_2024");
+}
+
+#[gpui_kit::test]
 fn the_grouping_runs_in_the_background_while_the_workspace_is_busy(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();

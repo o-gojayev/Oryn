@@ -8,9 +8,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Removed
-- The row of file type buttons above the file list (All, Folders, Images, Videos, Audio, Documents, Archives, Code) and its Show type filters setting are gone.
-
 ### Fixed
 - A damaged tags or favorites file is kept with a `.bad` ending. Before, the next save replaced it and everything in it was lost.
 

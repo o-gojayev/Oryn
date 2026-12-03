@@ -5509,7 +5509,7 @@ mod theme;
 mod theme_review;
 mod theme_surfaces;
 mod trash_error;
-mod type_chips_removed;
+mod type_chips;
 mod type_jump;
 mod window_place;
 mod zip_dates;
