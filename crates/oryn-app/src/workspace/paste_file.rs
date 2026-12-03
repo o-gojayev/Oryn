@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::PathBuf;
 
@@ -85,8 +86,18 @@ impl Workspace {
         cut_holding(cx.read_from_clipboard().as_ref(), sources)
     }
 
-    pub(super) fn forget_cut(&mut self, cut: &[PathBuf], cx: &mut Context<Self>) {
-        if !file_clipboard::all_gone(cut) {
+    pub(super) fn forget_cut(
+        &mut self,
+        cut: &[PathBuf],
+        moved: &HashSet<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
+        let rest: Vec<PathBuf> = cut
+            .iter()
+            .filter(|p| !moved.contains(*p))
+            .cloned()
+            .collect();
+        if !rest.is_empty() && !file_clipboard::all_gone(&rest) {
             return;
         }
         if let Some((BatchKind::Move, own)) = &self.clipboard

@@ -338,6 +338,43 @@ fn moving_one_file_of_a_cut_in_another_program_keeps_the_clipboard_for_the_rest(
 }
 
 #[gpui_kit::test]
+fn a_new_file_with_the_name_of_a_moved_one_is_not_moved_by_the_next_paste(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cut_elsewhere(cx, &[a.join("notes.txt")]);
+    let again = a.join("notes.txt");
+    crate::workspace::after_next_job(move || std::fs::write(again, "new").unwrap());
+    paste_on_other_pane(cx, window, &ws);
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt"]);
+    assert_eq!(clears(), 1);
+    assert_eq!(cut_on_clipboard(), None);
+    assert_eq!(std::fs::read_to_string(a.join("notes.txt")).unwrap(), "new");
+}
+
+#[gpui_kit::test]
+fn a_cut_in_oryn_is_used_up_when_a_new_file_takes_the_name_of_the_moved_one(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, CutItems);
+    let again = a.join("notes.txt");
+    crate::workspace::after_next_job(move || std::fs::write(again, "new").unwrap());
+    paste_on_other_pane(cx, window, &ws);
+    settle(cx, &ws, 1);
+    std::fs::remove_file(b.join("notes.txt")).unwrap();
+    send(cx, window, PasteItems);
+    cx.run_until_parked();
+    settle(cx, &ws, 1);
+    assert!(!b.join("notes.txt").exists());
+    assert_eq!(std::fs::read_to_string(a.join("notes.txt")).unwrap(), "new");
+}
+
+#[gpui_kit::test]
 fn a_cut_whose_move_is_cancelled_in_the_queue_stays_on_the_clipboard(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
