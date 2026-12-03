@@ -8,7 +8,6 @@ use crate::scale::px;
 use super::Workspace;
 use crate::chrome::WindowChrome;
 use crate::icons::oryn_icon;
-use crate::theme::{hex, white_alpha};
 
 impl Workspace {
     #[cfg(test)]
@@ -61,6 +60,7 @@ impl Workspace {
         area: WindowControlArea,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let p = crate::theme::palette(cx);
         div()
             .id(id)
             .debug_selector(move || id.to_string())
@@ -72,12 +72,12 @@ impl Workspace {
             .w(px(30.0))
             .h(px(28.0))
             .rounded(px(4.0))
-            .hover(|s| s.bg(white_alpha(0.08)))
+            .hover(|s| s.bg(p.ink(0.08)))
             .when(self.chrome.app_drives_window(), |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| {
                     this.chrome().press_caption(area, window, cx)
                 }))
             })
-            .child(oryn_icon(id, 12.0, hex(0xa1a1a6)))
+            .child(oryn_icon(id, 12.0, p.icon_title))
     }
 }

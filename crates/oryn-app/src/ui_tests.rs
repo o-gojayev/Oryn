@@ -5494,6 +5494,8 @@ mod spring_folders;
 mod status_bar;
 mod tab_fields;
 mod terminal;
+mod theme;
+mod theme_surfaces;
 mod trash_error;
 mod type_chips;
 mod type_jump;

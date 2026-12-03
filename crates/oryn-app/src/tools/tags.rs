@@ -395,9 +395,9 @@ impl Render for TagsTool {
                         .text_color(p.text_strong)
                 })
                 .when(!all, |d| {
-                    d.border_color(white_alpha(0.12))
+                    d.border_color(p.ink(0.12))
                         .text_color(p.text)
-                        .hover(|s| s.bg(white_alpha(0.06)))
+                        .hover(|s| s.bg(p.ink(0.06)))
                 })
                 .when(n == 0, |d| d.opacity(0.4))
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(&name, cx)))
@@ -457,7 +457,7 @@ impl Render for TagsTool {
                 .items_center()
                 .gap(px(10.0))
                 .cursor_pointer()
-                .hover(|s| s.bg(white_alpha(0.04)))
+                .hover(|s| s.bg(p.ink(0.04)))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(if is_dir {
                         ToolEvent::Open(target.clone())

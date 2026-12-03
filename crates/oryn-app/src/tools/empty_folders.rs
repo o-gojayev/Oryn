@@ -209,7 +209,7 @@ impl EmptyFoldersTool {
             .gap(px(10.0))
             .text_size(px(12.5))
             .cursor_pointer()
-            .hover(|s| s.bg(white_alpha(0.04)))
+            .hover(|s| s.bg(p.ink(0.04)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.marked.remove(&path) {
                     this.marked.insert(path.clone());
@@ -232,7 +232,7 @@ impl EmptyFoldersTool {
                             .text_color(hex(0xffffff))
                             .child("\u{2713}")
                     })
-                    .when(!on, |d| d.border_color(white_alpha(0.3))),
+                    .when(!on, |d| d.border_color(p.ink(0.3))),
             )
             .child(icon("folder", 16.0, p.accent))
             .child(

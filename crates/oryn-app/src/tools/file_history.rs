@@ -166,10 +166,10 @@ impl FileHistoryTool {
                 .px(px(12.0))
                 .py(px(6.0))
                 .border_b_1()
-                .border_color(white_alpha(0.05))
+                .border_color(p.ink(0.05))
                 .cursor_pointer()
                 .when(selected, |d| d.bg(with_alpha(p.accent, 0.18)))
-                .when(!selected, |d| d.hover(|s| s.bg(white_alpha(0.05))))
+                .when(!selected, |d| d.hover(|s| s.bg(p.ink(0.05))))
                 .on_click(cx.listener(move |this, _, _, cx| this.select(ix, cx)))
                 .child(
                     div()
@@ -187,7 +187,7 @@ impl FileHistoryTool {
                         .child(
                             div()
                                 .font_family(mono_font())
-                                .text_color(p.accent)
+                                .text_color(p.accent_text)
                                 .child(c.commit.hash.clone()),
                         )
                         .child(format!("{}, {}", c.commit.author, c.commit.when)),
@@ -359,7 +359,7 @@ fn blame_row(l: &GitBlameLine, p: &Palette) -> Div {
             div()
                 .w(px(84.0))
                 .flex_none()
-                .text_color(p.accent)
+                .text_color(p.accent_text)
                 .child(hash),
         )
         .child(

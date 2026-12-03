@@ -38,7 +38,8 @@ fn scrolled(cx: &mut TestAppContext, window: AnyWindowHandle) -> f32 {
 }
 
 fn thumbs(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<(f32, f32)> {
-    let color = gpui_kit::Background::from(crate::scrollbar::thumb_color());
+    let dark = cx.update(|cx| crate::theme::is_dark(cx));
+    let color = gpui_kit::Background::from(crate::scrollbar::thumb_color(dark));
     let mut found: Vec<(f32, f32)> = cx
         .update_window(window, |_, window, cx| {
             window.render_frame(cx);
@@ -146,7 +147,7 @@ fn scrolled_rows_end_at_a_line_below_the_title_and_above_the_footer(cx: &mut Tes
 #[gpui_kit::test]
 fn the_scroll_bar_shows_how_much_there_is_and_where_the_view_is(cx: &mut TestAppContext) {
     let _serial = serial();
-    let (_tmp, window) = open_settings(cx, 900.0, 560.0);
+    let (_tmp, window) = open_settings(cx, 900.0, 420.0);
     let track = bounds_of(cx, window, "settings-scrollbar");
     let body = bounds_of(cx, window, "settings-body");
     assert_eq!(track.top(), body.top());
@@ -157,7 +158,7 @@ fn the_scroll_bar_shows_how_much_there_is_and_where_the_view_is(cx: &mut TestApp
 
     let (top, len) = only_thumb(cx, window);
     assert_eq!(top, track.top().as_f32());
-    assert!(len < track.size.height.as_f32() * 0.75, "{len}");
+    assert!(len < track.size.height.as_f32() / 2.0, "{len}");
 
     scroll_body(cx, window, -500.0);
     let (top, len) = only_thumb(cx, window);

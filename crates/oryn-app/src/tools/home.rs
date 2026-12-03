@@ -182,9 +182,7 @@ impl HomeTool {
             .px(px(12.0))
             .cursor_pointer()
             .when(ix == self.selected, |d| d.bg(with_alpha(p.accent, 0.22)))
-            .when(ix != self.selected, |d| {
-                d.hover(|s| s.bg(white_alpha(0.05)))
-            })
+            .when(ix != self.selected, |d| d.hover(|s| s.bg(p.ink(0.05))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected = ix;
                 this.open(ix, cx);
@@ -222,7 +220,7 @@ impl HomeTool {
                         .rounded(px(5.0))
                         .text_size(px(11.0))
                         .text_color(p.text_muted)
-                        .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
+                        .hover(|s| s.bg(p.ink(0.1)).text_color(p.text_strong))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.reveal(ix, cx);

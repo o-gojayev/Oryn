@@ -132,6 +132,15 @@ fn lowered(name: Option<&std::ffi::OsStr>) -> String {
 }
 
 #[cfg(unix)]
+pub(crate) type EntryId = (u64, u64);
+
+#[cfg(unix)]
+pub(crate) fn entry_id(_path: &Path, meta: &fs::Metadata) -> Option<EntryId> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(unix)]
 pub(crate) fn same_entry(src: &Path, dst: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     src.symlink_metadata()
@@ -141,7 +150,15 @@ pub(crate) fn same_entry(src: &Path, dst: &Path) -> bool {
 }
 
 #[cfg(windows)]
-pub(crate) fn same_entry(src: &Path, dst: &Path) -> bool {
+pub(crate) type EntryId = (u32, u64);
+
+#[cfg(windows)]
+pub(crate) fn entry_id(path: &Path, _meta: &fs::Metadata) -> Option<EntryId> {
+    windows_identity(path)
+}
+
+#[cfg(windows)]
+fn windows_identity(path: &Path) -> Option<EntryId> {
     use std::fs::OpenOptions;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
@@ -151,22 +168,31 @@ pub(crate) fn same_entry(src: &Path, dst: &Path) -> bool {
         FILE_FLAG_OPEN_REPARSE_POINT,
     };
 
-    fn identity(path: &Path) -> Option<(u32, u64)> {
-        let file = OpenOptions::new()
-            .access_mode(0)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-            .open(path)
-            .ok()?;
-        let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
-        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
-        Some((info.dwVolumeSerialNumber, index))
-    }
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.ok()?;
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Some((info.dwVolumeSerialNumber, index))
+}
 
-    match (identity(src), identity(dst)) {
+#[cfg(windows)]
+pub(crate) fn same_entry(src: &Path, dst: &Path) -> bool {
+    match (windows_identity(src), windows_identity(dst)) {
         (Some(a), Some(b)) => a == b,
         _ => false,
     }
+}
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) type EntryId = ();
+
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn entry_id(_path: &Path, _meta: &fs::Metadata) -> Option<EntryId> {
+    None
 }
 
 #[cfg(not(any(unix, windows)))]

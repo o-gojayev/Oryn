@@ -180,7 +180,7 @@ impl TrashTool {
             .px(px(12.0))
             .cursor_pointer()
             .when(on, |d| d.bg(with_alpha(p.accent, 0.22)))
-            .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.05))))
+            .when(!on, |d| d.hover(|s| s.bg(p.ink(0.05))))
             .on_click(
                 cx.listener(move |this, ev: &ClickEvent, _, cx| this.pick(ix, ev.modifiers(), cx)),
             )

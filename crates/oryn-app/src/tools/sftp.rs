@@ -366,9 +366,9 @@ impl SftpTool {
                 .px(px(12.0))
                 .h(px(44.0))
                 .border_b_1()
-                .border_color(white_alpha(0.06))
+                .border_color(p.ink(0.06))
                 .cursor_pointer()
-                .hover(|s| s.bg(white_alpha(0.04)))
+                .hover(|s| s.bg(p.ink(0.04)))
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(pr.clone(), cx)))
                 .child(icon("server", 16.0, p.accent))
                 .child(
@@ -394,7 +394,7 @@ impl SftpTool {
                         .id(("prof-del", i))
                         .text_size(px(11.0))
                         .text_color(p.text_muted)
-                        .hover(|s| s.text_color(hex(0xff6961)))
+                        .hover(|s| s.text_color(p.tone(0xff6961)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if let Ok(list) = profile::delete_profile(&id) {
@@ -517,7 +517,7 @@ impl SftpTool {
                 .cursor_pointer()
                 .text_size(px(12.5))
                 .when(on, |d| d.bg(with_alpha(p.accent, 0.22)))
-                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.04))))
+                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.04))))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                     this.selected = Some(i);
                     if ev.click_count() > 1 {

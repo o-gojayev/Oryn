@@ -8,7 +8,7 @@ use super::Workspace;
 use super::dialog::Dialog;
 use crate::actions::*;
 use crate::icons::icon;
-use crate::theme::{Palette, black_alpha, hex, white_alpha, with_alpha};
+use crate::theme::{Palette, black_alpha, with_alpha};
 use crate::tools::*;
 
 pub struct ToolHost {
@@ -250,7 +250,7 @@ impl Workspace {
                 .cursor_pointer()
                 .text_color(if on { p.text_strong } else { p.text_sidebar })
                 .when(on, |d| d.bg(with_alpha(p.accent, 0.22)))
-                .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.05))))
+                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.05))))
                 .on_click(cx.listener(move |this, _, w, cx| {
                     if this.tool.as_ref().map(|t| t.kind) != Some(kind) {
                         this.open_tool(kind, w, cx)
@@ -288,9 +288,9 @@ impl Workspace {
                         .max_h(px(780.0))
                         .flex()
                         .rounded(px(14.0))
-                        .bg(hex(0x1f1f23).opacity(0.98))
+                        .bg(p.sheet_panel.opacity(0.98))
                         .border_1()
-                        .border_color(white_alpha(0.12))
+                        .border_color(p.ink(0.12))
                         .overflow_hidden()
                         .shadow(vec![BoxShadow {
                             color: black_alpha(0.75),
