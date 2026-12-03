@@ -405,7 +405,7 @@ fn a_nested_file_shows_its_own_tags_not_those_of_a_root_file_with_the_same_name(
     write_png(&a.join("same.png"), 30, 20);
     let mut tags = oryn_core::tools::tags::Tags::load();
     tags.toggle(&[a.join("same.png")], "Red");
-    tags.toggle(&[a.join("album/same.png")], "Blue");
+    tags.toggle(&[a.join("album").join("same.png")], "Blue");
     tags.save();
     let (window, ws) = open(cx, &a, &b);
     open_columns_in_album(cx, window, "col-1-same.png");
