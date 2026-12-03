@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A damaged tags or favorites file is kept with a `.bad` ending. Before, the next save replaced it and everything in it was lost.
 
 ### Fixed
+- The tab stays readable in a small window. The Remote servers and Terminal buttons leave the header there, as both are also in the sidebar and the status bar.
+- The More button no longer looks active while another menu is open.
 - The toolbar moves to a second line in a small window. Before, its last buttons were cut off.
 - The grid fills the window as soon as it opens and when the window changes size. Before, it showed one column until the next click or key.
 - The grid shows the right number of columns at every interface scale, and the arrow keys move by that same count.

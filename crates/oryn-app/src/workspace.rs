@@ -68,6 +68,7 @@ use jobs::Job;
 pub use jobs::{JobView, after_next_job, hold_next_job};
 use oryn_core::closed_tabs::ClosedTabs;
 
+const NARROW_HEADER: f32 = 700.0;
 const TRAFFIC_LIGHTS: f32 = 78.0;
 
 pub struct Workspace {
@@ -1561,6 +1562,7 @@ impl Workspace {
     fn render_header(
         &self,
         title: SharedString,
+        narrow: bool,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -1688,23 +1690,26 @@ impl Workspace {
                             this.toggle_flat_view(&ToggleFlatView, w, cx)
                         })),
                     )
-                    .child(
-                        Self::icon_button("remote", "remote", "Remote servers", false, p).on_click(
-                            cx.listener(|this, _, w, cx| this.open_tool(ToolKind::Sftp, w, cx)),
-                        ),
-                    )
-                    .child(
-                        Self::icon_button(
-                            "terminal",
-                            "terminal",
-                            "Toggle terminal",
-                            self.show_terminal,
-                            p,
+                    .when(!narrow, |d| {
+                        d.child(
+                            Self::icon_button("remote", "remote", "Remote servers", false, p)
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.open_tool(ToolKind::Sftp, w, cx)
+                                })),
                         )
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.toggle_terminal(&ToggleTerminal, w, cx)
-                        })),
-                    )
+                        .child(
+                            Self::icon_button(
+                                "terminal",
+                                "terminal",
+                                "Toggle terminal",
+                                self.show_terminal,
+                                p,
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.toggle_terminal(&ToggleTerminal, w, cx)
+                            })),
+                        )
+                    })
                     .child(
                         Self::icon_button("shelf", "shelf", "Toggle Shelf", self.show_shelf, p)
                             .on_click(
@@ -2017,15 +2022,22 @@ impl Workspace {
                         })),
                     ),
             )
-            .child(Self::group().child(
-                Self::tool("more", "more", "More options", self.menu.is_some(), p).on_click(
-                    cx.listener(|this, ev: &ClickEvent, w, cx| {
+            .child(
+                Self::group().child(
+                    Self::tool(
+                        "more",
+                        "more",
+                        "More options",
+                        self.menu.as_ref().is_some_and(|m| m.more),
+                        p,
+                    )
+                    .on_click(cx.listener(|this, ev: &ClickEvent, w, cx| {
                         let at = ev.position();
                         let at = point(at.x - px(200.0), at.y + px(14.0));
                         this.open_more_menu(at, w, cx)
-                    }),
+                    })),
                 ),
-            ))
+            )
     }
 
     fn render_nav_bar(&self, path: &Path, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2286,6 +2298,7 @@ impl Workspace {
             }
         }
         let p = palette(cx);
+        let narrow = crate::scale::logical(window.viewport_size().width.as_f32()) < NARROW_HEADER;
         let (title, path) = {
             let a = self.active_pane().read(cx);
             (a.title(), a.path.clone())
@@ -2523,7 +2536,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.render_header(title.clone(), &p, cx))
+                    .child(self.render_header(title.clone(), narrow, &p, cx))
                     .child(self.render_toolbar(&p, cx))
                     .child(self.render_nav_bar(&path, &p, cx))
                     .child(
