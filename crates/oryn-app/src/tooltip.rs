@@ -2,7 +2,7 @@ use gpui_kit::*;
 
 use crate::scale::px;
 
-use crate::theme::{hex, palette};
+use crate::theme::palette;
 
 struct Tip(SharedString);
 
@@ -13,7 +13,7 @@ impl Render for Tip {
             .px(px(8.0))
             .py(px(4.0))
             .rounded(px(6.0))
-            .bg(hex(0x2c2c30))
+            .bg(p.tooltip_bg)
             .border_1()
             .border_color(p.card_border)
             .text_size(px(12.0))

@@ -12,7 +12,7 @@ use super::facts::{Load, facts_row};
 use super::seek_bar::SeekBar;
 use super::{AudioPlayer, MediaServices};
 use crate::icons::icon;
-use crate::theme::{hex, mono_font, palette, with_alpha};
+use crate::theme::{mono_font, palette, with_alpha};
 
 const TICK: Duration = Duration::from_millis(200);
 const STEP: Duration = Duration::from_secs(5);
@@ -300,7 +300,7 @@ impl Render for AudioPanel {
                 d.child(
                     div()
                         .text_size(px(12.5))
-                        .text_color(hex(0xff6961))
+                        .text_color(p.tone(0xff6961))
                         .child(format!("{e}. Open plays it in your default app.")),
                 )
             })

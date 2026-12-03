@@ -21,8 +21,7 @@ use crate::icons::{file_icon, icon, oryn_icon};
 use crate::pane::{DragItem, FilePane, ViewMode, file_drop_target, spring_pulse};
 use crate::terminal::TerminalView;
 use crate::theme::{
-    OrynTheme, Palette, TRAYS, black_alpha, hex, palette, tag_list, ui_font, white_alpha,
-    with_alpha,
+    OrynTheme, Palette, TRAYS, black_alpha, hex, palette, tag_list, ui_font, with_alpha,
 };
 use crate::tooltip::tip;
 
@@ -110,7 +109,11 @@ pub struct Workspace {
     palette: Option<palette::CommandPalette>,
     settings: Settings,
     settings_open: Option<FocusHandle>,
+    pub(crate) theme_focus: [FocusHandle; 3],
     settings_scroll: crate::scrollbar::Scroll,
+    settings_section: oryn_core::settings_sections::Section,
+    settings_search: Option<Entity<InputState>>,
+    settings_rows: Vec<FocusHandle>,
     tool: Option<tool_sheet::ToolHost>,
     quick: Option<(Entity<crate::quick_view::QuickView>, Subscription)>,
     placeholder_for: SharedString,
@@ -265,7 +268,7 @@ fn disk_usage(space: DiskSpace, p: &Palette) -> Div {
                 .h(px(3.0))
                 .w_full()
                 .rounded_full()
-                .bg(white_alpha(0.08))
+                .bg(p.ink(0.08))
                 .child(div().h_full().w(relative(used)).rounded_full().bg(fill)),
         )
         .child(
@@ -339,6 +342,8 @@ impl Workspace {
         let focus = l.read(cx).focus.clone();
         window.focus(&focus, cx);
         let check = settings.check_updates;
+        cx.observe_window_appearance(window, Self::follow_appearance)
+            .detach();
         cx.observe_window_bounds(window, |this, window, cx| {
             let last = this.settings.window.clone();
             this.settings.window = crate::window_place::place_of(window, cx).or(last);
@@ -397,7 +402,11 @@ impl Workspace {
             palette: None,
             settings,
             settings_open: None,
+            theme_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             settings_scroll: Default::default(),
+            settings_section: oryn_core::settings_sections::Section::Look,
+            settings_search: None,
+            settings_rows: Vec::new(),
             tool: None,
             quick: None,
             placeholder_for: SharedString::default(),
@@ -792,9 +801,15 @@ impl Workspace {
             .map(|t| t.tray + 1)
             .unwrap_or(1)
             % TRAYS.len();
-        cx.set_global(OrynTheme { tray: next });
+        cx.update_global::<OrynTheme, _>(|t, _| t.tray = next);
         cx.refresh_windows();
         self.persist(cx);
+    }
+
+    pub(crate) fn follow_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dark = crate::theme::is_dark_appearance(window.appearance());
+        cx.update_global::<OrynTheme, _>(|t, _| t.system_dark = dark);
+        cx.refresh_windows();
     }
 
     pub(super) fn persist(&mut self, cx: &mut Context<Self>) {
@@ -804,6 +819,10 @@ impl Workspace {
         s.sidebar = self.sidebar;
         s.preview_panel = self.preview_panel;
         s.tray = cx.try_global::<OrynTheme>().map(|t| t.tray).unwrap_or(0);
+        s.theme = cx
+            .try_global::<OrynTheme>()
+            .map(|t| t.choice)
+            .unwrap_or_default();
         s.save();
     }
 
@@ -862,7 +881,7 @@ impl Workspace {
             .mt(px(10.0))
             .rounded(px(6.0))
             .cursor_pointer()
-            .hover(|s| s.bg(white_alpha(0.03)))
+            .hover(|s| s.bg(p.ink(0.03)))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(key, cx)))
             .child(
                 div()
@@ -890,7 +909,7 @@ impl Workspace {
                         .rounded(px(4.0))
                         .text_size(px(14.0))
                         .text_color(p.text_muted)
-                        .hover(|s| s.bg(white_alpha(0.08)).text_color(p.text_strong))
+                        .hover(|s| s.bg(p.ink(0.08)).text_color(p.text_strong))
                         .on_click(cx.listener(move |this, _, w, cx| {
                             cx.stop_propagation();
                             hook(this, w, cx)
@@ -947,8 +966,8 @@ impl Workspace {
             } else {
                 p.text_sidebar
             })
-            .when(selected, |d| d.bg(white_alpha(0.08)))
-            .when(!selected, |d| d.hover(|s| s.bg(white_alpha(0.05))))
+            .when(selected, |d| d.bg(p.ink(0.08)))
+            .when(!selected, |d| d.hover(|s| s.bg(p.ink(0.05))))
             .cursor_pointer()
             .child(lead)
             .child(text)
@@ -999,7 +1018,7 @@ impl Workspace {
                             .justify_center()
                             .size(px(18.0))
                             .rounded(px(4.0))
-                            .hover(|s| s.bg(white_alpha(0.1)))
+                            .hover(|s| s.bg(p.ink(0.1)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.eject_mount(eject_for.clone(), cx)
@@ -1096,7 +1115,7 @@ impl Workspace {
                         .text_color(p.text_muted)
                         .opacity(0.0)
                         .group_hover(group, |s| s.opacity(1.0))
-                        .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
+                        .hover(|s| s.bg(p.ink(0.1)).text_color(p.text_strong))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.remove_favorite(&gone, cx);
@@ -1151,7 +1170,7 @@ impl Workspace {
                         .text_color(p.text_muted)
                         .opacity(0.0)
                         .group_hover(rename_group, |s| s.opacity(1.0))
-                        .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
+                        .hover(|s| s.bg(p.ink(0.1)).text_color(p.text_strong))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.open_rename_bookmark(i, window, cx)
@@ -1173,7 +1192,7 @@ impl Workspace {
                         .text_color(p.text_muted)
                         .opacity(0.0)
                         .group_hover(remove_group, |s| s.opacity(1.0))
-                        .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
+                        .hover(|s| s.bg(p.ink(0.1)).text_color(p.text_strong))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.remove_bookmark(i, cx);
@@ -1293,11 +1312,11 @@ impl Workspace {
                             .justify_center()
                             .size(px(28.0))
                             .rounded(px(6.0))
-                            .bg(white_alpha(0.04))
+                            .bg(p.ink(0.04))
                             .border_1()
-                            .border_color(white_alpha(0.06))
+                            .border_color(p.ink(0.06))
                             .cursor_pointer()
-                            .hover(|s| s.bg(white_alpha(0.1)))
+                            .hover(|s| s.bg(p.ink(0.1)))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 this.toggle_sidebar(&ToggleSidebar, w, cx)
                             }))
@@ -1454,9 +1473,9 @@ impl Workspace {
                 20.0
             }))
             .rounded_full()
-            .bg(white_alpha(0.08))
+            .bg(p.ink(0.08))
             .border_1()
-            .border_color(white_alpha(0.14))
+            .border_color(p.ink(0.14))
             .shadow(vec![
                 BoxShadow {
                     color: black_alpha(0.45),
@@ -1477,7 +1496,7 @@ impl Workspace {
                 div()
                     .text_size(px(11.0))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(white_alpha(0.92))
+                    .text_color(p.ink(0.92))
                     .child("O r y n"),
             )
     }
@@ -1507,9 +1526,9 @@ impl Workspace {
                 d.bg(p.accent_soft).border_color(with_alpha(p.accent, 0.4))
             })
             .when(!active, |d| {
-                d.bg(white_alpha(0.06))
+                d.bg(p.ink(0.06))
                     .border_color(p.control_border)
-                    .hover(|s| s.bg(white_alpha(0.12)))
+                    .hover(|s| s.bg(p.ink(0.12)))
             })
             .child(oryn_icon(
                 name,
@@ -1560,9 +1579,9 @@ impl Workspace {
                                 .justify_center()
                                 .size(px(28.0))
                                 .rounded(px(6.0))
-                                .bg(white_alpha(0.04))
+                                .bg(p.ink(0.04))
                                 .border_1()
-                                .border_color(white_alpha(0.06))
+                                .border_color(p.ink(0.06))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, w, cx| {
                                     this.toggle_sidebar(&ToggleSidebar, w, cx)
@@ -1689,13 +1708,7 @@ impl Workspace {
                         .flex()
                         .items_center()
                         .gap(px(2.0))
-                        .child(
-                            div()
-                                .w(px(1.0))
-                                .h(px(20.0))
-                                .mr(px(6.0))
-                                .bg(white_alpha(0.1)),
-                        )
+                        .child(div().w(px(1.0)).h(px(20.0)).mr(px(6.0)).bg(p.ink(0.1)))
                         .child(self.caption("win-min", WindowControlArea::Min, cx))
                         .child(self.caption("win-max", WindowControlArea::Max, cx))
                         .child(self.caption("win-close", WindowControlArea::Close, cx)),
@@ -1717,7 +1730,11 @@ impl Workspace {
                 None => pane.title(),
             };
             let full = pane.path.display().to_string();
-            let fg = if active { p.text_strong } else { hex(0xa0a0a5) };
+            let fg = if active {
+                p.text_strong
+            } else {
+                p.tab_inactive
+            };
             div()
                 .id(("tab", ix))
                 .debug_selector(move || {
@@ -1748,10 +1765,10 @@ impl Workspace {
                         .font_weight(FontWeight::SEMIBOLD)
                 })
                 .when(!active, |d| {
-                    d.bg(white_alpha(0.05))
+                    d.bg(p.ink(0.05))
                         .border_color(p.control_border)
                         .font_weight(FontWeight::MEDIUM)
-                        .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
+                        .hover(|s| s.bg(p.ink(0.1)).text_color(p.text_strong))
                 })
                 .on_click(cx.listener(move |this, _, w, cx| this.select_tab(side, ix, w, cx)))
                 .on_aux_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
@@ -1820,9 +1837,9 @@ impl Workspace {
             .rounded(px(6.0))
             .cursor_pointer()
             .tooltip(tip(aria))
-            .when(active, |d| d.bg(white_alpha(0.1)))
+            .when(active, |d| d.bg(p.ink(0.1)))
             .when(!active, |d| {
-                d.hover(|s| s.bg(white_alpha(0.09)).text_color(p.text_strong))
+                d.hover(|s| s.bg(p.ink(0.09)).text_color(p.text_strong))
             })
             .child(oryn_icon(
                 name,
@@ -2019,7 +2036,7 @@ impl Workspace {
                         .when(!is_last, |d| d.text_color(p.text_crumb))
                         .whitespace_nowrap()
                         .cursor_pointer()
-                        .hover(|s| s.bg(white_alpha(0.08)).text_color(p.text_strong))
+                        .hover(|s| s.bg(p.ink(0.08)).text_color(p.text_strong))
                         .when(!is_last, |d| {
                             d.on_drag_move::<DragItem>(cx.listener(
                                 move |this, ev: &DragMoveEvent<DragItem>, _, cx| {
@@ -2056,7 +2073,7 @@ impl Workspace {
                     .h(px(30.0))
                     .px(px(12.0))
                     .rounded_full()
-                    .bg(white_alpha(0.04))
+                    .bg(p.ink(0.04))
                     .border_1()
                     .border_color(p.card_border)
                     .overflow_hidden()
@@ -2075,11 +2092,11 @@ impl Workspace {
                             .size(px(22.0))
                             .rounded(px(4.0))
                             .cursor_pointer()
-                            .hover(|s| s.bg(white_alpha(0.08)))
+                            .hover(|s| s.bg(p.ink(0.08)))
                             .on_click(
                                 cx.listener(|this, _, w, cx| this.go_to_path(&GoToPath, w, cx)),
                             )
-                            .child(oryn_icon("rename", 12.0, hex(0x78787c))),
+                            .child(oryn_icon("rename", 12.0, p.icon_dim)),
                     ),
             )
             .child(
@@ -2127,7 +2144,7 @@ impl Workspace {
                                 .text_size(px(13.0))
                                 .text_color(p.text_muted)
                                 .cursor_pointer()
-                                .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
+                                .hover(|s| s.bg(p.ink(0.1)).text_color(p.text_strong))
                                 .on_click(cx.listener(|this, _, w, cx| this.clear_filter(w, cx)))
                                 .child("\u{00d7}"),
                         )
@@ -2189,14 +2206,14 @@ impl Workspace {
                     .px(px(10.0))
                     .py(px(2.0))
                     .rounded(px(12.0))
-                    .bg(white_alpha(0.06))
+                    .bg(p.ink(0.06))
                     .border_1()
                     .border_color(p.control_border)
                     .text_size(px(11.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text_sidebar)
                     .cursor_pointer()
-                    .hover(|s| s.bg(white_alpha(0.12)).text_color(p.text_strong))
+                    .hover(|s| s.bg(p.ink(0.12)).text_color(p.text_strong))
                     .on_click(
                         cx.listener(|this, _, w, cx| this.toggle_terminal(&ToggleTerminal, w, cx)),
                     )

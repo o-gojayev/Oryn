@@ -42,7 +42,9 @@ fn start_dir(arg: Option<String>) -> PathBuf {
 
 pub(crate) fn install_globals(cx: &mut App, tray: usize) {
     gpui_kit::init(cx);
-    cx.set_global(OrynTheme { tray });
+    let system_dark = crate::theme::is_dark_appearance(cx.window_appearance());
+    let choice = oryn_core::settings::Settings::load().theme;
+    cx.set_global(OrynTheme::new(tray, choice, system_dark));
     cx.set_global(TagStyles(oryn_core::tools::tag_defs::TagDefs::load()));
     actions::bind_keys(cx);
 }

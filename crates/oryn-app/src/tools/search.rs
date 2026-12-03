@@ -204,7 +204,7 @@ impl SearchTool {
             .gap(px(10.0))
             .cursor_pointer()
             .when(on, |d| d.bg(with_alpha(p.accent, 0.22)))
-            .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.04))))
+            .when(!on, |d| d.hover(|s| s.bg(p.ink(0.04))))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 this.selected = ix;
                 if ev.click_count() > 1 {

@@ -195,6 +195,7 @@ fn the_settings_toggle_turns_automatic_measuring_on(cx: &mut TestAppContext) {
     let (window, ws) = open(cx, &a, &b);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1400.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     click(cx, window, "settings-folder-sizes");
     click(cx, window, "btn-settings-done");
     assert!(

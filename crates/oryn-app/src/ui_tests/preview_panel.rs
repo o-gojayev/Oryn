@@ -90,6 +90,7 @@ fn the_settings_toggle_turns_the_panel_on_and_off(cx: &mut TestAppContext) {
     let (window, _ws) = open(cx, &a, &b);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1600.0)));
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-window");
     click(cx, window, "settings-preview");
     let saved = std::fs::read_to_string(data_dir().join("settings.json")).unwrap();
     assert!(saved.contains(r#""previewPanel": true"#));

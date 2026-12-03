@@ -176,6 +176,7 @@ impl CompareTool {
         });
         div()
             .id(("cmp", ix))
+            .debug_selector(move || format!("cmp-{ix}"))
             .w_full()
             .h(px(28.0))
             .px(px(12.0))
@@ -183,7 +184,7 @@ impl CompareTool {
             .items_center()
             .gap(px(8.0))
             .text_size(px(12.5))
-            .hover(|s| s.bg(white_alpha(0.04)))
+            .hover(|s| s.bg(p.ink(0.04)))
             .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
                 if ev.click_count() > 1
                     && let Some(p) = &reveal

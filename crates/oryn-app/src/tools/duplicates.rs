@@ -194,6 +194,7 @@ impl DuplicatesTool {
                     .unwrap_or_default();
                 div()
                     .id(("dup-f", ix))
+                    .debug_selector(move || format!("dup-{ix}"))
                     .w_full()
                     .h(px(30.0))
                     .px(px(12.0))
@@ -202,7 +203,7 @@ impl DuplicatesTool {
                     .gap(px(10.0))
                     .text_size(px(12.5))
                     .cursor_pointer()
-                    .hover(|s| s.bg(white_alpha(0.04)))
+                    .hover(|s| s.bg(p.ink(0.04)))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         if ev.click_count() > 1 {
                             cx.emit(ToolEvent::Reveal(reveal.clone()));
@@ -213,6 +214,7 @@ impl DuplicatesTool {
                     }))
                     .child(
                         div()
+                            .debug_selector(move || format!("dup-box-{ix}"))
                             .size(px(14.0))
                             .flex_none()
                             .rounded(px(3.0))
@@ -227,7 +229,7 @@ impl DuplicatesTool {
                                     .text_color(hex(0xffffff))
                                     .child("\u{2713}")
                             })
-                            .when(!on, |d| d.border_color(white_alpha(0.3))),
+                            .when(!on, |d| d.border_color(p.ink(0.3))),
                     )
                     .child(file_icon(&f.name, false, false, p))
                     .child(
@@ -309,6 +311,7 @@ impl Render for DuplicatesTool {
                             Tone::Primary,
                             &p,
                         )
+                        .debug_selector(|| "dup-scan".into())
                         .on_click(cx.listener(|this, _, _, cx| this.scan(cx))),
                     ),
             )

@@ -239,7 +239,7 @@ impl GitTool {
             .cursor_pointer()
             .rounded(px(5.0))
             .when(on, |d| d.bg(with_alpha(p.accent, 0.22)))
-            .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.04))))
+            .when(!on, |d| d.hover(|s| s.bg(p.ink(0.04))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected = Some(p2.clone());
                 this.load_diff(cx);
@@ -281,7 +281,7 @@ impl GitTool {
                         .group_hover("change", |s| s.visible())
                         .text_size(px(11.0))
                         .text_color(p.text_muted)
-                        .hover(|s| s.text_color(hex(0xff6961)))
+                        .hover(|s| s.text_color(p.tone(0xff6961)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.discard(change.clone(), cx)
@@ -296,7 +296,7 @@ impl GitTool {
                     .rounded(px(4.0))
                     .text_size(px(14.0))
                     .text_color(p.text_muted)
-                    .hover(|s| s.bg(white_alpha(0.1)).text_color(p.text_strong))
+                    .hover(|s| s.bg(p.ink(0.1)).text_color(p.text_strong))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if staged {
@@ -382,19 +382,20 @@ impl GitTool {
                 .id("git-log")
                 .size_full()
                 .overflow_y_scroll()
-                .children(log.iter().map(|c| {
+                .children(log.iter().enumerate().map(|(ix, c)| {
                     div()
+                        .debug_selector(move || format!("git-log-{ix}"))
                         .flex()
                         .gap(px(10.0))
                         .px(px(12.0))
                         .py(px(6.0))
                         .border_b_1()
-                        .border_color(white_alpha(0.05))
+                        .border_color(p.ink(0.05))
                         .text_size(px(12.0))
                         .child(
                             div()
                                 .font_family(mono_font())
-                                .text_color(p.accent)
+                                .text_color(p.accent_text)
                                 .child(c.hash.clone()),
                         )
                         .child(
@@ -437,8 +438,12 @@ pub(crate) fn diff_view(lines: &[DiffLine], id: &'static str, p: &Palette) -> An
         .text_size(px(12.0))
         .children(lines.iter().take(DIFF_LIMIT).map(|l| {
             let (bg, fg, sign) = match l.kind {
-                LineKind::Added => (with_alpha(hex(0x34c759), 0.14), hex(0xc8f7d2), "+"),
-                LineKind::Removed => (with_alpha(hex(0xff453a), 0.14), hex(0xffc9c5), "\u{2212}"),
+                LineKind::Added => (with_alpha(p.tone(0x34c759), 0.14), p.tone(0xc8f7d2), "+"),
+                LineKind::Removed => (
+                    with_alpha(hex(0xff453a), 0.14),
+                    p.tone(0xffc9c5),
+                    "\u{2212}",
+                ),
                 LineKind::Hunk => (with_alpha(p.accent, 0.12), p.accent, ""),
                 LineKind::Meta => (transparent_black(), p.text_dim, ""),
                 LineKind::Context => (transparent_black(), p.text, " "),
@@ -603,6 +608,7 @@ impl Render for GitTool {
                             Tone::Plain,
                             &p,
                         )
+                        .debug_selector(|| "git-history".into())
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx))),
                     ),
             )
@@ -664,7 +670,7 @@ impl Render for GitTool {
                                     .gap(px(6.0))
                                     .p(px(8.0))
                                     .border_t_1()
-                                    .border_color(white_alpha(0.08))
+                                    .border_color(p.ink(0.08))
                                     .child(field(&self.message, &p))
                                     .child(
                                         button("git-commit", "Commit", Tone::Primary, &p)

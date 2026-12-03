@@ -2,6 +2,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::no_replace::rename_to_free_name;
 use crate::ui::rename::{numbered_name, split_name};
 use crate::undo::Change;
 
@@ -98,7 +99,7 @@ pub fn group_into_folder(dir: &Path, sources: &[PathBuf]) -> Result<Grouped, Str
     let mut moved: Vec<(&PathBuf, PathBuf)> = Vec::new();
     for (source, file) in sources.iter().zip(&names) {
         let to = folder.join(file);
-        if let Err(e) = fs::rename(source, &to) {
+        if let Err(e) = rename_to_free_name(source, &to) {
             let note = undo_moves(&moved, &folder);
             return Err(format!("Could not move \u{201c}{file}\u{201d}: {e}{note}"));
         }
@@ -334,5 +335,25 @@ mod tests {
         fs::create_dir(&folder).unwrap();
         assert_eq!(undo_moves(&[], &folder), "");
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn items_whose_names_differ_only_in_case_never_replace_each_other() {
+        let t = tempfile::tempdir().unwrap();
+        let (a, b) = (t.path().join("one/a.txt"), t.path().join("two/A.TXT"));
+        fs::create_dir_all(a.parent().unwrap()).unwrap();
+        fs::create_dir_all(b.parent().unwrap()).unwrap();
+        fs::write(&a, "first").unwrap();
+        fs::write(&b, "second").unwrap();
+        let grouped = group_into_folder(t.path(), &[a.clone(), b.clone()]);
+        assert_eq!(grouped.is_err(), a.exists() && b.exists());
+        let texts: Vec<String> = walkdir::WalkDir::new(t.path())
+            .into_iter()
+            .flatten()
+            .filter(|e| e.file_type().is_file())
+            .map(|e| fs::read_to_string(e.path()).unwrap())
+            .collect();
+        assert!(texts.contains(&"first".to_string()), "{texts:?}");
+        assert!(texts.contains(&"second".to_string()), "{texts:?}");
     }
 }

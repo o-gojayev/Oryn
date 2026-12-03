@@ -1,4 +1,3 @@
-use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
@@ -116,19 +115,9 @@ pub fn buffer_looks_binary(buf: &[u8]) -> bool {
         .any(|&c| c == 0 || (c < 8 && c != 9 && c != 10 && c != 13))
 }
 
-pub fn sort_rows(mut v: Vec<Value>) -> Vec<Value> {
-    v.sort_by(|a, b| {
-        let ra = a.get("rel").and_then(|x| x.as_str()).unwrap_or("");
-        let rb = b.get("rel").and_then(|x| x.as_str()).unwrap_or("");
-        ra.cmp(rb)
-    });
-    v
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     use tempfile::tempdir;
 
     #[test]
@@ -136,19 +125,6 @@ mod tests {
         assert!(!buffer_looks_binary(b"Hello world\nThis is plain text"));
         assert!(buffer_looks_binary(b"Hello\x00World"));
         assert!(buffer_looks_binary(&[1, 2, 3, 4]));
-    }
-
-    #[test]
-    fn test_sort_rows() {
-        let rows = vec![
-            json!({"rel": "z.txt"}),
-            json!({"rel": "a.txt"}),
-            json!({"rel": "m.txt"}),
-        ];
-        let sorted = sort_rows(rows);
-        assert_eq!(sorted[0]["rel"], "a.txt");
-        assert_eq!(sorted[1]["rel"], "m.txt");
-        assert_eq!(sorted[2]["rel"], "z.txt");
     }
 
     #[test]

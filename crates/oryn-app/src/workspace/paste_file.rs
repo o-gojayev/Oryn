@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use gpui_kit::*;
 use oryn_core::batch::BatchKind;
-use oryn_core::file_clipboard;
+use oryn_core::file_clipboard::{self, Effect};
 use oryn_core::paste_file::{Pasted, write};
 use oryn_core::undo::Change;
 
@@ -68,6 +68,18 @@ pub(super) fn cut_holding(
         .then_some(files)
 }
 
+fn left_of_cut(now: &[PathBuf], cut: &[PathBuf], moved: &HashSet<PathBuf>) -> Option<Vec<PathBuf>> {
+    if !now.iter().all(|p| cut.contains(p)) {
+        return None;
+    }
+    let mut rest = now.to_vec();
+    rest.retain(|p| !moved.contains(p));
+    if file_clipboard::all_gone(&rest) {
+        rest.clear();
+    }
+    (rest != now).then_some(rest)
+}
+
 pub(super) fn has_content(item: Option<&ClipboardItem>) -> bool {
     item.is_some_and(|i| files_of(i).is_some() || content_of(i).is_some())
 }
@@ -92,24 +104,21 @@ impl Workspace {
         moved: &HashSet<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let rest: Vec<PathBuf> = cut
-            .iter()
-            .filter(|p| !moved.contains(*p))
-            .cloned()
-            .collect();
-        if !rest.is_empty() && !file_clipboard::all_gone(&rest) {
-            return;
-        }
-        if let Some((BatchKind::Move, own)) = &self.clipboard
-            && own == cut
-        {
-            self.clipboard = None;
-        }
         let item = cx.read_from_clipboard();
-        if item.as_ref().and_then(files_of).as_deref() == Some(cut)
-            && file_clipboard::cut().as_deref() == Some(cut)
+        let shown = file_clipboard::cut()
+            .filter(|files| item.as_ref().and_then(files_of).as_ref() == Some(files));
+        if let Some((BatchKind::Move, own)) = &self.clipboard
+            && let Some(rest) = left_of_cut(own, cut, moved)
         {
+            let text = item.and_then(|i| i.text());
+            if !rest.is_empty() && text == Some(paths_text(own)) {
+                cx.write_to_clipboard(ClipboardItem::new_string(paths_text(&rest)));
+            }
+            self.clipboard = (!rest.is_empty()).then_some((BatchKind::Move, rest));
+        }
+        if let Some(rest) = shown.and_then(|files| left_of_cut(&files, cut, moved)) {
             file_clipboard::clear();
+            let _ = file_clipboard::publish(&rest, Effect::Move, &paths_text(&rest));
         }
     }
 

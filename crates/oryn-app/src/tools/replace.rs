@@ -197,7 +197,7 @@ impl Render for ReplaceTool {
                 .gap(px(4.0))
                 .p(px(10.0))
                 .border_b_1()
-                .border_color(white_alpha(0.06))
+                .border_color(p.ink(0.06))
                 .when(!on, |d| d.opacity(0.45))
                 .child(
                     div()
@@ -229,7 +229,7 @@ impl Render for ReplaceTool {
                                         .text_color(p.on_accent)
                                         .child("\u{2713}")
                                 })
-                                .when(!on, |d| d.border_color(white_alpha(0.3))),
+                                .when(!on, |d| d.border_color(p.ink(0.3))),
                         )
                         .child(file_icon(&name, false, false, &p))
                         .child(
@@ -264,13 +264,13 @@ impl Render for ReplaceTool {
                         .child(
                             div()
                                 .truncate()
-                                .text_color(hex(0xffc9c5))
+                                .text_color(p.tone(0xffc9c5))
                                 .child(format!("{line:>4} \u{2212} {before}")),
                         )
                         .child(
                             div()
                                 .truncate()
-                                .text_color(hex(0xc8f7d2))
+                                .text_color(p.tone(0xc8f7d2))
                                 .child(format!("{line:>4} + {after}")),
                         )
                 }))

@@ -8,6 +8,15 @@ use std::path::{Path, PathBuf};
 pub const UI_SCALES: [u16; 6] = [80, 90, 100, 110, 125, 150];
 pub const DEFAULT_UI_SCALE: u16 = 100;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    Light,
+    #[default]
+    Dark,
+    System,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowPlace {
     pub x: i32,
@@ -41,6 +50,7 @@ pub struct Settings {
     pub editor: String,
     pub open_with: Vec<String>,
     pub ui_scale: u16,
+    pub theme: ThemeChoice,
     pub type_chips: bool,
     pub show_dimensions: bool,
     pub show_length: bool,
@@ -71,6 +81,7 @@ impl Default for Settings {
             editor: String::new(),
             open_with: Vec::new(),
             ui_scale: DEFAULT_UI_SCALE,
+            theme: ThemeChoice::Dark,
             type_chips: true,
             show_dimensions: false,
             show_length: false,
@@ -400,5 +411,34 @@ mod tests {
             .unwrap()
             .contains(r#""previewPanel": true"#));
         assert_eq!(Settings::load_from(&path), on);
+    }
+
+    #[test]
+    fn the_theme_is_dark_until_chosen_and_each_choice_survives_a_save() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        assert_eq!(Settings::default().theme, ThemeChoice::Dark);
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).theme, ThemeChoice::Dark);
+        for choice in [ThemeChoice::Light, ThemeChoice::Dark, ThemeChoice::System] {
+            let s = Settings {
+                theme: choice,
+                ..Default::default()
+            };
+            s.save_to(&path).unwrap();
+            assert_eq!(Settings::load_from(&path).theme, choice);
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""theme": "system""#));
+    }
+
+    #[test]
+    fn an_unknown_theme_resets_only_the_theme() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, r#"{"theme": "purple", "showLength": true}"#).unwrap();
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.theme, ThemeChoice::Dark);
+        assert!(loaded.show_length);
     }
 }

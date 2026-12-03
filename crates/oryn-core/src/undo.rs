@@ -2,6 +2,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::HashSet;
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,6 +18,14 @@ use crate::set_date;
 use crate::ui::rename::{apply_plan_with, Mover, Planned};
 
 const LIMIT: usize = 200;
+const KEEP_LIMIT: u64 = 8 * 1024 * 1024;
+const KEEP_BUDGET: u64 = 64 * 1024 * 1024;
+
+type Dropper<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
+
+fn remove_for_good(path: &Path) -> Result<(), String> {
+    remove(path, false)
+}
 
 pub fn stamp(path: &Path) -> Option<u64> {
     path.symlink_metadata().ok()?;
@@ -266,6 +275,99 @@ fn remove(path: &Path, use_trash: bool) -> Result<(), String> {
     delete_path(&path.to_string_lossy(), use_trash, None).map_err(|e| e.to_string())
 }
 
+fn expect_original(src: &Path) -> Result<(), String> {
+    if src.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    Err(format!(
+        "The original \u{201c}{}\u{201d} is gone, so the copy was kept. Nothing was changed.",
+        name_of(src)
+    ))
+}
+
+fn keep_content(path: &Path) -> Option<Vec<u8>> {
+    if fs::metadata(path).ok()?.len() > KEEP_LIMIT {
+        return None;
+    }
+    fs::read(path).ok()
+}
+
+fn not_kept(path: &Path) -> String {
+    format!(
+        "\u{201c}{}\u{201d} could not be kept, so it cannot be made again. Nothing was changed.",
+        name_of(path)
+    )
+}
+
+fn could_not(verb: &str, path: &Path, e: impl std::fmt::Display) -> String {
+    format!("Could not {verb} \u{201c}{}\u{201d}: {e}.", name_of(path))
+}
+
+fn make_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    make_file_with(path, |file| file.write_all(bytes))
+}
+
+fn make_file_with(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<(), String> {
+    let mut file = fs::File::create_new(path).map_err(|e| could_not("create", path, e))?;
+    match write(&mut file) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            drop(file);
+            match fs::remove_file(path) {
+                Ok(()) => Err(format!(
+                    "{} The partial file was removed.",
+                    could_not("write", path, e)
+                )),
+                Err(r) => Err(format!(
+                    "{} The partial file could not be removed: {r}.",
+                    could_not("write", path, e)
+                )),
+            }
+        }
+    }
+}
+
+fn hidden_name(name: &str, n: u32) -> String {
+    let head = format!(".oryn-undo-{}-{n}-", std::process::id());
+    let mut tail = String::new();
+    for c in name.chars() {
+        if head.len() + tail.len() + c.len_utf8() > 255 {
+            break;
+        }
+        tail.push(c);
+    }
+    format!("{head}{tail}")
+}
+
+fn park(path: &Path) -> Result<PathBuf, String> {
+    let name = name_of(path);
+    let mut n = 0;
+    loop {
+        let to = path.with_file_name(hidden_name(&name, n));
+        match rename_to_free_name(path, &to) {
+            Ok(()) => return Ok(to),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(could_not("set aside", path, e)),
+        }
+    }
+}
+
+fn removal_failed(home: &Path, hidden: &Path, e: &str, back: &std::io::Result<()>) -> String {
+    let name = name_of(home);
+    match back {
+        Ok(()) => format!(
+            "Could not remove \u{201c}{name}\u{201d}: {e}. It was put back under its own name."
+        ),
+        Err(r) => format!(
+            "Could not remove \u{201c}{name}\u{201d}: {e}. It could not be put back: {r}. It is still at \u{201c}{}\u{201d}.",
+            name_of(hidden)
+        ),
+    }
+}
+
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
@@ -341,11 +443,14 @@ pub enum Change {
         dst: PathBuf,
         src_stamp: u64,
         dst_stamp: u64,
+        parked: Option<PathBuf>,
     },
     Created {
         path: PathBuf,
         folder: bool,
         stamp: u64,
+        content: Option<Vec<u8>>,
+        parked: Option<PathBuf>,
     },
     Linked {
         target: PathBuf,
@@ -419,15 +524,19 @@ impl Change {
             dst: dst.to_path_buf(),
             src_stamp,
             dst_stamp,
+            parked: None,
         })
     }
 
     pub fn created(path: &Path, folder: bool) -> Option<Change> {
         let stamp = stamp(path)?;
+        let content = if folder { None } else { keep_content(path) };
         Some(Change::Created {
             path: path.to_path_buf(),
             folder,
             stamp,
+            content,
+            parked: None,
         })
     }
 
@@ -496,7 +605,15 @@ impl Change {
                 let leaving: Vec<&str> = starts.iter().map(String::as_str).collect();
                 expect_all_free(dir, &olds, &leaving)
             }
-            Change::Copied { dst, dst_stamp, .. } => expect_stamp(dst, *dst_stamp),
+            Change::Copied {
+                src,
+                dst,
+                dst_stamp,
+                ..
+            } => {
+                expect_original(src)?;
+                expect_stamp(dst, *dst_stamp)
+            }
             Change::Created { path, stamp, .. } => expect_stamp(path, *stamp),
             Change::Linked { link, stamp, .. } => expect_stamp(link, *stamp),
             #[cfg(not(target_os = "macos"))]
@@ -530,8 +647,8 @@ impl Change {
                     *now = stamp(&dir.join(old)).unwrap_or_default();
                 }
             }
-            Change::Copied { dst, .. } => remove(dst, false)?,
-            Change::Created { path, .. } => remove(path, false)?,
+            Change::Copied { dst, parked, .. } => *parked = Some(park(dst)?),
+            Change::Created { path, parked, .. } => *parked = Some(park(path)?),
             Change::Linked { link, .. } => remove_link(link).map_err(|e| e.to_string())?,
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, since, .. } => trash_restore(path, *since)?,
@@ -543,12 +660,80 @@ impl Change {
         Ok(())
     }
 
-    fn restamp(&mut self) {
-        if let Change::Created {
-            path, stamp: old, ..
+    fn kept_len(&self) -> u64 {
+        match self {
+            Change::Created {
+                content: Some(bytes),
+                ..
+            } => bytes.len() as u64,
+            _ => 0,
+        }
+    }
+
+    fn drop_kept(&mut self) -> u64 {
+        match self {
+            Change::Created { content, .. } => content.take().map_or(0, |b| b.len() as u64),
+            _ => 0,
+        }
+    }
+
+    fn discard_parked(&mut self, remove_it: Dropper<'_>) -> Result<(), String> {
+        if let Change::Copied {
+            dst: home, parked, ..
+        }
+        | Change::Created {
+            path: home, parked, ..
         } = self
         {
-            *old = stamp(path).unwrap_or(*old);
+            if let Some(hidden) = parked.clone() {
+                if let Err(e) = remove_it(&hidden) {
+                    let back = rename_to_free_name(&hidden, &*home);
+                    if back.is_ok() {
+                        *parked = None;
+                    }
+                    return Err(removal_failed(home, &hidden, &e, &back));
+                }
+                *parked = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn discard_rollback(&mut self, remove_it: Dropper<'_>) -> Result<(), String> {
+        if let Change::Copied { parked, .. } | Change::Created { parked, .. } = self {
+            if let Some(hidden) = parked.clone() {
+                remove_it(&hidden).map_err(|e| {
+                    format!(
+                        "Could not remove the temporary file \u{201c}{}\u{201d}: {e}. It is kept there until the next Redo.",
+                        name_of(&hidden)
+                    )
+                })?;
+                *parked = None;
+            }
+        }
+        Ok(())
+    }
+
+    fn is_parked(&self) -> bool {
+        matches!(
+            self,
+            Change::Copied {
+                parked: Some(_),
+                ..
+            } | Change::Created {
+                parked: Some(_),
+                ..
+            }
+        )
+    }
+
+    fn restamp(&mut self) {
+        match self {
+            Change::Created {
+                path, stamp: old, ..
+            } => *old = stamp(path).unwrap_or(*old),
+            Change::Copied { dst, dst_stamp, .. } => *dst_stamp = stamp(dst).unwrap_or(*dst_stamp),
+            _ => {}
         }
     }
 
@@ -577,7 +762,18 @@ impl Change {
                 expect_stamp(src, *src_stamp)?;
                 expect_free(dst)
             }
-            Change::Created { path, .. } => expect_free(path),
+            Change::Created {
+                path,
+                folder,
+                content,
+                ..
+            } => {
+                expect_free(path)?;
+                match content {
+                    None if !*folder => Err(not_kept(path)),
+                    _ => Ok(()),
+                }
+            }
             Change::Linked { link, .. } => expect_free(link),
             #[cfg(not(target_os = "macos"))]
             Change::Trashed { path, stamp, .. } => expect_stamp(path, *stamp),
@@ -611,20 +807,33 @@ impl Change {
                 src,
                 dst,
                 dst_stamp,
+                parked,
                 ..
             } => {
-                copy_to(src, dst)?;
-                *dst_stamp = stamp_now(dst)?;
+                if let Some(from) = parked.as_deref() {
+                    rename_to_free_name(from, &*dst).map_err(|e| could_not("put back", dst, e))?;
+                    *parked = None;
+                } else {
+                    copy_to(src, dst)?;
+                    *dst_stamp = stamp_now(dst)?;
+                }
             }
             Change::Created {
                 path,
                 folder,
                 stamp,
+                content,
+                parked,
             } => {
-                if *folder {
+                if let Some(from) = parked.as_deref() {
+                    rename_to_free_name(from, &*path)
+                        .map_err(|e| could_not("put back", path, e))?;
+                    *parked = None;
+                } else if *folder {
                     fs::create_dir(&*path).map_err(|e| e.to_string())?;
                 } else {
-                    fs::File::create_new(&*path).map_err(|e| e.to_string())?;
+                    let bytes = content.as_deref().ok_or_else(|| not_kept(path))?;
+                    make_file(path, bytes)?;
                 }
                 *stamp = stamp_now(path)?;
             }
@@ -682,19 +891,54 @@ fn apply(changes: &mut [Change], undo: bool, mv: Mover<'_>) -> Result<(), String
     Ok(())
 }
 
+fn split_undone(
+    changes: Vec<Change>,
+    remove_it: Dropper<'_>,
+) -> (Vec<Change>, Vec<Change>, Vec<String>) {
+    let (mut undone, mut kept, mut errors) = (Vec::new(), Vec::new(), Vec::new());
+    for mut change in changes {
+        match change.discard_parked(remove_it) {
+            Ok(()) => undone.push(change),
+            Err(e) => {
+                errors.push(e);
+                if !change.is_parked() {
+                    change.restamp();
+                    kept.push(change);
+                }
+            }
+        }
+    }
+    (undone, kept, errors)
+}
+
 #[derive(Clone, Debug)]
 struct Entry {
     label: String,
     changes: Vec<Change>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Journal {
     done: Vec<Entry>,
     undone: Vec<Entry>,
+    budget: u64,
+}
+
+impl Default for Journal {
+    fn default() -> Self {
+        Self::with_budget(KEEP_BUDGET)
+    }
 }
 
 impl Journal {
+    pub fn with_budget(budget: u64) -> Self {
+        Journal {
+            done: Vec::new(),
+            undone: Vec::new(),
+            budget,
+        }
+    }
+
     pub fn record(&mut self, label: impl Into<String>, changes: Vec<Change>) {
         if changes.is_empty() {
             return;
@@ -707,6 +951,22 @@ impl Journal {
             self.done.remove(0);
         }
         self.undone.clear();
+        self.keep_within_budget();
+    }
+
+    fn keep_within_budget(&mut self) {
+        let mut kept: u64 = self
+            .done
+            .iter()
+            .flat_map(|e| &e.changes)
+            .map(Change::kept_len)
+            .sum();
+        for change in self.done.iter_mut().flat_map(|e| e.changes.iter_mut()) {
+            if kept <= self.budget {
+                break;
+            }
+            kept -= change.drop_kept();
+        }
     }
 
     pub fn undo_label(&self) -> Option<&str> {
@@ -735,31 +995,42 @@ impl Journal {
     }
 
     pub fn undo(&mut self) -> Result<String, String> {
-        self.undo_with(&rename_to_free_name)
+        self.undo_with(&rename_to_free_name, &remove_for_good)
     }
 
-    fn undo_with(&mut self, mv: Mover<'_>) -> Result<String, String> {
+    fn undo_with(&mut self, mv: Mover<'_>, remove_it: Dropper<'_>) -> Result<String, String> {
         let last = self.done.last().ok_or("Nothing to undo.")?;
         last.changes.iter().try_for_each(Change::undo_check)?;
         let mut entry = self.done.pop().ok_or("Nothing to undo.")?;
-        match apply(&mut entry.changes, true, mv) {
-            Ok(()) => {
-                let text = format!("Undid {}.", entry.label);
-                self.undone.push(entry);
-                Ok(text)
-            }
-            Err(e) => {
-                self.done.push(entry);
-                Err(e)
-            }
+        if let Err(e) = apply(&mut entry.changes, true, mv) {
+            self.done.push(entry);
+            return Err(e);
+        }
+        let (undone, kept, errors) = split_undone(entry.changes, remove_it);
+        let text = format!("Undid {}.", entry.label);
+        if !kept.is_empty() {
+            self.done.push(Entry {
+                label: entry.label.clone(),
+                changes: kept,
+            });
+        }
+        if !undone.is_empty() {
+            self.undone.push(Entry {
+                label: entry.label,
+                changes: undone,
+            });
+        }
+        match errors.is_empty() {
+            true => Ok(text),
+            false => Err(errors.join(" ")),
         }
     }
 
     pub fn redo(&mut self) -> Result<String, String> {
-        self.redo_with(&rename_to_free_name)
+        self.redo_with(&rename_to_free_name, &remove_for_good)
     }
 
-    fn redo_with(&mut self, mv: Mover<'_>) -> Result<String, String> {
+    fn redo_with(&mut self, mv: Mover<'_>, remove_it: Dropper<'_>) -> Result<String, String> {
         let last = self.undone.last().ok_or("Nothing to redo.")?;
         last.changes.iter().try_for_each(Change::redo_check)?;
         let mut entry = self.undone.pop().ok_or("Nothing to redo.")?;
@@ -771,8 +1042,15 @@ impl Journal {
                 Ok(text)
             }
             Err(e) => {
+                let mut errors = vec![e];
+                errors.extend(
+                    entry
+                        .changes
+                        .iter_mut()
+                        .filter_map(|c| c.discard_rollback(remove_it).err()),
+                );
                 self.undone.push(entry);
-                Err(e)
+                Err(errors.join(" "))
             }
         }
     }
@@ -972,7 +1250,7 @@ mod tests {
     }
 
     #[test]
-    fn both_errors_are_reported_when_putting_things_back_fails_too() {
+    fn a_copy_whose_original_is_gone_stops_the_undo_before_anything_moves() {
         let t = tmp();
         let (gone_src, dst) = (t.path().join("gone.txt"), t.path().join("copy.txt"));
         fs::write(&dst, "copy").unwrap();
@@ -984,11 +1262,16 @@ mod tests {
             dst: dst.clone(),
             src_stamp: 0,
             dst_stamp: stamp(&dst).unwrap(),
+            parked: None,
         };
         let mut j = Journal::default();
         j.record("Mixed", vec![first, second]);
         let err = j.undo().unwrap_err();
-        assert!(err.contains("Putting things back also failed"), "{err}");
+        assert_eq!(
+            err,
+            "The original \u{201c}gone.txt\u{201d} is gone, so the copy was kept. Nothing was changed."
+        );
+        assert!(b.is_file() && dst.is_file());
         assert_eq!(j.undo_label(), Some("Mixed"));
     }
 
@@ -1722,7 +2005,7 @@ mod tests {
             }
             rename_to_free_name(from, to)
         };
-        let err = j.undo_with(&broken).unwrap_err();
+        let err = j.undo_with(&broken, &remove_for_good).unwrap_err();
         assert!(err.contains("\"b.txt\" is now \"a.txt\""), "{err}");
         assert_eq!(names_sorted(t.path()), ["a.txt", "d.txt"]);
         assert_eq!(j.undo_label(), Some("Batch Rename of 2 items"));
@@ -1750,7 +2033,7 @@ mod tests {
             }
             rename_to_free_name(from, to)
         };
-        let err = j.redo_with(&broken).unwrap_err();
+        let err = j.redo_with(&broken, &remove_for_good).unwrap_err();
         assert!(err.contains("\"a.txt\" is now \"b.txt\""), "{err}");
         assert_eq!(names_sorted(t.path()), ["b.txt", "c.txt"]);
         assert_eq!(j.redo_label(), Some("Batch Rename of 2 items"));
@@ -1780,5 +2063,551 @@ mod tests {
         j.redo().unwrap();
         assert_eq!(date_of(&file), at(1_800_000_000));
         assert_eq!(date_of(&link), at(1_800_000_000));
+    }
+
+    #[test]
+    fn undo_of_a_copy_is_refused_when_its_original_is_gone() {
+        let t = tmp();
+        let (src, dst) = (t.path().join("a.txt"), t.path().join("copy.txt"));
+        fs::write(&src, "precious").unwrap();
+        fs::copy(&src, &dst).unwrap();
+        let mut j = Journal::default();
+        j.record("Copy of 1 item", vec![Change::copied(&src, &dst).unwrap()]);
+        fs::remove_file(&src).unwrap();
+        let err = j.undo().unwrap_err();
+        assert_eq!(
+            err,
+            "The original \u{201c}a.txt\u{201d} is gone, so the copy was kept. Nothing was changed."
+        );
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "precious");
+        assert_eq!(j.undo_label(), Some("Copy of 1 item"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_undo_of_copies_keeps_every_copy_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tmp();
+        let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
+        let (d, e) = (t.path().join("d"), t.path().join("e"));
+        fs::write(&a, "A").unwrap();
+        fs::write(&b, "B").unwrap();
+        fs::create_dir(&d).unwrap();
+        fs::create_dir(&e).unwrap();
+        let (copy_a, copy_b) = (d.join("a.txt"), e.join("b.txt"));
+        fs::copy(&a, &copy_a).unwrap();
+        fs::copy(&b, &copy_b).unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "Copy of 2 items",
+            vec![
+                Change::copied(&a, &copy_a).unwrap(),
+                Change::copied(&b, &copy_b).unwrap(),
+            ],
+        );
+        fs::write(&b, "changed").unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
+        let res = j.undo();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(res.is_err());
+        assert_eq!(fs::read_to_string(&copy_b).unwrap(), "B");
+        assert_eq!(names_sorted(&e), ["b.txt"]);
+        assert_eq!(names_sorted(&d), ["a.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_undo_puts_back_a_created_file_it_had_set_aside() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tmp();
+        let (src, e, made) = (
+            t.path().join("b.txt"),
+            t.path().join("e"),
+            t.path().join("made.txt"),
+        );
+        fs::write(&src, "B").unwrap();
+        fs::create_dir(&e).unwrap();
+        fs::copy(&src, e.join("b.txt")).unwrap();
+        fs::write(&made, "kept").unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "Copy and New file",
+            vec![
+                Change::copied(&src, &e.join("b.txt")).unwrap(),
+                Change::created(&made, false).unwrap(),
+            ],
+        );
+        fs::set_permissions(&e, fs::Permissions::from_mode(0o555)).unwrap();
+        let res = j.undo();
+        fs::set_permissions(&e, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(res.is_err());
+        assert_eq!(fs::read_to_string(&made).unwrap(), "kept");
+        assert_eq!(names_sorted(t.path()), ["b.txt", "e", "made.txt"]);
+    }
+
+    #[test]
+    fn a_redo_of_a_pasted_text_brings_the_text_back() {
+        let t = tmp();
+        let pasted = t.path().join("Pasted text.txt");
+        fs::write(&pasted, "pasted").unwrap();
+        let mut j = Journal::default();
+        j.record("Paste", vec![Change::created(&pasted, false).unwrap()]);
+        j.undo().unwrap();
+        assert!(!pasted.exists());
+        j.redo().unwrap();
+        assert_eq!(fs::read_to_string(&pasted).unwrap(), "pasted");
+    }
+
+    #[test]
+    fn a_redo_of_a_file_too_large_to_keep_is_refused_and_makes_nothing() {
+        let t = tmp();
+        let big = t.path().join("big.bin");
+        fs::write(&big, vec![7u8; KEEP_LIMIT as usize + 1]).unwrap();
+        let mut j = Journal::default();
+        j.record("Paste", vec![Change::created(&big, false).unwrap()]);
+        j.undo().unwrap();
+        let err = j.redo().unwrap_err();
+        assert_eq!(
+            err,
+            "\u{201c}big.bin\u{201d} could not be kept, so it cannot be made again. Nothing was changed."
+        );
+        assert!(!big.exists());
+    }
+
+    #[test]
+    fn a_created_file_without_kept_content_is_never_made_empty() {
+        let t = tmp();
+        let file = t.path().join("made.txt");
+        let mut change = Change::Created {
+            path: file.clone(),
+            folder: false,
+            stamp: 0,
+            content: None,
+            parked: None,
+        };
+        assert!(change.redo_act(&rename_to_free_name).is_err());
+        assert!(!file.exists());
+    }
+
+    #[test]
+    fn the_journal_drops_the_kept_content_of_the_oldest_entries_over_its_budget() {
+        let t = tmp();
+        let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
+        fs::write(&a, "123456").unwrap();
+        fs::write(&b, "abcdef").unwrap();
+        let mut j = Journal::with_budget(10);
+        let copy = t.path().join("copy.txt");
+        fs::copy(&a, &copy).unwrap();
+        j.record("Copy of 1 item", vec![Change::copied(&a, &copy).unwrap()]);
+        j.record(
+            "New file \"a.txt\"",
+            vec![Change::created(&a, false).unwrap()],
+        );
+        j.record(
+            "New file \"b.txt\"",
+            vec![Change::created(&b, false).unwrap()],
+        );
+        j.undo().unwrap();
+        j.redo().unwrap();
+        assert_eq!(fs::read_to_string(&b).unwrap(), "abcdef");
+        j.undo().unwrap();
+        j.undo().unwrap();
+        let err = j.redo().unwrap_err();
+        assert_eq!(
+            err,
+            "\u{201c}a.txt\u{201d} could not be kept, so it cannot be made again. Nothing was changed."
+        );
+        assert!(!a.exists());
+    }
+
+    #[test]
+    fn a_leftover_hidden_name_does_not_block_a_later_undo() {
+        let t = tmp();
+        let (src, dst) = (t.path().join("a.txt"), t.path().join("copy.txt"));
+        fs::write(&src, "data").unwrap();
+        fs::copy(&src, &dst).unwrap();
+        let leftover = t.path().join(hidden_name("copy.txt", 0));
+        fs::write(&leftover, "someone's").unwrap();
+        let mut j = Journal::default();
+        j.record("Copy of 1 item", vec![Change::copied(&src, &dst).unwrap()]);
+        j.undo().unwrap();
+        assert!(!dst.exists());
+        assert_eq!(fs::read_to_string(&leftover).unwrap(), "someone's");
+    }
+
+    #[test]
+    fn an_undo_of_a_copy_with_a_long_name_sets_it_aside_and_redoes_it() {
+        let t = tmp();
+        let long = "n".repeat(250);
+        let (src, dst) = (t.path().join("a.txt"), t.path().join(&long));
+        fs::write(&src, "data").unwrap();
+        fs::copy(&src, &dst).unwrap();
+        let mut j = Journal::default();
+        j.record("Copy of 1 item", vec![Change::copied(&src, &dst).unwrap()]);
+        j.undo().unwrap();
+        assert!(!dst.exists());
+        j.redo().unwrap();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "data");
+        assert!(hidden_name(&long, 0).len() <= 255);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_undo_that_cannot_set_a_copy_aside_says_which_file_it_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tmp();
+        let (src, d) = (t.path().join("a.txt"), t.path().join("d"));
+        fs::write(&src, "data").unwrap();
+        fs::create_dir(&d).unwrap();
+        fs::copy(&src, d.join("copy.txt")).unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "Copy of 1 item",
+            vec![Change::copied(&src, &d.join("copy.txt")).unwrap()],
+        );
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
+        let err = j.undo();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(err
+            .unwrap_err()
+            .starts_with("Could not set aside \u{201c}copy.txt\u{201d}:"));
+        assert_eq!(names_sorted(&d), ["copy.txt"]);
+    }
+
+    #[test]
+    fn a_failed_write_removes_the_partial_file_it_made() {
+        let t = tmp();
+        let file = t.path().join("made.txt");
+        let err = make_file_with(&file, |f| {
+            f.write_all(b"part")?;
+            Err(std::io::Error::other("disk full"))
+        })
+        .unwrap_err();
+        assert_eq!(
+            err,
+            "Could not write \u{201c}made.txt\u{201d}: disk full. The partial file was removed."
+        );
+        assert!(!file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_partial_file_that_cannot_be_removed_is_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tmp();
+        let dir = t.path().join("d");
+        fs::create_dir(&dir).unwrap();
+        let file = dir.join("made.txt");
+        let err = make_file_with(&file, |_| {
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o555))?;
+            Err(std::io::Error::other("disk full"))
+        })
+        .unwrap_err();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(
+            err.starts_with("Could not write \u{201c}made.txt\u{201d}: disk full. The partial file could not be removed:"),
+            "{err}"
+        );
+        assert!(file.exists());
+    }
+
+    #[test]
+    fn make_file_never_removes_a_file_it_did_not_make() {
+        let t = tmp();
+        let file = t.path().join("there.txt");
+        fs::write(&file, "theirs").unwrap();
+        let err = make_file(&file, b"mine").unwrap_err();
+        assert!(
+            err.starts_with("Could not create \u{201c}there.txt\u{201d}:"),
+            "{err}"
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_removed_is_put_back_and_the_undo_says_so() {
+        let t = tmp();
+        let (src, dst) = (t.path().join("a.txt"), t.path().join("copy.txt"));
+        fs::write(&src, "data").unwrap();
+        fs::copy(&src, &dst).unwrap();
+        let mut j = Journal::default();
+        j.record("Copy of 1 item", vec![Change::copied(&src, &dst).unwrap()]);
+        let refuse = |_: &Path| -> Result<(), String> { Err("denied".into()) };
+        let err = j.undo_with(&rename_to_free_name, &refuse).unwrap_err();
+        assert_eq!(
+            err,
+            "Could not remove \u{201c}copy.txt\u{201d}: denied. It was put back under its own name."
+        );
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "data");
+        assert_eq!(names_sorted(t.path()), ["a.txt", "copy.txt"]);
+        assert_eq!(j.undo_label(), Some("Copy of 1 item"));
+    }
+
+    #[test]
+    fn a_failed_removal_that_cannot_be_put_back_names_the_hidden_file() {
+        let t = tmp();
+        let home = t.path().join("copy.txt");
+        let hidden = t.path().join(hidden_name("copy.txt", 0));
+        let mut change = Change::Copied {
+            src: t.path().join("a.txt"),
+            dst: home,
+            src_stamp: 0,
+            dst_stamp: 0,
+            parked: Some(hidden),
+        };
+        let refuse = |_: &Path| -> Result<(), String> { Err("denied".into()) };
+        let err = change.discard_parked(&refuse).unwrap_err();
+        assert!(
+            err.starts_with(
+                "Could not remove \u{201c}copy.txt\u{201d}: denied. It could not be put back:"
+            ),
+            "{err}"
+        );
+        assert!(err.ends_with(&format!(
+            "It is still at \u{201c}{}\u{201d}.",
+            hidden_name("copy.txt", 0)
+        )));
+    }
+
+    #[test]
+    fn a_failed_step_whose_rollback_also_fails_says_both() {
+        let t = tmp();
+        write_each(t.path(), &["a.txt", "c.txt"]);
+        let c = t.path().join("c.txt");
+        let renamed = batch(t.path(), &[("a.txt", "b.txt")]);
+        let moved = Change::moved(&t.path().join("nowhere/x.txt"), &c).unwrap();
+        let mut j = Journal::default();
+        j.record("Mixed", vec![moved, renamed]);
+        let back_to_b_fails = |from: &Path, to: &Path| -> std::io::Result<()> {
+            if to.file_name() == Some(std::ffi::OsStr::new("b.txt")) {
+                return Err(std::io::Error::other("boom"));
+            }
+            rename_to_free_name(from, to)
+        };
+        let err = j.undo_with(&back_to_b_fails, &remove_for_good).unwrap_err();
+        assert!(err.contains("Putting things back also failed"), "{err}");
+        assert_eq!(j.undo_label(), Some("Mixed"));
+    }
+
+    #[test]
+    fn a_created_file_that_cannot_be_put_back_on_redo_says_which_file_it_is() {
+        let t = tmp();
+        let made = t.path().join("made.txt");
+        let mut change = Change::Created {
+            path: made.clone(),
+            folder: false,
+            stamp: 0,
+            content: Some(b"kept".to_vec()),
+            parked: Some(t.path().join("missing")),
+        };
+        let err = change.redo_act(&rename_to_free_name).unwrap_err();
+        assert!(
+            err.starts_with("Could not put back \u{201c}made.txt\u{201d}:"),
+            "{err}"
+        );
+        assert!(!made.exists());
+    }
+
+    #[test]
+    fn a_change_that_was_never_parked_has_nothing_to_discard() {
+        let t = tmp();
+        let mut change = Change::Copied {
+            src: t.path().join("a"),
+            dst: t.path().join("b"),
+            src_stamp: 0,
+            dst_stamp: 0,
+            parked: None,
+        };
+        assert!(change.discard_parked(&remove_for_good).is_ok());
+    }
+
+    #[test]
+    fn a_copy_whose_removal_fails_stays_undoable_and_older_entries_still_undo() {
+        let t = tmp();
+        let (a, b) = (t.path().join("a.txt"), t.path().join("b.txt"));
+        let (d, e) = (t.path().join("d"), t.path().join("e"));
+        fs::write(&a, "A").unwrap();
+        fs::write(&b, "B").unwrap();
+        fs::create_dir(&d).unwrap();
+        fs::create_dir(&e).unwrap();
+        let (copy_a, copy_b) = (d.join("a.txt"), e.join("b.txt"));
+        fs::copy(&a, &copy_a).unwrap();
+        fs::copy(&b, &copy_b).unwrap();
+        let old = t.path().join("old.txt");
+        fs::write(&old, "old").unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "New file \"old.txt\"",
+            vec![Change::created(&old, false).unwrap()],
+        );
+        j.record(
+            "Copy of 2 items",
+            vec![
+                Change::copied(&a, &copy_a).unwrap(),
+                Change::copied(&b, &copy_b).unwrap(),
+            ],
+        );
+        let refuse_b = |p: &Path| -> Result<(), String> {
+            if p.to_string_lossy().contains("b.txt") {
+                return Err("denied".into());
+            }
+            remove_for_good(p)
+        };
+        let err = j.undo_with(&rename_to_free_name, &refuse_b).unwrap_err();
+        assert_eq!(
+            err,
+            "Could not remove \u{201c}b.txt\u{201d}: denied. It was put back under its own name."
+        );
+        assert!(!copy_a.exists());
+        assert_eq!(fs::read_to_string(&copy_b).unwrap(), "B");
+        assert_eq!(j.redo_label(), Some("Copy of 2 items"));
+        assert_eq!(j.undo_label(), Some("Copy of 2 items"));
+        j.undo().unwrap();
+        assert!(!copy_b.exists());
+        j.undo().unwrap();
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn a_mixed_undo_redoes_the_move_and_keeps_the_copy_that_could_not_be_removed() {
+        let t = tmp();
+        let (orig, moved) = (t.path().join("orig.txt"), t.path().join("moved.txt"));
+        let (src, copy, other) = (
+            t.path().join("src.txt"),
+            t.path().join("copy.txt"),
+            t.path().join("other.txt"),
+        );
+        fs::write(&moved, "M").unwrap();
+        fs::write(&src, "S").unwrap();
+        fs::copy(&src, &copy).unwrap();
+        fs::copy(&src, &other).unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "Move and copy",
+            vec![
+                Change::moved(&orig, &moved).unwrap(),
+                Change::copied(&src, &copy).unwrap(),
+                Change::copied(&src, &other).unwrap(),
+            ],
+        );
+        let refuse_copy = |p: &Path| -> Result<(), String> {
+            if p.to_string_lossy().contains("copy.txt") {
+                return Err("denied".into());
+            }
+            remove_for_good(p)
+        };
+        let err = j.undo_with(&rename_to_free_name, &refuse_copy).unwrap_err();
+        assert!(
+            err.starts_with("Could not remove \u{201c}copy.txt\u{201d}: denied."),
+            "{err}"
+        );
+        assert!(orig.is_file() && !moved.exists() && !other.exists());
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "S");
+        j.redo().unwrap();
+        assert!(moved.is_file() && !orig.exists() && other.is_file());
+        assert_eq!(j.undo_label(), Some("Move and copy"));
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_put_back_is_dropped_and_older_entries_still_undo() {
+        let t = tmp();
+        let (src, dst) = (t.path().join("a.txt"), t.path().join("copy.txt"));
+        let old = t.path().join("old.txt");
+        fs::write(&src, "data").unwrap();
+        fs::copy(&src, &dst).unwrap();
+        fs::write(&old, "old").unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "New file \"old.txt\"",
+            vec![Change::created(&old, false).unwrap()],
+        );
+        j.record("Copy of 1 item", vec![Change::copied(&src, &dst).unwrap()]);
+        let blocked = |p: &Path| -> Result<(), String> {
+            fs::write(p.with_file_name("copy.txt"), "in the way").unwrap();
+            Err("denied".into())
+        };
+        let err = j.undo_with(&rename_to_free_name, &blocked).unwrap_err();
+        assert!(
+            err.starts_with(
+                "Could not remove \u{201c}copy.txt\u{201d}: denied. It could not be put back:"
+            ),
+            "{err}"
+        );
+        assert!(err.contains("It is still at"), "{err}");
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "in the way");
+        assert_eq!(j.undo_label(), Some("New file \"old.txt\""));
+        j.undo().unwrap();
+        assert!(!old.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_redo_leaves_no_hidden_name_and_a_later_redo_works() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tmp();
+        let (made, src, e) = (
+            t.path().join("made.txt"),
+            t.path().join("src.txt"),
+            t.path().join("e"),
+        );
+        fs::write(&made, "kept").unwrap();
+        fs::write(&src, "S").unwrap();
+        fs::create_dir(&e).unwrap();
+        fs::copy(&src, e.join("s.txt")).unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "Create and copy",
+            vec![
+                Change::created(&made, false).unwrap(),
+                Change::copied(&src, &e.join("s.txt")).unwrap(),
+            ],
+        );
+        j.undo().unwrap();
+        fs::set_permissions(&e, fs::Permissions::from_mode(0o555)).unwrap();
+        let res = j.redo();
+        fs::set_permissions(&e, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(res.is_err());
+        assert_eq!(names_sorted(t.path()), ["e", "src.txt"]);
+        assert!(names_sorted(&e).is_empty());
+        j.redo().unwrap();
+        assert_eq!(fs::read_to_string(&made).unwrap(), "kept");
+        assert_eq!(fs::read_to_string(e.join("s.txt")).unwrap(), "S");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_redo_whose_leftover_cannot_be_removed_is_named_and_a_later_redo_restores_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tmp();
+        let (made, src, e) = (
+            t.path().join("made.txt"),
+            t.path().join("src.txt"),
+            t.path().join("e"),
+        );
+        fs::write(&made, "kept").unwrap();
+        fs::write(&src, "S").unwrap();
+        fs::create_dir(&e).unwrap();
+        fs::copy(&src, e.join("s.txt")).unwrap();
+        let mut j = Journal::default();
+        j.record(
+            "Create and copy",
+            vec![
+                Change::created(&made, false).unwrap(),
+                Change::copied(&src, &e.join("s.txt")).unwrap(),
+            ],
+        );
+        j.undo().unwrap();
+        fs::set_permissions(&e, fs::Permissions::from_mode(0o555)).unwrap();
+        let refuse = |_: &Path| -> Result<(), String> { Err("denied".into()) };
+        let res = j.redo_with(&rename_to_free_name, &refuse);
+        fs::set_permissions(&e, fs::Permissions::from_mode(0o755)).unwrap();
+        let err = res.unwrap_err();
+        assert!(
+            err.contains("Could not remove the temporary file \u{201c}.oryn-undo-"),
+            "{err}"
+        );
+        j.redo().unwrap();
+        assert_eq!(fs::read_to_string(&made).unwrap(), "kept");
+        assert_eq!(fs::read_to_string(e.join("s.txt")).unwrap(), "S");
     }
 }

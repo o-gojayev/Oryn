@@ -129,15 +129,15 @@ impl ChecksumTool {
             .py(px(4.0))
             .rounded(px(5.0))
             .cursor_pointer()
-            .when(hit, |d| d.bg(with_alpha(hex(0x34c759), 0.16)))
-            .hover(|s| s.bg(white_alpha(0.05)))
+            .when(hit, |d| d.bg(with_alpha(p.tone(0x34c759), 0.16)))
+            .hover(|s| s.bg(p.ink(0.05)))
             .on_click(cx.listener(move |this, _, _, cx| this.copy(text.clone(), cx)))
             .child(
                 div()
                     .w(px(60.0))
                     .flex_none()
                     .text_size(px(11.0))
-                    .text_color(if hit { hex(0x34c759) } else { p.text_muted })
+                    .text_color(if hit { p.tone(0x34c759) } else { p.text_muted })
                     .child(algo),
             )
             .child(
@@ -225,7 +225,7 @@ impl Render for ChecksumTool {
                     Some(Err(e)) => div()
                         .px(px(8.0))
                         .text_size(px(12.0))
-                        .text_color(hex(0xff6961))
+                        .text_color(p.tone(0xff6961))
                         .child(e.clone()),
                     Some(Ok(s)) => {
                         let m = matches(s, &expected);
@@ -256,7 +256,7 @@ impl Render for ChecksumTool {
                     .gap(px(6.0))
                     .p(px(10.0))
                     .border_b_1()
-                    .border_color(white_alpha(0.06))
+                    .border_color(p.ink(0.06))
                     .child(
                         div()
                             .flex()
@@ -291,14 +291,20 @@ impl Render for ChecksumTool {
                 "SHA-256 and SHA-512 for the selected files. Click a value to copy it.",
                 &p,
             ))
-            .child(div().flex().gap(px(8.0)).child(field(&self.expected, &p)))
+            .child(
+                div()
+                    .debug_selector(|| "checksum-field".into())
+                    .flex()
+                    .gap(px(8.0))
+                    .child(field(&self.expected, &p)),
+            )
             .when(self.busy, |d| {
                 d.child(
                     div()
                         .h(px(4.0))
                         .w_full()
                         .rounded_full()
-                        .bg(white_alpha(0.08))
+                        .bg(p.ink(0.08))
                         .overflow_hidden()
                         .child(
                             div()
@@ -330,7 +336,8 @@ impl Render for ChecksumTool {
                         false,
                         &p,
                     )
-                    .text_color(hex(0x34c759)),
+                    .debug_selector(|| "checksum-verdict".into())
+                    .text_color(p.tone(0x34c759)),
                     None if self.busy => status_line("Still hashing\u{2026}", false, &p),
                     None => status_line(
                         "No match. The file differs from the checksum you pasted.",

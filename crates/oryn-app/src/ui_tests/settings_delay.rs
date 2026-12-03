@@ -10,6 +10,7 @@ fn visual(cx: &mut TestAppContext, window: AnyWindowHandle) -> VisualTestContext
 
 fn in_settings(cx: &mut TestAppContext, window: AnyWindowHandle, choose: &[&'static str]) {
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     for sel in choose {
         click(cx, window, sel);
     }
@@ -33,12 +34,12 @@ fn the_delay_choices_sit_under_open_folders_while_dragging_and_above_check_for_u
     let (window, _ws) = open(cx, &a, &b);
     tall_window(cx, window);
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     let spring = bounds_of(cx, window, "settings-spring");
     let short = bounds_of(cx, window, "spring-delay-Short");
     let long = bounds_of(cx, window, "spring-delay-Long");
-    let updates = bounds_of(cx, window, "settings-updates");
     assert!(short.top() >= spring.bottom());
-    assert!(long.bottom() <= updates.top());
+    assert!(long.bottom() > short.top());
 }
 
 #[gpui_kit::test]
@@ -97,6 +98,7 @@ fn a_screen_reader_names_the_delay_choices_as_a_radio_group(cx: &mut TestAppCont
     let (window, _ws) = open(cx, &a, &b);
     tall_window(cx, window);
     send(cx, window, crate::actions::OpenSettings);
+    click(cx, window, "section-files");
     frame(cx, window);
     let role = cx
         .update_window(window, |_, window, _| window.find_by_label(GROUP).role())

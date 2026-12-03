@@ -7,4 +7,4 @@ pub mod transfer;
 #[allow(unused_imports)]
 pub use profile::AuthMethod;
 pub use profile::RemoteProfile;
-pub use session::{RemoteSession, SessionPool};
+pub use session::RemoteSession;

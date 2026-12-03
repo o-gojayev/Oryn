@@ -39,7 +39,7 @@ use crate::click_keys::ClickKeys;
 use crate::icons::{file_icon, icon, thumbnail};
 use crate::media_store::{MediaStore, PreviewRead, read_media, read_preview};
 use crate::size_store::SizeStore;
-use crate::theme::{Palette, black_alpha, hex, palette, tag_color, white_alpha, with_alpha};
+use crate::theme::{Palette, black_alpha, hex, palette, tag_color, with_alpha};
 use crate::view_store::ViewStore;
 
 pub const ROW_HEIGHT: f32 = 30.0;
@@ -611,7 +611,7 @@ fn cloud_badge(row: &Row, p: &Palette) -> Option<AnyElement> {
         CloudState::Synced => Some(
             div()
                 .debug_selector(move || format!("cloud-local-{name}"))
-                .child(icon("check", 13.0, hex(0x34c759)))
+                .child(icon("check", 13.0, p.tone(0x34c759)))
                 .into_any_element(),
         ),
     }
@@ -630,7 +630,7 @@ fn link_badge(row: &Row, p: &Palette) -> Option<AnyElement> {
         LinkState::Broken => Some(
             div()
                 .debug_selector(move || format!("link-broken-{name}"))
-                .child(icon("corner-up-right", 13.0, hex(0xff453a)))
+                .child(icon("corner-up-right", 13.0, p.tone(0xff453a)))
                 .into_any_element(),
         ),
     }
@@ -1543,7 +1543,7 @@ impl FilePane {
             .border_color(if on { p.accent } else { p.divider })
             .text_color(if on { p.on_accent } else { p.text_muted })
             .when(on, |d| d.bg(p.accent))
-            .when(!on, |d| d.hover(|s| s.bg(white_alpha(0.08))))
+            .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
             .on_click(cx.listener(move |this, _, window, cx| {
                 toggle(this, cx);
                 window.focus(&this.focus, cx);
@@ -2605,7 +2605,11 @@ impl FilePane {
                 p.control_border
             })
             .text_size(px(12.0))
-            .text_color(if miss { hex(0xff453a) } else { p.text_strong })
+            .text_color(if miss {
+                p.tone(0xff453a)
+            } else {
+                p.text_strong
+            })
             .child(SharedString::from(self.type_buf.text().to_string()))
     }
 
@@ -3139,11 +3143,9 @@ impl FilePane {
             .when(is_cursor && active, |d| {
                 d.border_color(with_alpha(p.accent, 0.6))
             })
-            .when(!marked && is_cursor && active, |d| d.bg(white_alpha(0.08)))
-            .when(!marked && is_cursor && !active, |d| d.bg(white_alpha(0.05)))
-            .when(!marked && !is_cursor, |d| {
-                d.hover(|s| s.bg(white_alpha(0.06)))
-            })
+            .when(!marked && is_cursor && active, |d| d.bg(p.ink(0.08)))
+            .when(!marked && is_cursor && !active, |d| d.bg(p.ink(0.05)))
+            .when(!marked && !is_cursor, |d| d.hover(|s| s.bg(p.ink(0.06))))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.click_row(ix, ev.modifiers(), cx);
@@ -3340,12 +3342,12 @@ impl FilePane {
             .rounded(px(6.0))
             .when(strong, |d| d.bg(p.accent_soft))
             .when(lit && !strong, |d| {
-                d.bg(white_alpha(0.08))
+                d.bg(p.ink(0.08))
                     .border_1()
                     .border_color(with_alpha(p.accent, 0.6))
             })
-            .when(selected && !lit, |d| d.bg(white_alpha(0.08)))
-            .when(!selected && !lit, |d| d.hover(|s| s.bg(white_alpha(0.04))))
+            .when(selected && !lit, |d| d.bg(p.ink(0.08)))
+            .when(!selected && !lit, |d| d.hover(|s| s.bg(p.ink(0.04))))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.click_column(ci, ri, ev.modifiers(), cx);
@@ -3478,7 +3480,7 @@ impl FilePane {
             .p(px(4.0))
             .border_r_1()
             .border_color(p.divider)
-            .when(active && ci == self.col_ix, |d| d.bg(white_alpha(0.015)))
+            .when(active && ci == self.col_ix, |d| d.bg(p.ink(0.015)))
             .child(body);
         Self::column_drop_target(wrap, col.path.clone(), cx).into_any_element()
     }
@@ -3556,9 +3558,9 @@ impl FilePane {
                     .gap(px(8.0))
                     .p(px(12.0))
                     .rounded(px(6.0))
-                    .bg(white_alpha(0.04))
+                    .bg(p.ink(0.04))
                     .border_1()
-                    .border_color(white_alpha(0.06))
+                    .border_color(p.ink(0.06))
                     .text_size(px(11.5))
                     .child(meta("Kind", kind, "inspector-kind"))
                     .child(meta("Size", fmt_size(row.size), "inspector-size"))
@@ -3975,11 +3977,9 @@ impl FilePane {
             .rounded(px(6.0))
             .when(marked && is_cursor, |d| d.bg(with_alpha(p.accent, 0.34)))
             .when(marked && !is_cursor, |d| d.bg(p.accent_soft))
-            .when(!marked && is_cursor && active, |d| d.bg(white_alpha(0.08)))
-            .when(!marked && is_cursor && !active, |d| d.bg(white_alpha(0.04)))
-            .when(!marked && !is_cursor, |d| {
-                d.hover(|s| s.bg(white_alpha(0.04)))
-            })
+            .when(!marked && is_cursor && active, |d| d.bg(p.ink(0.08)))
+            .when(!marked && is_cursor && !active, |d| d.bg(p.ink(0.04)))
+            .when(!marked && !is_cursor, |d| d.hover(|s| s.bg(p.ink(0.04))))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.click_row(ix, ev.modifiers(), cx);

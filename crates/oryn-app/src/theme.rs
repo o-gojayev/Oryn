@@ -1,4 +1,5 @@
-use gpui_kit::{App, Global, Hsla, Rgba, SharedString};
+use gpui_kit::{App, Global, Hsla, Rgba, SharedString, WindowAppearance};
+use oryn_core::settings::ThemeChoice;
 use oryn_core::tools::tag_defs::{TagDef, TagDefs};
 
 #[derive(Clone, Copy)]
@@ -61,9 +62,36 @@ pub const TRAYS: [Tray; 6] = [
 
 pub struct OrynTheme {
     pub tray: usize,
+    pub choice: ThemeChoice,
+    pub system_dark: bool,
+}
+
+impl OrynTheme {
+    pub fn new(tray: usize, choice: ThemeChoice, system_dark: bool) -> Self {
+        Self {
+            tray,
+            choice,
+            system_dark,
+        }
+    }
+
+    pub fn dark(&self) -> bool {
+        match self.choice {
+            ThemeChoice::Light => false,
+            ThemeChoice::Dark => true,
+            ThemeChoice::System => self.system_dark,
+        }
+    }
 }
 
 impl Global for OrynTheme {}
+
+pub fn is_dark_appearance(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Dark | WindowAppearance::VibrantDark
+    )
+}
 
 pub fn hex(v: u32) -> Hsla {
     Rgba {
@@ -95,12 +123,134 @@ pub fn black_alpha(a: f32) -> Hsla {
     .into()
 }
 
+pub fn is_dark(cx: &App) -> bool {
+    cx.try_global::<OrynTheme>()
+        .map(OrynTheme::dark)
+        .unwrap_or(true)
+}
+
 pub fn with_alpha(c: Hsla, a: f32) -> Hsla {
     Hsla { a, ..c }
 }
 
+fn channel_linear(c: u32) -> f64 {
+    let s = f64::from(c) / 255.0;
+    if s <= 0.03928 {
+        s / 12.92
+    } else {
+        ((s + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn luminance(v: u32) -> f64 {
+    0.2126 * channel_linear((v >> 16) & 0xff)
+        + 0.7152 * channel_linear((v >> 8) & 0xff)
+        + 0.0722 * channel_linear(v & 0xff)
+}
+
+pub fn contrast(a: u32, b: u32) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    let (hi, lo) = if x > y { (x, y) } else { (y, x) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn mix(v: u32, toward: u32, t: f32) -> u32 {
+    let step = |shift: u32| {
+        let c = ((v >> shift) & 0xff) as f32;
+        let target = ((toward >> shift) & 0xff) as f32;
+        (c + (target - c) * t).round() as u32
+    };
+    (step(16) << 16) | (step(8) << 8) | step(0)
+}
+
+pub fn readable(v: u32, on: &[u32], min: f64) -> u32 {
+    (0..=20)
+        .map(|step| mix(v, 0x000000, step as f32 / 20.0))
+        .find(|c| on.iter().all(|bg| contrast(*c, *bg) >= min))
+        .unwrap_or(0x000000)
+}
+
+pub fn on_accent_of(accent: Hsla) -> Hsla {
+    if accent.l > 0.75 {
+        hex(0x1c1c1e)
+    } else {
+        hex(0xffffff)
+    }
+}
+
+struct Scheme {
+    dark: bool,
+    bg: u32,
+    card: u32,
+    text: u32,
+    text_strong: u32,
+    text_secondary: u32,
+    text_sidebar: u32,
+    text_crumb: u32,
+    text_muted: u32,
+    text_dim: u32,
+    text_faint: u32,
+    terminal_bg: u32,
+    icon_dim: u32,
+    icon_soft: u32,
+    icon_title: u32,
+    tab_inactive: u32,
+    tooltip_bg: u32,
+    quick_panel: u32,
+    panel: u32,
+    sheet_panel: u32,
+}
+
+const DARK: Scheme = Scheme {
+    dark: true,
+    bg: 0x141416,
+    card: 0x242428,
+    text: 0xf5f5f7,
+    text_strong: 0xffffff,
+    text_secondary: 0xc4c4c8,
+    text_sidebar: 0xd1d1d6,
+    text_crumb: 0xa8a8ac,
+    text_muted: 0x8e8e93,
+    text_dim: 0x727276,
+    text_faint: 0x636366,
+    terminal_bg: 0x111214,
+    icon_dim: 0x78787c,
+    icon_soft: 0x9a9aa2,
+    icon_title: 0xa1a1a6,
+    tab_inactive: 0xa0a0a5,
+    tooltip_bg: 0x2c2c30,
+    quick_panel: 0x1c1c20,
+    panel: 0x1e1e22,
+    sheet_panel: 0x1f1f23,
+};
+
+const LIGHT: Scheme = Scheme {
+    dark: false,
+    bg: 0xf2f2f5,
+    card: 0xffffff,
+    text: 0x1c1c1e,
+    text_strong: 0x000000,
+    text_secondary: 0x3a3a3c,
+    text_sidebar: 0x3a3a3c,
+    text_crumb: 0x5c5c61,
+    text_muted: 0x6e6e73,
+    text_dim: 0x76767b,
+    text_faint: 0x8a8a8f,
+    terminal_bg: 0x111214,
+    icon_dim: 0x6e6e73,
+    icon_soft: 0x6e6e73,
+    icon_title: 0x6e6e73,
+    tab_inactive: 0x5c5c61,
+    tooltip_bg: 0xffffff,
+    quick_panel: 0xffffff,
+    panel: 0xffffff,
+    sheet_panel: 0xffffff,
+};
+
 #[derive(Clone, Copy)]
 pub struct Palette {
+    pub dark: bool,
+    surfaces: [u32; 2],
     pub bg: Hsla,
     pub card: Hsla,
     pub divider: Hsla,
@@ -117,42 +267,89 @@ pub struct Palette {
     pub text_faint: Hsla,
     pub accent: Hsla,
     pub accent_hover: Hsla,
+    pub accent_text: Hsla,
     pub on_accent: Hsla,
     pub accent_soft: Hsla,
     pub terminal_bg: Hsla,
+    pub icon_dim: Hsla,
+    pub icon_soft: Hsla,
+    pub icon_title: Hsla,
+    pub tab_inactive: Hsla,
+    pub tooltip_bg: Hsla,
+    pub quick_panel: Hsla,
+    pub panel: Hsla,
+    pub sheet_panel: Hsla,
+}
+
+pub fn ink(dark: bool, a: f32) -> Hsla {
+    if dark { white_alpha(a) } else { black_alpha(a) }
+}
+
+impl Palette {
+    pub fn ink(&self, a: f32) -> Hsla {
+        ink(self.dark, a)
+    }
+
+    pub fn tone(&self, v: u32) -> Hsla {
+        if self.dark {
+            hex(v)
+        } else {
+            hex(readable(v, &self.surfaces, 4.5))
+        }
+    }
+}
+
+fn accent_text_for(accent: u32, scheme: &Scheme) -> u32 {
+    if scheme.dark {
+        accent
+    } else {
+        readable(accent, &[scheme.bg, scheme.card], 4.5)
+    }
 }
 
 pub fn palette(cx: &App) -> Palette {
-    let tray = cx
-        .try_global::<OrynTheme>()
+    let theme = cx.try_global::<OrynTheme>();
+    let tray = theme
         .map(|t| TRAYS[t.tray % TRAYS.len()])
         .unwrap_or(TRAYS[0]);
-    let accent = hex(tray.accent);
-    let on_accent = if accent.l > 0.75 {
-        hex(0x1c1c1e)
+    let s = if theme.map(OrynTheme::dark).unwrap_or(true) {
+        DARK
     } else {
-        hex(0xffffff)
+        LIGHT
     };
+    let accent = hex(tray.accent);
+    let on_accent = on_accent_of(accent);
     Palette {
-        bg: hex(0x141416),
-        card: hex(0x242428),
-        divider: white_alpha(0.06),
-        card_border: white_alpha(0.07),
-        control: white_alpha(0.05),
-        control_border: white_alpha(0.08),
-        text: hex(0xf5f5f7),
-        text_strong: hex(0xffffff),
-        text_secondary: hex(0xc4c4c8),
-        text_sidebar: hex(0xd1d1d6),
-        text_crumb: hex(0xa8a8ac),
-        text_muted: hex(0x8e8e93),
-        text_dim: hex(0x727276),
-        text_faint: hex(0x636366),
+        dark: s.dark,
+        surfaces: [s.bg, s.card],
+        bg: hex(s.bg),
+        card: hex(s.card),
+        divider: ink(s.dark, 0.06),
+        card_border: ink(s.dark, 0.07),
+        control: ink(s.dark, 0.05),
+        control_border: ink(s.dark, 0.08),
+        text: hex(s.text),
+        text_strong: hex(s.text_strong),
+        text_secondary: hex(s.text_secondary),
+        text_sidebar: hex(s.text_sidebar),
+        text_crumb: hex(s.text_crumb),
+        text_muted: hex(s.text_muted),
+        text_dim: hex(s.text_dim),
+        text_faint: hex(s.text_faint),
         accent,
         accent_hover: hex(tray.accent_hover),
+        accent_text: hex(accent_text_for(tray.accent, &s)),
         on_accent,
         accent_soft: with_alpha(accent, 0.22),
-        terminal_bg: hex(0x111214),
+        terminal_bg: hex(s.terminal_bg),
+        icon_dim: hex(s.icon_dim),
+        icon_soft: hex(s.icon_soft),
+        icon_title: hex(s.icon_title),
+        tab_inactive: hex(s.tab_inactive),
+        tooltip_bg: hex(s.tooltip_bg),
+        quick_panel: hex(s.quick_panel),
+        panel: hex(s.panel),
+        sheet_panel: hex(s.sheet_panel),
     }
 }
 
@@ -173,5 +370,106 @@ pub fn mono_font() -> SharedString {
         "Consolas".into()
     } else {
         "JetBrains Mono".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCHEMES: [&Scheme; 2] = [&DARK, &LIGHT];
+
+    fn light_surfaces() -> [u32; 2] {
+        [LIGHT.bg, LIGHT.card]
+    }
+
+    #[test]
+    fn the_main_text_reads_on_the_background_and_the_card_in_both_themes() {
+        for s in SCHEMES {
+            for text in [s.text, s.text_secondary, s.text_muted] {
+                for surface in [s.bg, s.card] {
+                    let ratio = contrast(text, surface);
+                    assert!(ratio >= 4.5, "{text:06x} on {surface:06x} is {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_light_icons_and_tabs_read_on_the_background_and_the_card() {
+        for text in [
+            LIGHT.icon_dim,
+            LIGHT.icon_soft,
+            LIGHT.icon_title,
+            LIGHT.tab_inactive,
+        ] {
+            for surface in light_surfaces() {
+                let ratio = contrast(text, surface);
+                assert!(ratio >= 4.5, "{text:06x} on {surface:06x} is {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_dark_scheme_keeps_the_literals_it_had_before_the_palette_was_shared() {
+        assert_eq!(DARK.icon_dim, 0x78787c);
+        assert_eq!(DARK.icon_soft, 0x9a9aa2);
+        assert_eq!(DARK.icon_title, 0xa1a1a6);
+        assert_eq!(DARK.tab_inactive, 0xa0a0a5);
+        assert_eq!(DARK.tooltip_bg, 0x2c2c30);
+        assert_eq!(DARK.quick_panel, 0x1c1c20);
+        assert_eq!(DARK.panel, 0x1e1e22);
+        assert_eq!(DARK.sheet_panel, 0x1f1f23);
+        assert_eq!(DARK.card, 0x242428);
+    }
+
+    #[test]
+    fn accent_text_reads_on_the_light_background_and_card_for_all_six_accents() {
+        for tray in TRAYS {
+            let text = accent_text_for(tray.accent, &LIGHT);
+            for surface in light_surfaces() {
+                let ratio = contrast(text, surface);
+                assert!(ratio >= 4.5, "{} on {surface:06x} is {ratio:.2}", tray.name);
+            }
+        }
+    }
+
+    #[test]
+    fn accent_text_is_the_accent_itself_in_the_dark_theme() {
+        for tray in TRAYS {
+            assert_eq!(accent_text_for(tray.accent, &DARK), tray.accent);
+        }
+    }
+
+    #[test]
+    fn the_text_on_each_accent_keeps_the_old_choice_for_all_six_accents() {
+        let expected = [0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff, 0x1c1c1e];
+        for (tray, want) in TRAYS.iter().zip(expected) {
+            assert_eq!(on_accent_of(hex(tray.accent)), hex(want), "{}", tray.name);
+        }
+    }
+
+    #[test]
+    fn the_ink_is_white_on_dark_and_black_on_light() {
+        assert_eq!(ink(true, 0.5), white_alpha(0.5));
+        assert_eq!(ink(false, 0.5), black_alpha(0.5));
+    }
+
+    #[test]
+    fn the_theme_follows_the_choice_and_the_system_only_when_asked() {
+        let dark_system = OrynTheme::new(0, ThemeChoice::System, true);
+        let light_system = OrynTheme::new(0, ThemeChoice::System, false);
+        assert!(dark_system.dark());
+        assert!(!light_system.dark());
+        assert!(!OrynTheme::new(0, ThemeChoice::Light, true).dark());
+        assert!(OrynTheme::new(0, ThemeChoice::Dark, false).dark());
+    }
+
+    #[test]
+    fn both_dark_appearances_count_as_dark() {
+        assert!(is_dark_appearance(WindowAppearance::Dark));
+        assert!(is_dark_appearance(WindowAppearance::VibrantDark));
+        assert!(!is_dark_appearance(WindowAppearance::Light));
+        assert!(!is_dark_appearance(WindowAppearance::VibrantLight));
     }
 }
