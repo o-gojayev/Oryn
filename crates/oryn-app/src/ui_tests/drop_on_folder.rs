@@ -182,6 +182,38 @@ fn a_file_dropped_on_a_file_in_the_columns_view_lands_in_the_folder_of_that_colu
     assert!(names_in(&a.join("docs")).is_empty());
 }
 
+fn is_highlighted(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) -> bool {
+    let row = bounds_of(cx, window, sel);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let color = crate::theme::palette(cx).accent;
+        let color = gpui_kit::Background::from(crate::theme::with_alpha(color, 0.35));
+        let scale = window.scale_factor();
+        window.painted_quads().iter().any(|q| {
+            q.background == color
+                && (q.bounds.origin.y.0 / scale - row.origin.y.as_f32()).abs() < 1.0
+                && (q.bounds.size.height.0 / scale - row.size.height.as_f32()).abs() < 1.0
+        })
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn only_a_folder_row_in_the_columns_view_is_highlighted_as_the_place_of_a_drop(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b, _c) = setup();
+    let (window, ws) = open(cx, &a, &b);
+    columns_with_docs_open(cx, window, &ws);
+    for (name, highlighted) in [("docs", true), ("x.txt", false)] {
+        let row = column_of(cx, window, name);
+        let at = bounds_of(cx, window, row).center();
+        hover(cx, window, at, &[b.join("other.txt")]);
+        assert_eq!(is_highlighted(cx, window, row), highlighted, "{name}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_file_dropped_on_a_file_row_lands_in_the_folder_of_the_pane(cx: &mut TestAppContext) {
     let _serial = serial();
