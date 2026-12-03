@@ -92,7 +92,7 @@ jobs:
         uses: taiki-e/install-action@6e06ae492485e6fb46d19b2658b80975e90a0b9e # nextest
 
       - name: Test
-        run: cargo nextest run --workspace
+        run: cargo nextest run --workspace --no-fail-fast
 
   package:
     name: Package (${{ matrix.os }})

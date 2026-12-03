@@ -58,7 +58,7 @@ jobs:
         uses: taiki-e/install-action@6e06ae492485e6fb46d19b2658b80975e90a0b9e # nextest
 
       - name: Test & Coverage
-        run: cargo llvm-cov nextest --workspace --lcov --output-path rust-coverage.lcov
+        run: cargo llvm-cov nextest --workspace --no-fail-fast --lcov --output-path rust-coverage.lcov
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
