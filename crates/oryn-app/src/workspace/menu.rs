@@ -972,7 +972,11 @@ impl Workspace {
                     ..
                 } => {
                     let selected = menu.selected == Some(ix);
-                    let hot = if *danger { p.tone(0xff6961) } else { p.accent };
+                    let hot = if *danger {
+                        p.tone(0xff6961)
+                    } else {
+                        p.accent_text
+                    };
                     let base = if *danger { p.tone(0xff6961) } else { p.text };
                     div()
                         .id(("menu-item", ix))

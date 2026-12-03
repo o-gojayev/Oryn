@@ -250,7 +250,7 @@ const LIGHT: Scheme = Scheme {
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub dark: bool,
-    surfaces: [u32; 2],
+    surfaces: [u32; 3],
     pub bg: Hsla,
     pub card: Hsla,
     pub divider: Hsla,
@@ -299,11 +299,19 @@ impl Palette {
     }
 }
 
+fn surfaces_of(s: &Scheme) -> [u32; 3] {
+    [
+        s.bg,
+        s.card,
+        mix(mix(s.card, 0x000000, 0.15), 0x000000, 0.025),
+    ]
+}
+
 fn accent_text_for(accent: u32, scheme: &Scheme) -> u32 {
     if scheme.dark {
         accent
     } else {
-        readable(accent, &[scheme.bg, scheme.card], 4.5)
+        readable(accent, &surfaces_of(scheme), 4.5)
     }
 }
 
@@ -317,11 +325,15 @@ pub fn palette(cx: &App) -> Palette {
     } else {
         LIGHT
     };
+    palette_of(&s, tray)
+}
+
+fn palette_of(s: &Scheme, tray: Tray) -> Palette {
     let accent = hex(tray.accent);
     let on_accent = on_accent_of(accent);
     Palette {
         dark: s.dark,
-        surfaces: [s.bg, s.card],
+        surfaces: surfaces_of(s),
         bg: hex(s.bg),
         card: hex(s.card),
         divider: ink(s.dark, 0.06),
@@ -338,7 +350,7 @@ pub fn palette(cx: &App) -> Palette {
         text_faint: hex(s.text_faint),
         accent,
         accent_hover: hex(tray.accent_hover),
-        accent_text: hex(accent_text_for(tray.accent, &s)),
+        accent_text: hex(accent_text_for(tray.accent, s)),
         on_accent,
         accent_soft: with_alpha(accent, 0.22),
         terminal_bg: hex(s.terminal_bg),
@@ -376,6 +388,49 @@ pub fn mono_font() -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn under(base: u32, shade: f32) -> u32 {
+        mix(base, 0x000000, shade)
+    }
+
+    fn light_overlays() -> Vec<(&'static str, u32)> {
+        vec![
+            (
+                "code span on the quick panel",
+                under(LIGHT.quick_panel, 0.08),
+            ),
+            ("code span on the card", under(LIGHT.card, 0.08)),
+            ("menu row on the menu panel", under(LIGHT.panel, 0.08)),
+            ("batch preview", under(LIGHT.card, 0.15)),
+            (
+                "batch preview odd row",
+                under(under(LIGHT.card, 0.15), 0.025),
+            ),
+        ]
+    }
+
+    #[test]
+    fn red_and_coral_text_reads_on_every_light_overlay() {
+        for tray in TRAYS {
+            let p = palette_of(&LIGHT, tray);
+            for (name, surface) in light_overlays() {
+                for text in [0xff8170, 0xff6961] {
+                    let colour: Rgba = p.tone(text).into();
+                    let v = (((colour.r * 255.0).round() as u32) << 16)
+                        | (((colour.g * 255.0).round() as u32) << 8)
+                        | (colour.b * 255.0).round() as u32;
+                    let ratio = contrast(v, surface);
+                    assert!(ratio >= 4.5, "{text:06x} on {name} is {ratio:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dark_tone_returns_the_colour_it_was_given() {
+        let p = palette_of(&DARK, TRAYS[0]);
+        assert_eq!(p.tone(0xff6961), hex(0xff6961));
+    }
 
     const SCHEMES: [&Scheme; 2] = [&DARK, &LIGHT];
 
