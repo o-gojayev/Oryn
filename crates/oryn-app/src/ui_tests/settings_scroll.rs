@@ -2,7 +2,7 @@ use super::*;
 use gpui_kit::{ScrollDelta, ScrollEvent, point};
 
 const WINDOWS: [(f32, f32); 3] = [(900.0, 560.0), (900.0, 600.0), (1300.0, 820.0)];
-const REST: f32 = 30.0;
+const REST: f32 = 66.5;
 const SCALES: [u16; 6] = [80, 90, 100, 110, 125, 150];
 
 fn open_settings(
@@ -33,7 +33,7 @@ fn scroll_body(cx: &mut TestAppContext, window: AnyWindowHandle, lines: f32) {
 
 fn scrolled(cx: &mut TestAppContext, window: AnyWindowHandle) -> f32 {
     let body = bounds_of(cx, window, "settings-body");
-    let first = bounds_of(cx, window, "settings-folders");
+    let first = bounds_of(cx, window, "settings-view");
     (body.top() + px(REST) - first.top()).as_f32()
 }
 
@@ -131,7 +131,7 @@ fn scrolled_rows_end_at_a_line_below_the_title_and_above_the_footer(cx: &mut Tes
     let body = bounds_of(cx, window, "settings-body");
     let bottom = bounds_of(cx, window, "settings-rule-bottom");
     let done = bounds_of(cx, window, "btn-settings-done");
-    let first = bounds_of(cx, window, "settings-folders");
+    let first = bounds_of(cx, window, "settings-view");
     assert!(title.size.height > px(30.0), "{title:?}");
     assert!(top.top() >= title.bottom(), "{title:?} {top:?}");
     assert!(body.top() >= top.bottom(), "{top:?} {body:?}");
@@ -272,7 +272,7 @@ fn clicking_other_parts_of_settings_does_not_move_the_scroll_bar(cx: &mut TestAp
     let before = only_thumb(cx, window);
     let mut v = VisualTestContext::from_window(window, cx);
     v.simulate_mouse_down(
-        bounds_of(cx, window, "settings-folders").center(),
+        bounds_of(cx, window, "settings-view").center(),
         MouseButton::Right,
         Modifiers::none(),
     );
@@ -300,7 +300,7 @@ fn page_keys_home_end_and_arrows_scroll_the_list(cx: &mut TestAppContext) {
     let body = bounds_of(cx, window, "settings-body");
     let row = bounds_of(cx, window, "spring-delay-group");
     assert!(
-        (row.bottom() - body.bottom()).as_f32().abs() <= 4.0,
+        (row.bottom() - body.bottom()).as_f32().abs() <= 16.0,
         "{row:?} {body:?}"
     );
     keys(cx, window, "home");

@@ -1,3 +1,4 @@
+use crate::shown::{Shown, SidebarSection, ToolbarButton};
 use crate::spring::Delay;
 use crate::ui::arrange::FoldersOnTop;
 use serde::{Deserialize, Serialize};
@@ -76,6 +77,8 @@ pub struct Settings {
     pub show_length: bool,
     pub preview_panel: bool,
     pub selection_bar: bool,
+    pub sidebar_sections: Shown<SidebarSection>,
+    pub toolbar_buttons: Shown<ToolbarButton>,
     pub window: Option<WindowPlace>,
 }
 
@@ -109,6 +112,8 @@ impl Default for Settings {
             show_length: false,
             preview_panel: false,
             selection_bar: true,
+            sidebar_sections: Shown::default(),
+            toolbar_buttons: Shown::default(),
             window: None,
         }
     }
@@ -521,5 +526,32 @@ mod tests {
         assert_eq!(RowHeight::Compact.pixels(), 24.0);
         assert_eq!(RowHeight::Normal.pixels(), 30.0);
         assert_eq!(RowHeight::Roomy.pixels(), 38.0);
+    }
+
+    #[test]
+    fn extra_sidebar_sections_and_toolbar_buttons_start_hidden_and_survive_a_save() {
+        use crate::shown::Visibility;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        let old = Settings::load_from(&path);
+        assert!(!old.sidebar_sections.shows(SidebarSection::Tags));
+        assert!(!old.toolbar_buttons.shows(ToolbarButton::Shelf));
+        let mut on = Settings::default();
+        on.sidebar_sections.set(SidebarSection::Tags, true);
+        on.toolbar_buttons.set(ToolbarButton::Shelf, true);
+        on.save_to(&path).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""sidebarSections": ["#));
+        assert!(text.contains(r#""toolbarButtons": ["#));
+        assert_eq!(Settings::load_from(&path), on);
+        fs::write(
+            &path,
+            r#"{"sidebarSections": ["nope"], "showLength": true}"#,
+        )
+        .unwrap();
+        let bad = Settings::load_from(&path);
+        assert_eq!(bad.sidebar_sections, Shown::default());
+        assert!(bad.show_length);
     }
 }

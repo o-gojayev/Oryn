@@ -51,6 +51,14 @@ pub(crate) fn data_dir() -> &'static Path {
     DIR.get_or_init(|| tempfile::tempdir().unwrap()).path()
 }
 
+pub(crate) fn show_every_section_and_button() {
+    std::fs::write(
+        data_dir().join("settings.json"),
+        r#"{"sidebarSections": ["bookmarks", "searches", "remote", "tags"], "toolbarButtons": ["sync", "flat", "remote", "shelf"]}"#,
+    )
+    .unwrap();
+}
+
 pub(crate) fn open(
     cx: &mut TestAppContext,
     left: &Path,
@@ -418,6 +426,7 @@ pub(crate) fn archive_rows_show_their_dates(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 pub(crate) fn sidebar_and_toolbar_controls_respond(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = dirs();
     std::fs::create_dir(a.join("deep")).unwrap();
     let (window, ws) = open(cx, &a, &b);
@@ -557,6 +566,7 @@ pub(crate) fn type_tag_name(cx: &mut TestAppContext, window: AnyWindowHandle, na
 #[gpui_kit::test]
 pub(crate) fn custom_tags_are_added_renamed_recoloured_and_deleted(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = dirs();
     let file = a.join("notes.txt");
     let mut tags = oryn_core::tools::tags::Tags::load();
@@ -1585,6 +1595,7 @@ pub(crate) fn title_bar_buttons_take_clicks_instead_of_dragging_the_window(
     cx: &mut TestAppContext,
 ) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, window, _ws, chrome) = with_chrome(cx);
 
     for sel in [
@@ -3173,6 +3184,7 @@ pub(crate) fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppCon
 #[gpui_kit::test]
 pub(crate) fn a_bookmark_opens_its_folder_and_selects_its_item(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = dirs();
     std::fs::create_dir(a.join("projects")).unwrap();
     let (window, ws) = open(cx, &a, &b);
@@ -3199,6 +3211,7 @@ pub(crate) fn a_bookmark_opens_its_folder_and_selects_its_item(cx: &mut TestAppC
 #[gpui_kit::test]
 pub(crate) fn bookmarks_are_renamed_and_removed_from_their_rows(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::AddBookmark);
@@ -3225,6 +3238,7 @@ pub(crate) fn bookmarks_are_renamed_and_removed_from_their_rows(cx: &mut TestApp
 #[gpui_kit::test]
 pub(crate) fn a_bookmark_whose_folder_is_gone_reports_it_and_stays_put(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = dirs();
     let gone = a.join("gone");
     std::fs::create_dir(&gone).unwrap();
@@ -4582,6 +4596,7 @@ fn the_system_drive_row_opens_the_root_when_no_volumes_are_listed(cx: &mut TestA
 #[gpui_kit::test]
 fn the_bookmarks_plus_button_starts_a_new_bookmark(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
     click(cx, window, "bookmarks-add");
@@ -4595,6 +4610,7 @@ fn the_bookmarks_plus_button_starts_a_new_bookmark(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn an_empty_bookmark_section_renders_its_hint(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
     assert!(bookmarks(cx, &ws).is_empty());
@@ -4761,6 +4777,7 @@ fn a_copy_to_a_server_that_has_closed_is_refused_with_its_error(cx: &mut TestApp
 #[gpui_kit::test]
 fn a_bookmark_whose_item_is_gone_opens_its_folder(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
     cursor_to(cx, &ws, "notes.txt");
@@ -4776,6 +4793,7 @@ fn a_bookmark_whose_item_is_gone_opens_its_folder(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_renamed_bookmark_clashing_with_another_keeps_the_dialog_open(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_every_section_and_button();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::AddBookmark);
@@ -5495,6 +5513,7 @@ mod settings_scroll;
 mod settings_sections;
 mod settings_values;
 mod shelf;
+mod shown_parts;
 mod sidebar_rows;
 mod space_check;
 mod spring_folders;

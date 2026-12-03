@@ -7,11 +7,13 @@ use crate::scale::px;
 use oryn_core::media_columns::MediaColumn;
 use oryn_core::settings::{RowHeight, ThemeChoice, UI_SCALES};
 use oryn_core::settings_sections::{Section, matches};
+use oryn_core::shown::{SidebarSection, ToolbarButton, Visibility};
 use oryn_core::spring::Delay;
 use oryn_core::ui::arrange::FoldersOnTop;
 
 use super::Workspace;
 use crate::actions::*;
+use crate::icons::icon;
 use crate::pane::ViewMode;
 use crate::scrollbar::{Scroll, Scrollbar, Step};
 use crate::theme::{OrynTheme, Palette, TRAYS, black_alpha, hex, with_alpha};
@@ -33,6 +35,8 @@ enum Toggle {
     Length,
     Preview,
     SelectionBar,
+    Section(SidebarSection),
+    Button(ToolbarButton),
 }
 
 pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
@@ -43,7 +47,7 @@ pub(crate) const HIDDEN_HELP: &str = if cfg!(windows) {
     "List files and folders whose names start with a dot."
 };
 
-const TOGGLES: [(Toggle, Section, &str, &str, &str); 15] = [
+const TOGGLES: [(Toggle, Section, &str, &str, &str); 23] = [
     (
         Toggle::ShowHidden,
         Section::Files,
@@ -88,10 +92,10 @@ const TOGGLES: [(Toggle, Section, &str, &str, &str); 15] = [
     ),
     (
         Toggle::Sidebar,
-        Section::Window,
+        Section::Sidebar,
         "settings-sidebar",
-        "Sidebar",
-        "Show favourites, drives and tags on the left.",
+        "Show sidebar",
+        "Show favourites and drives on the left.",
     ),
     (
         Toggle::StartOnHome,
@@ -126,14 +130,70 @@ const TOGGLES: [(Toggle, Section, &str, &str, &str); 15] = [
         Section::Window,
         "settings-preview",
         "Preview panel",
-        "Shows the selected file on the right.",
+        "Show the selected file on the right.",
     ),
     (
         Toggle::SelectionBar,
-        Section::Look,
+        Section::Window,
         "settings-selection-bar",
         "Selection bar",
-        "Shows cut, copy and delete under the files.",
+        "Show cut, copy and delete under the files while some are selected.",
+    ),
+    (
+        Toggle::Section(SidebarSection::Bookmarks),
+        Section::Sidebar,
+        "settings-show-bookmarks",
+        "Bookmarks",
+        "Show your bookmarked files and folders in the sidebar.",
+    ),
+    (
+        Toggle::Section(SidebarSection::Searches),
+        Section::Sidebar,
+        "settings-show-searches",
+        "Searches",
+        "Show your saved searches in the sidebar.",
+    ),
+    (
+        Toggle::Section(SidebarSection::Remote),
+        Section::Sidebar,
+        "settings-show-remote",
+        "Remote (SFTP)",
+        "Show your saved SFTP servers in the sidebar.",
+    ),
+    (
+        Toggle::Section(SidebarSection::Tags),
+        Section::Sidebar,
+        "settings-show-tags",
+        "Tags",
+        "Show your colour tags in the sidebar.",
+    ),
+    (
+        Toggle::Button(ToolbarButton::Sync),
+        Section::Toolbar,
+        "settings-show-sync",
+        "Sync browsing",
+        "Show a button that makes both panes open matching folders together.",
+    ),
+    (
+        Toggle::Button(ToolbarButton::Flat),
+        Section::Toolbar,
+        "settings-show-flat",
+        "Flat view",
+        "Show a button that lists the files of every subfolder in one list.",
+    ),
+    (
+        Toggle::Button(ToolbarButton::Remote),
+        Section::Toolbar,
+        "settings-show-remote-button",
+        "Remote servers",
+        "Show a button that opens your SFTP servers.",
+    ),
+    (
+        Toggle::Button(ToolbarButton::Shelf),
+        Section::Toolbar,
+        "settings-show-shelf",
+        "Shelf",
+        "Show a button that opens the Shelf, a place to gather files before you copy or move them.",
     ),
     (
         Toggle::Spring,
@@ -162,6 +222,8 @@ fn selector(section: Section) -> &'static str {
         Section::Deleting => "section-deleting",
         Section::CopyMove => "section-copy-move",
         Section::Window => "section-window",
+        Section::Sidebar => "section-sidebar",
+        Section::Toolbar => "section-toolbar",
         Section::Editor => "section-editor",
         Section::Updates => "section-updates",
     }
@@ -273,6 +335,8 @@ impl Workspace {
             Toggle::Length => self.settings.show_length,
             Toggle::Preview => self.preview_panel,
             Toggle::SelectionBar => self.settings.selection_bar,
+            Toggle::Section(section) => self.settings.sidebar_sections.shows(section),
+            Toggle::Button(button) => self.settings.toolbar_buttons.shows(button),
         }
     }
 
@@ -300,6 +364,8 @@ impl Workspace {
             Toggle::Sidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
             Toggle::Preview => self.toggle_preview_panel(&TogglePreviewPanel, window, cx),
             Toggle::SelectionBar => self.settings.selection_bar = !self.settings.selection_bar,
+            Toggle::Section(section) => self.settings.sidebar_sections.toggle(section),
+            Toggle::Button(button) => self.settings.toolbar_buttons.toggle(button),
             Toggle::StartOnHome => self.settings.start_on_home = !self.settings.start_on_home,
             Toggle::FolderSizes => {
                 let on = !self.settings.auto_folder_sizes;
@@ -430,6 +496,23 @@ impl Workspace {
         cx.notify();
     }
 
+    fn settings_card(rows: Vec<AnyElement>, p: &Palette) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .rounded(px(10.0))
+            .bg(p.ink(0.035))
+            .border_1()
+            .border_color(p.ink(0.08))
+            .children(rows.into_iter().enumerate().map(|(ix, row)| {
+                div()
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .when(ix > 0, |d| d.border_t_1().border_color(p.ink(0.07)))
+                    .child(row)
+            }))
+    }
+
     fn settings_query(&self, cx: &App) -> String {
         self.settings_search
             .as_ref()
@@ -447,13 +530,24 @@ impl Workspace {
         let query = self.settings_query(cx).trim().to_string();
         let searching = !query.is_empty();
         let current = cx.try_global::<OrynTheme>().map(|t| t.tray).unwrap_or(0) % TRAYS.len();
-        let section = |label: &'static str| {
+        let section = |label: &'static str, hint: &'static str| {
             div()
-                .mb(px(8.0))
-                .text_size(px(11.0))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(p.text_muted)
-                .child(label.to_uppercase())
+                .mb(px(10.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(p.text_strong)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(p.text_muted)
+                        .child(hint),
+                )
         };
         let rule = |sel: &'static str| {
             div()
@@ -749,7 +843,7 @@ impl Workspace {
                 el: div()
                     .flex()
                     .flex_col()
-                    .child(section("Theme"))
+                    .child(section("Theme", "Light, dark, or follow the computer."))
                     .child(
                         div()
                             .id("theme-group")
@@ -781,7 +875,10 @@ impl Workspace {
                 el: div()
                     .flex()
                     .flex_col()
-                    .child(section("Accent"))
+                    .child(section(
+                        "Accent colour",
+                        "The colour of selections, folders and buttons.",
+                    ))
                     .child(
                         div()
                             .debug_selector(|| "settings-accent".into())
@@ -798,7 +895,7 @@ impl Workspace {
                 el: div()
                     .flex()
                     .flex_col()
-                    .child(section("Row height"))
+                    .child(section("Row height", "How close the rows of a list are."))
                     .child(
                         div()
                             .id("row-height-group")
@@ -819,25 +916,22 @@ impl Workspace {
                             .bg(p.ink(0.06))
                             .children(row_height_modes),
                     )
-                    .child(
-                        div()
-                            .mt(px(6.0))
-                            .text_size(px(11.5))
-                            .text_color(p.text_muted)
-                            .child("How close the rows of a list are."),
-                    )
                     .into_any_element(),
             },
             Control {
-                section: Section::Look,
+                section: Section::Files,
                 title: "View",
                 words: "List Grid Columns how a folder opens",
                 el: div()
                     .flex()
                     .flex_col()
-                    .child(section("View"))
+                    .child(section(
+                        "View",
+                        "How folders open: as a list, as a grid of icons or in columns.",
+                    ))
                     .child(
                         div()
+                            .debug_selector(|| "settings-view".into())
                             .flex()
                             .p(px(2.0))
                             .gap(px(2.0))
@@ -855,7 +949,10 @@ impl Workspace {
             el: div()
                 .flex()
                 .flex_col()
-                .child(section("Interface scale"))
+                .child(section(
+                    "Interface scale",
+                    "Makes all text and controls larger or smaller.",
+                ))
                 .child(
                     div()
                         .flex()
@@ -874,7 +971,10 @@ impl Workspace {
             el: div()
                 .flex()
                 .flex_col()
-                .child(section("Folders on top"))
+                .child(section(
+                    "Folders on top",
+                    "Keep folders above files when sorting. \"Except by date\" mixes them when sorting by date modified.",
+                ))
                 .child(
                     div()
                         .debug_selector(|| "settings-folders".into())
@@ -884,15 +984,6 @@ impl Workspace {
                         .rounded(px(8.0))
                         .bg(p.ink(0.06))
                         .children(folder_modes),
-                )
-                .child(
-                    div()
-                        .mt(px(6.0))
-                        .text_size(px(11.5))
-                        .text_color(p.text_muted)
-                        .child(
-                            "Keep folders above files when sorting. \"Except by date\" mixes them when sorting by date modified.",
-                        ),
                 )
                 .into_any_element(),
         });
@@ -909,7 +1000,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .gap(px(12.0))
-                .py(px(8.0))
+                .py(px(2.0))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, w, cx| this.flip(t, w, cx)))
                 .child(
@@ -967,8 +1058,7 @@ impl Workspace {
             words: "Program used to open a file with F4",
             el: editor_row.into_any_element(),
         });
-        let mut body: Vec<AnyElement> = Vec::new();
-        let mut shown_section: Option<Section> = None;
+        let mut cards: Vec<(Section, Vec<AnyElement>)> = Vec::new();
         for control in controls {
             let visible = if searching {
                 matches(&query, &[control.title, control.words])
@@ -978,25 +1068,26 @@ impl Workspace {
             if !visible {
                 continue;
             }
-            if searching && shown_section != Some(control.section) {
-                shown_section = Some(control.section);
+            match cards.last_mut() {
+                Some((sec, rows)) if *sec == control.section => rows.push(control.el),
+                _ => cards.push((control.section, vec![control.el])),
+            }
+        }
+        let mut body: Vec<AnyElement> = Vec::new();
+        for (sec, rows) in cards {
+            if searching {
                 body.push(
                     div()
-                        .mt(px(8.0))
-                        .mb(px(4.0))
-                        .text_size(px(11.0))
+                        .mt(px(if body.is_empty() { 0.0 } else { 14.0 }))
+                        .mb(px(6.0))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_muted)
-                        .child(control.section.title().to_uppercase())
+                        .child(sec.title())
                         .into_any_element(),
                 );
             }
-            let gap = if control.section == Section::Look && !body.is_empty() {
-                10.0
-            } else {
-                0.0
-            };
-            body.push(div().pt(px(gap)).child(control.el).into_any_element());
+            body.push(Self::settings_card(rows, p).into_any_element());
         }
         if searching && body.is_empty() {
             body.push(
@@ -1013,6 +1104,7 @@ impl Workspace {
         } else {
             self.settings_section.title()
         };
+        let summary = (!searching).then(|| self.settings_section.summary());
         let sidebar_rows = Section::ALL.iter().enumerate().map(|(ix, &s)| {
             let on = !searching && s == self.settings_section;
             div()
@@ -1025,6 +1117,7 @@ impl Workspace {
                 .tab_stop(true)
                 .flex()
                 .items_center()
+                .gap(px(9.0))
                 .px(px(10.0))
                 .py(px(6.0))
                 .rounded(px(7.0))
@@ -1039,6 +1132,11 @@ impl Workspace {
                         this.pick_section(s, w, cx);
                     }
                 }))
+                .child(icon(
+                    s.icon(),
+                    15.0,
+                    if on { p.on_accent } else { p.text_muted },
+                ))
                 .child(s.title())
         });
         let search_box = self.settings_search.as_ref().map(|search| {
@@ -1101,7 +1199,7 @@ impl Workspace {
                         .role(Role::Dialog)
                         .aria_label("Settings")
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .w(px(720.0))
+                        .w(px(780.0))
                         .max_w(relative(0.95))
                         .max_h(relative(0.9))
                         .flex()
@@ -1137,12 +1235,15 @@ impl Workspace {
                                 .child(
                                     div()
                                         .flex_none()
-                                        .w(px(180.0))
+                                        .w(px(190.0))
                                         .flex()
                                         .flex_col()
                                         .gap(px(2.0))
-                                        .pt(px(8.0))
-                                        .pr(px(12.0))
+                                        .pt(px(10.0))
+                                        .pr(px(14.0))
+                                        .mr(px(18.0))
+                                        .border_r_1()
+                                        .border_color(p.ink(0.08))
                                         .children(search_box)
                                         .child(
                                             div()
@@ -1173,12 +1274,26 @@ impl Workspace {
                                         .child(
                                             div()
                                                 .debug_selector(|| "settings-section-title".into())
-                                                .pt(px(8.0))
-                                                .pb(px(8.0))
-                                                .text_size(px(14.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(p.text_strong)
-                                                .child(heading),
+                                                .pt(px(10.0))
+                                                .pb(px(12.0))
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(3.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(17.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(p.text_strong)
+                                                        .child(heading),
+                                                )
+                                                .when_some(summary, |d, text| {
+                                                    d.child(
+                                                        div()
+                                                            .text_size(px(12.0))
+                                                            .text_color(p.text_muted)
+                                                            .child(text),
+                                                    )
+                                                }),
                                         )
                                         .child(
                                             div()
