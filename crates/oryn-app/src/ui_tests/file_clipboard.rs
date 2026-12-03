@@ -10,12 +10,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 type Published = Vec<(Vec<PathBuf>, Effect, String)>;
 
 static PUBLISHED: Mutex<Published> = Mutex::new(Vec::new());
-static HELD: Mutex<Option<Effect>> = Mutex::new(None);
+static CUT: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
 static CLEARS: AtomicUsize = AtomicUsize::new(0);
 
 fn record(paths: &[PathBuf], effect: Effect, text: &str) -> Result<(), String> {
     PUBLISHED.lock().push((paths.to_vec(), effect, text.into()));
-    *HELD.lock() = Some(effect);
+    *CUT.lock() = (effect == Effect::Move).then(|| paths.to_vec());
     Ok(())
 }
 
@@ -23,22 +23,22 @@ fn refuse(_: &[PathBuf], _: Effect, _: &str) -> Result<(), String> {
     Err(BUSY.into())
 }
 
-fn held() -> Option<Effect> {
-    *HELD.lock()
+fn cut_on_clipboard() -> Option<Vec<PathBuf>> {
+    CUT.lock().clone()
 }
 
 fn emptied() {
     CLEARS.fetch_add(1, Ordering::SeqCst);
-    *HELD.lock() = None;
+    *CUT.lock() = None;
 }
 
 fn install(publish: fn(&[PathBuf], Effect, &str) -> Result<(), String>) {
     PUBLISHED.lock().clear();
-    *HELD.lock() = None;
+    *CUT.lock() = None;
     CLEARS.store(0, Ordering::SeqCst);
     file_clipboard::set_backend(Some(Backend {
         publish,
-        effect: held,
+        cut: cut_on_clipboard,
         clear: emptied,
     }));
 }
@@ -67,6 +67,11 @@ fn files_on_clipboard(cx: &mut TestAppContext, text: Option<&str>, paths: &[Path
             paths.iter().cloned().collect(),
         )));
     cx.write_to_clipboard(item);
+}
+
+fn cut_elsewhere(cx: &mut TestAppContext, paths: &[PathBuf]) {
+    *CUT.lock() = Some(paths.to_vec());
+    files_on_clipboard(cx, None, paths);
 }
 
 fn emptied_by_windows(cx: &mut TestAppContext) {
@@ -220,8 +225,7 @@ fn files_cut_in_another_program_are_moved_when_pasted(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Move);
-    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    cut_elsewhere(cx, &[a.join("notes.txt")]);
     send(cx, window, SwitchPane);
     send(cx, window, PasteItems);
     settle(cx, &ws, 1);
@@ -238,7 +242,7 @@ fn files_copied_in_another_program_are_copied_when_pasted(cx: &mut TestAppContex
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Copy);
+    *CUT.lock() = None;
     files_on_clipboard(cx, None, &[a.join("notes.txt")]);
     send(cx, window, SwitchPane);
     send(cx, window, PasteItems);
@@ -249,12 +253,30 @@ fn files_copied_in_another_program_are_copied_when_pasted(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn files_copied_in_another_program_stay_copies_when_another_cut_is_on_the_clipboard(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.txt"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    *CUT.lock() = Some(vec![a.join("other.txt")]);
+    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    send(cx, window, SwitchPane);
+    send(cx, window, PasteItems);
+    settle(cx, &ws, 1);
+    assert_eq!(names_in(&b), vec!["notes.txt"]);
+    assert!(a.join("notes.txt").is_file());
+    assert!(a.join("other.txt").is_file());
+    assert_eq!(clears(), 0);
+}
+
+#[gpui_kit::test]
 fn a_second_paste_after_a_cut_in_another_program_moves_nothing_again(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Move);
-    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    cut_elsewhere(cx, &[a.join("notes.txt")]);
     send(cx, window, SwitchPane);
     send(cx, window, PasteItems);
     settle(cx, &ws, 1);
@@ -296,8 +318,7 @@ fn moving_one_file_of_a_cut_in_another_program_keeps_the_clipboard_for_the_rest(
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("other.txt"), "other").unwrap();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Move);
-    files_on_clipboard(cx, None, &[a.join("notes.txt"), a.join("other.txt")]);
+    cut_elsewhere(cx, &[a.join("notes.txt"), a.join("other.txt")]);
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, MoveToOther);
     dispatch_now(cx, window, ConfirmPrompt);
@@ -305,7 +326,10 @@ fn moving_one_file_of_a_cut_in_another_program_keeps_the_clipboard_for_the_rest(
     settle(cx, &ws, 1);
     assert_eq!(names_in(&b), vec!["notes.txt"]);
     assert_eq!(clears(), 0);
-    assert_eq!(held(), Some(Effect::Move));
+    assert_eq!(
+        cut_on_clipboard(),
+        Some(vec![a.join("notes.txt"), a.join("other.txt")])
+    );
     send(cx, window, SwitchPane);
     send(cx, window, PasteItems);
     settle(cx, &ws, 1);
@@ -319,8 +343,7 @@ fn a_cut_whose_move_is_cancelled_in_the_queue_stays_on_the_clipboard(cx: &mut Te
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("other.txt"), "other").unwrap();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Move);
-    files_on_clipboard(cx, None, &[a.join("other.txt")]);
+    cut_elsewhere(cx, &[a.join("other.txt")]);
     let first = crate::workspace::hold_next_job();
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, CopyToOther);
@@ -336,7 +359,7 @@ fn a_cut_whose_move_is_cancelled_in_the_queue_stays_on_the_clipboard(cx: &mut Te
     settle(cx, &ws, 1);
     assert!(a.join("other.txt").is_file());
     assert_eq!(clears(), 0);
-    assert_eq!(held(), Some(Effect::Move));
+    assert_eq!(cut_on_clipboard(), Some(vec![a.join("other.txt")]));
 }
 
 #[gpui_kit::test]
@@ -345,20 +368,19 @@ fn a_cut_that_changed_on_the_clipboard_during_its_move_is_not_cleared(cx: &mut T
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("other.txt"), "other").unwrap();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Move);
-    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    cut_elsewhere(cx, &[a.join("notes.txt")]);
     let first = crate::workspace::hold_next_job();
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, MoveToOther);
     dispatch_now(cx, window, ConfirmPrompt);
     cx.run_until_parked();
-    files_on_clipboard(cx, None, &[a.join("other.txt")]);
+    cut_elsewhere(cx, &[a.join("other.txt")]);
     first.send(()).unwrap();
     cx.run_until_parked();
     settle(cx, &ws, 1);
     assert_eq!(names_in(&b), vec!["notes.txt"]);
     assert_eq!(clears(), 0);
-    assert_eq!(held(), Some(Effect::Move));
+    assert_eq!(cut_on_clipboard(), Some(vec![a.join("other.txt")]));
 }
 
 #[gpui_kit::test]
@@ -407,8 +429,7 @@ fn a_paste_of_a_cut_still_moving_from_another_program_starts_nothing(cx: &mut Te
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Move);
-    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    cut_elsewhere(cx, &[a.join("notes.txt")]);
     let first = crate::workspace::hold_next_job();
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, MoveToOther);
@@ -460,8 +481,7 @@ fn a_paste_of_a_cut_waiting_in_the_queue_starts_nothing(cx: &mut TestAppContext)
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("second.txt"), "second").unwrap();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Move);
-    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    cut_elsewhere(cx, &[a.join("notes.txt")]);
     let first = crate::workspace::hold_next_job();
     cursor_to(cx, &ws, "second.txt");
     send(cx, window, CopyToOther);
@@ -492,8 +512,7 @@ fn a_paste_of_a_cut_whose_queued_move_was_cancelled_works_again(cx: &mut TestApp
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("second.txt"), "second").unwrap();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Move);
-    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    cut_elsewhere(cx, &[a.join("notes.txt")]);
     let first = crate::workspace::hold_next_job();
     cursor_to(cx, &ws, "second.txt");
     send(cx, window, CopyToOther);
@@ -521,14 +540,13 @@ fn a_paste_of_another_cut_while_a_move_runs_is_not_held_back(cx: &mut TestAppCon
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("second.txt"), "second").unwrap();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Move);
-    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    cut_elsewhere(cx, &[a.join("notes.txt")]);
     let first = crate::workspace::hold_next_job();
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, MoveToOther);
     dispatch_now(cx, window, ConfirmPrompt);
     cx.run_until_parked();
-    files_on_clipboard(cx, None, &[a.join("second.txt")]);
+    cut_elsewhere(cx, &[a.join("second.txt")]);
     paste_on_other_pane(cx, window, &ws);
     cx.run_until_parked();
     assert_eq!(queued(cx, &ws).len(), 1);
@@ -547,14 +565,13 @@ fn a_copy_of_files_that_are_being_moved_is_not_held_back(cx: &mut TestAppContext
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
-    *HELD.lock() = Some(Effect::Move);
-    files_on_clipboard(cx, None, &[a.join("notes.txt")]);
+    cut_elsewhere(cx, &[a.join("notes.txt")]);
     let first = crate::workspace::hold_next_job();
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, MoveToOther);
     dispatch_now(cx, window, ConfirmPrompt);
     cx.run_until_parked();
-    *HELD.lock() = Some(Effect::Copy);
+    *CUT.lock() = None;
     paste_on_other_pane(cx, window, &ws);
     cx.run_until_parked();
     assert_ne!(
