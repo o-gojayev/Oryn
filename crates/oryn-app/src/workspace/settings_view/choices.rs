@@ -237,6 +237,7 @@ pub(super) fn view_control(ws: &Workspace, p: &Palette, cx: &mut Context<Workspa
     .map(|(mode, label)| {
         let on = ws.view == mode;
         choice_button(p, SharedString::from(format!("view-{label}")), label, on)
+            .debug_selector(move || format!("view-{}", label.to_lowercase()))
             .tab_stop(true)
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, w, cx| this.pick_view(mode, w, cx)))

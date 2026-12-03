@@ -111,6 +111,7 @@ impl FilePane {
         }
         match outcome {
             Ok(mut items) => {
+                self.history_saved = None;
                 if !self.show_hidden {
                     items.retain(|r| !r.hidden);
                 }
@@ -158,6 +159,10 @@ impl FilePane {
                 self.read_media_missing(cx);
             }
             Err(err) => {
+                if let Some((back, forward)) = self.history_saved.take() {
+                    self.back = back;
+                    self.forward = forward;
+                }
                 self.error = Some(plain_error(&format!("Can't open this folder: {err}")).into());
             }
         }
@@ -295,10 +300,16 @@ impl FilePane {
         if path == self.destination() {
             return;
         }
+        self.push_history();
+        self.load(path, None, cx);
+    }
+
+    fn push_history(&mut self) {
+        self.history_saved
+            .get_or_insert_with(|| (self.back.clone(), self.forward.clone()));
         let here = self.settled_path();
         self.back.extend(here);
         self.forward.clear();
-        self.load(path, None, cx);
     }
 
     pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
@@ -310,9 +321,7 @@ impl FilePane {
             self.refresh(Some(&name), cx);
             return;
         }
-        let here = self.settled_path();
-        self.back.extend(here);
-        self.forward.clear();
+        self.push_history();
         self.load(dir.to_path_buf(), Some(&name), cx);
     }
 
@@ -361,14 +370,18 @@ impl FilePane {
 
     pub fn go_back_steps(&mut self, count: usize, cx: &mut Context<Self>) {
         let here = self.settled_path();
+        let saved = (self.back.clone(), self.forward.clone());
         if let Some(target) = history::step(&mut self.back, &mut self.forward, here, count) {
+            self.history_saved.get_or_insert(saved);
             self.load(target, None, cx);
         }
     }
 
     pub fn go_forward_steps(&mut self, count: usize, cx: &mut Context<Self>) {
         let here = self.settled_path();
+        let saved = (self.back.clone(), self.forward.clone());
         if let Some(target) = history::step(&mut self.forward, &mut self.back, here, count) {
+            self.history_saved.get_or_insert(saved);
             self.load(target, None, cx);
         }
     }
@@ -415,9 +428,7 @@ impl FilePane {
             return;
         };
         let from = self.title().to_string();
-        let here = self.settled_path();
-        self.back.extend(here);
-        self.forward.clear();
+        self.push_history();
         self.load(parent, Some(&from), cx);
     }
 

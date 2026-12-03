@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A damaged tags or favorites file is kept with a `.bad` ending. Before, the next save replaced it and everything in it was lost.
 
+### Fixed
+- The View choice under Settings > Look sets the view for every folder without a saved view, in every tab, and it is kept after a restart. It no longer saves a view for the current folder.
+- Reopen Closed Tab puts the tab after the pinned tabs, and Unpin Tab no longer crashes.
+- Batch Rename says "Select files from one folder." and does not open when the selected files are in different folders.
+- A folder that fails to open no longer changes Back and Forward.
+- Enter on a path in the command palette says when the folder does not exist, and reveals the file when the path is a file.
+- The Copy and Move dialogs accept "~" and "~/folder".
+
 ## [0.0.15] - 2026-12-03
 
 ### Added
