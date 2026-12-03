@@ -651,7 +651,7 @@ fn run_steps(
                 if dst.starts_with(src) {
                     Err("can't put a folder inside itself".into())
                 } else {
-                    replaced = dst.symlink_metadata().is_ok();
+                    replaced = (claim.existed || made_now) && dst.symlink_metadata().is_ok();
                     moved_to = Some(dst.clone());
                     if replaced && kind == BatchKind::Move {
                         landings = landings_of(src, &dst);
