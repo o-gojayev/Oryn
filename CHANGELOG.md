@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A damaged tags or favorites file is kept with a `.bad` ending. Before, the next save replaced it and everything in it was lost.
 
 ### Fixed
+- The grid fills the window as soon as it opens and when the window changes size. Before, it showed one column until the next click or key.
 - The grid shows the right number of columns at every interface scale, and the arrow keys move by that same count.
 - Text on accent buttons is white or near black, whichever reads better, in normal and hover state for every accent.
 - Danger buttons in dialogs and tools use one darker red with white text that reads clearly, in normal and hover state.

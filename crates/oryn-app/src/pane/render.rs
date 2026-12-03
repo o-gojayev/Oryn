@@ -123,7 +123,8 @@ impl FilePane {
                                 let _ = this.update(cx, |pane, cx| {
                                     if (pane.date_head_w - w).abs() > 0.5 {
                                         pane.date_head_w = w;
-                                        cx.notify();
+                                        let id = cx.entity_id();
+                                        cx.defer(move |cx| cx.notify(id));
                                     }
                                 });
                             },
@@ -173,7 +174,8 @@ impl FilePane {
                             this.update(cx, |pane, cx| {
                                 if (pane.grid_width - w).abs() > 0.5 {
                                     pane.grid_width = w;
-                                    cx.notify();
+                                    let id = cx.entity_id();
+                                    cx.defer(move |cx| cx.notify(id));
                                 }
                             });
                         }

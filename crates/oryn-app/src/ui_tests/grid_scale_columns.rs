@@ -43,3 +43,32 @@ fn grid_tiles_at_150_percent_fit_the_window_and_down_moves_one_row(cx: &mut Test
         assert!(tile.right() <= grid.right(), "tile cut: {tile:?} {grid:?}");
     }
 }
+
+fn same_row_without_a_new_frame(cx: &mut TestAppContext, window: AnyWindowHandle) -> usize {
+    cx.run_until_parked();
+    let mut v = VisualTestContext::from_window(window, cx);
+    let tiles: Vec<_> = (0..40)
+        .filter_map(|n| v.debug_bounds(leak(format!("row-f{n:02}.txt"))))
+        .collect();
+    tiles.iter().filter(|b| b.top() == tiles[0].top()).count()
+}
+
+#[gpui_kit::test]
+fn the_grid_fills_its_width_without_another_event(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    for n in 0..40 {
+        std::fs::write(a.join(format!("f{n:02}.txt")), "x").unwrap();
+    }
+    let (window, _ws) = open(cx, &a, &b);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(900.0)));
+    cx.run_until_parked();
+    cx.dispatch_action(window, ViewGrid);
+    assert!(same_row_without_a_new_frame(cx, window) > 2);
+
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1000.0), px(900.0)));
+    let narrow = same_row_without_a_new_frame(cx, window);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1800.0), px(900.0)));
+    let wide = same_row_without_a_new_frame(cx, window);
+    assert!(wide > narrow, "{wide} {narrow}");
+}
