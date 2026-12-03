@@ -1,5 +1,6 @@
 use super::*;
 use oryn_core::settings::RowHeight;
+use oryn_core::ui::arrange::ViewMode;
 
 fn tall_window(cx: &mut TestAppContext, window: AnyWindowHandle) {
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(1800.0)));
@@ -354,4 +355,48 @@ fn tab_reaches_the_row_height_group(cx: &mut TestAppContext) {
                 .unwrap();
     }
     assert!(reached);
+}
+
+#[gpui_kit::test]
+fn page_down_in_columns_and_grid_ignores_the_row_height(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    many(&a);
+    let (window, ws) = open(cx, &a, &b);
+    tall_window(cx, window);
+    for view in [ViewMode::Columns, ViewMode::Grid] {
+        cx.update(|cx| {
+            ws.read(cx)
+                .pane_at(0)
+                .update(cx, |p, cx| p.set_view(view, cx))
+        });
+        cx.run_until_parked();
+        let mut landed = Vec::new();
+        for height in [RowHeight::Compact, RowHeight::Normal, RowHeight::Roomy] {
+            cx.update(|cx| {
+                ws.read(cx)
+                    .pane_at(0)
+                    .update(cx, |p, cx| p.set_row_height(height, cx))
+            });
+            send(cx, window, crate::actions::MoveHome);
+            send(cx, window, crate::actions::PageDown);
+            landed.push(cursor_name(cx, &ws));
+        }
+        assert_eq!(landed[0], landed[1], "{view:?}");
+        assert_eq!(landed[1], landed[2], "{view:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn tab_stops_only_on_the_chosen_row_height(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open_settings(cx, &a, &b);
+    click(cx, window, "row-height-roomy");
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..80 {
+        keys(cx, window, "tab");
+        seen.extend(focused(cx, window, &ws));
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [2]);
 }

@@ -178,3 +178,16 @@ fn tab_reaches_the_theme_group_and_the_arrows_then_change_the_theme(cx: &mut Tes
     visual(cx, window).simulate_keystrokes(if at == 0 { "right" } else { "left" });
     assert_ne!(saved_settings().theme, ThemeChoice::Dark);
 }
+
+#[gpui_kit::test]
+fn tab_stops_only_on_the_chosen_theme(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (window, ws) = open_settings_tall(cx);
+    click(cx, window, "theme-system");
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..80 {
+        visual(cx, window).simulate_keystrokes("tab");
+        seen.extend(focused_theme(cx, window, &ws));
+    }
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [2]);
+}

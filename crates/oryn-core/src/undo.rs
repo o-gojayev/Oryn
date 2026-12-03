@@ -12,7 +12,7 @@ use crate::batch::Progress;
 use crate::links::{make_link, remove_link};
 use crate::no_replace::rename_to_free_name;
 use crate::services::fs_delete::delete_path;
-use crate::services::fs_rename::{entry_id, same_entry};
+use crate::services::fs_rename::{entry_id, same_entry, EntryId};
 use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
 use crate::set_date;
 use crate::ui::rename::{apply_plan_with, Mover, Planned};
@@ -61,13 +61,25 @@ fn hash_entry(hasher: &mut DefaultHasher, rel: &Path, meta: &fs::Metadata) {
         .hash(hasher);
 }
 
+pub fn folder_stamp_of(path: &Path) -> Option<u64> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    folder_stamp(entry_id(path, &meta))
+}
+
 pub fn shallow_stamp(path: &Path) -> Option<u64> {
     let meta = path.symlink_metadata().ok()?;
     if !meta.is_dir() {
         return stamp(path);
     }
+    folder_stamp(entry_id(path, &meta))
+}
+
+fn folder_stamp(id: Option<EntryId>) -> Option<u64> {
     let mut hasher = DefaultHasher::new();
-    entry_id(path, &meta).hash(&mut hasher);
+    id?.hash(&mut hasher);
     Some(hasher.finish())
 }
 
@@ -486,6 +498,7 @@ pub enum Change {
         to: PathBuf,
         stamp: u64,
         case_only: bool,
+        was: Option<u64>,
     },
     Renamed {
         dir: PathBuf,
@@ -529,12 +542,17 @@ pub enum Change {
 
 impl Change {
     pub fn moved(from: &Path, to: &Path) -> Option<Change> {
+        Change::moved_was(from, to, None)
+    }
+
+    pub fn moved_was(from: &Path, to: &Path, was: Option<u64>) -> Option<Change> {
         let stamp = shallow_stamp(to)?;
         Some(Change::Moved {
             from: from.to_path_buf(),
             to: to.to_path_buf(),
             stamp,
             case_only: is_case_alias(from, to),
+            was,
         })
     }
 
@@ -632,6 +650,20 @@ impl Change {
         })
     }
 
+    fn folder_stamp_at(&self, undo: bool) -> Option<u64> {
+        match self {
+            Change::Moved {
+                from, to, stamp, ..
+            } => {
+                let at = if undo { to } else { from };
+                at.symlink_metadata()
+                    .is_ok_and(|m| m.is_dir())
+                    .then_some(*stamp)
+            }
+            _ => None,
+        }
+    }
+
     fn undo_check(&self) -> Result<(), String> {
         match self {
             Change::Moved {
@@ -639,6 +671,7 @@ impl Change {
                 to,
                 stamp,
                 case_only,
+                ..
             } => {
                 expect_shallow(to, *stamp)?;
                 if *case_only {
@@ -688,6 +721,7 @@ impl Change {
                 to,
                 stamp,
                 case_only,
+                ..
             } => {
                 move_to(to, from, *case_only)?;
                 *stamp = shallow_now(from)?;
@@ -877,6 +911,7 @@ impl Change {
                 to,
                 stamp,
                 case_only,
+                ..
             } => {
                 move_to(from, to, *case_only)?;
                 *stamp = shallow_now(to)?;
@@ -943,6 +978,35 @@ impl Change {
         }
         Ok(())
     }
+}
+
+fn folder_stamps(changes: &[Change], undo: bool) -> Vec<Option<u64>> {
+    changes.iter().map(|c| c.folder_stamp_at(undo)).collect()
+}
+
+fn shifts_since(before: &[Option<u64>], changes: &[Change]) -> Vec<(u64, u64)> {
+    before
+        .iter()
+        .zip(changes)
+        .filter_map(|(old, change)| match (old, change) {
+            (Some(old), Change::Moved { stamp, .. }) if old != stamp => Some((*old, *stamp)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn recorded_shifts(changes: &[Change]) -> Vec<(u64, u64)> {
+    changes
+        .iter()
+        .filter_map(|change| match change {
+            Change::Moved {
+                stamp,
+                was: Some(old),
+                ..
+            } if old != stamp => Some((*old, *stamp)),
+            _ => None,
+        })
+        .collect()
 }
 
 fn apply(changes: &mut [Change], undo: bool, mv: Mover<'_>) -> Result<(), String> {
@@ -1035,6 +1099,7 @@ impl Journal {
         if changes.is_empty() {
             return;
         }
+        self.follow(&recorded_shifts(&changes));
         self.done.push(Entry {
             label: label.into(),
             changes,
@@ -1044,6 +1109,21 @@ impl Journal {
         }
         self.undone.clear();
         self.keep_within_budget();
+    }
+
+    fn follow(&mut self, shifts: &[(u64, u64)]) {
+        let moved = self
+            .done
+            .iter_mut()
+            .chain(self.undone.iter_mut())
+            .flat_map(|e| e.changes.iter_mut());
+        for change in moved {
+            if let Change::Moved { stamp, .. } = change {
+                if let Some((_, new)) = shifts.iter().find(|(old, _)| old == stamp) {
+                    *stamp = *new;
+                }
+            }
+        }
     }
 
     fn keep_within_budget(&mut self) {
@@ -1100,8 +1180,12 @@ impl Journal {
         last.changes.iter_mut().try_for_each(Change::put_home)?;
         last.changes.iter().try_for_each(Change::undo_check)?;
         let mut entry = self.done.pop().ok_or("Nothing to undo.")?;
-        if let Err(e) = apply(&mut entry.changes, true, mv) {
+        let before = folder_stamps(&entry.changes, true);
+        let applied = apply(&mut entry.changes, true, mv);
+        let shifts = shifts_since(&before, &entry.changes);
+        if let Err(e) = applied {
             self.done.push(entry);
+            self.follow(&shifts);
             return Err(e);
         }
         let (undone, kept, errors) = split_undone(entry.changes, remove_it);
@@ -1126,6 +1210,7 @@ impl Journal {
                 changes: undone,
             });
         }
+        self.follow(&shifts);
         match errors.is_empty() {
             true => Ok(text),
             false => Err(errors.join(" ")),
@@ -1141,11 +1226,15 @@ impl Journal {
         let last = self.undone.last().ok_or("Nothing to redo.")?;
         last.changes.iter().try_for_each(Change::redo_check)?;
         let mut entry = self.undone.pop().ok_or("Nothing to redo.")?;
-        match apply(&mut entry.changes, false, mv) {
+        let before = folder_stamps(&entry.changes, false);
+        let applied = apply(&mut entry.changes, false, mv);
+        let shifts = shifts_since(&before, &entry.changes);
+        match applied {
             Ok(()) => {
                 entry.changes.iter_mut().for_each(Change::restamp);
                 let text = format!("Redid {}.", entry.label);
                 self.done.push(entry);
+                self.follow(&shifts);
                 Ok(text)
             }
             Err(e) => {
@@ -1157,6 +1246,7 @@ impl Journal {
                         .filter_map(|c| c.discard_rollback(remove_it).err()),
                 );
                 self.undone.push(entry);
+                self.follow(&shifts);
                 Err(errors.join(" "))
             }
         }
@@ -1241,6 +1331,19 @@ mod tests {
         assert_eq!(shallow_stamp(&t.path().join("nope")), None);
     }
 
+    #[test]
+    fn a_folder_whose_identity_cannot_be_read_gets_no_stamp_so_undo_refuses() {
+        assert_eq!(folder_stamp(None), None);
+        let known = folder_stamp(Some(entry_id_for_test()));
+        assert!(known.is_some());
+    }
+
+    fn entry_id_for_test() -> EntryId {
+        let t = tmp();
+        let meta = t.path().symlink_metadata().unwrap();
+        entry_id(t.path(), &meta).unwrap()
+    }
+
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
     }
@@ -1305,6 +1408,7 @@ mod tests {
                 to: upper.clone(),
                 stamp: shallow_stamp(&upper).unwrap(),
                 case_only: true,
+                was: None,
             }],
         );
         j.undo().unwrap();
@@ -1375,6 +1479,7 @@ mod tests {
             to: b.clone(),
             stamp: shallow_stamp(&b).unwrap(),
             case_only: false,
+            was: None,
         };
         let c = t.path().join("c.txt");
         fs::write(&c, "two").unwrap();
@@ -1383,6 +1488,7 @@ mod tests {
             to: c.clone(),
             stamp: shallow_stamp(&c).unwrap(),
             case_only: false,
+            was: None,
         };
         let mut j = Journal::default();
         j.record("Move of 2 items", vec![bad, good_two, good]);

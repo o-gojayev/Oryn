@@ -472,10 +472,11 @@ impl Workspace {
         .enumerate()
         .map(|(ix, (choice, label))| {
             let on = theme_choice == choice;
+            let handle = self.theme_focus[ix].clone().tab_stop(on);
             div()
                 .id(("theme", ix))
                 .debug_selector(move || format!("theme-{}", label.to_lowercase()))
-                .track_focus(&self.theme_focus[ix])
+                .track_focus(&handle)
                 .role(Role::RadioButton)
                 .aria_label(label)
                 .aria_selected(on)
@@ -505,10 +506,11 @@ impl Workspace {
         .enumerate()
         .map(|(ix, (choice, label))| {
             let on = row_height == choice;
+            let handle = self.row_height_focus[ix].clone().tab_stop(on);
             div()
                 .id(("row-height", ix))
                 .debug_selector(move || format!("row-height-{}", label.to_lowercase()))
-                .track_focus(&self.row_height_focus[ix])
+                .track_focus(&handle)
                 .role(Role::RadioButton)
                 .aria_label(label)
                 .aria_selected(on)

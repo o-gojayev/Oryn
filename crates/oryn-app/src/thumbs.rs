@@ -54,7 +54,11 @@ impl Thumbs {
     }
 
     pub fn want(&mut self, keys: Vec<Key>) {
-        let wanted: HashSet<Key> = keys.iter().cloned().collect();
+        let mut wanted: HashSet<Key> = HashSet::new();
+        let keys: Vec<Key> = keys
+            .into_iter()
+            .filter(|k| wanted.insert(k.clone()))
+            .collect();
         if self.slots.len() > MAX_IDLE {
             self.slots
                 .retain(|k, s| matches!(s, Slot::Running) || wanted.contains(k));
