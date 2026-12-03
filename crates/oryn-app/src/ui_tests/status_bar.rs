@@ -29,6 +29,7 @@ fn one_item_in_a_folder_says_one_item(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn one_item_left_by_a_type_filter_says_one_item(cx: &mut TestAppContext) {
     let _serial = serial();
+    super::type_chips::show_type_row();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::TogglePanes);

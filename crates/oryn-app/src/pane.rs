@@ -642,7 +642,7 @@ impl FilePane {
             default_view: ViewMode::List,
             notice: None,
             show_hidden: true,
-            type_chips: true,
+            type_chips: false,
             row_height: RowHeight::Normal,
             show_dimensions: false,
             show_length: false,

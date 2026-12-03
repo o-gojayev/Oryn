@@ -123,6 +123,24 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
         Box::new(CalculateFolderSizes)
     }),
     ("folder-tree", "Flat View", "", || Box::new(ToggleFlatView)),
+    ("folder", "Filter Folders", "", || {
+        Box::new(ToggleTypeFolders)
+    }),
+    ("image", "Filter Images", "", || Box::new(ToggleTypeImages)),
+    ("oryn/file-media", "Filter Videos", "", || {
+        Box::new(ToggleTypeVideos)
+    }),
+    ("music", "Filter Audio", "", || Box::new(ToggleTypeAudio)),
+    ("file-text", "Filter Documents", "", || {
+        Box::new(ToggleTypeDocuments)
+    }),
+    ("file-archive", "Filter Archives", "", || {
+        Box::new(ToggleTypeArchives)
+    }),
+    ("file-code", "Filter Code", "", || Box::new(ToggleTypeCode)),
+    ("oryn/filter", "Clear File Type Filter", "", || {
+        Box::new(ClearTypeFilters)
+    }),
     ("refresh-cw", "Reset View for This Folder", "", || {
         Box::new(ResetFolderView)
     }),

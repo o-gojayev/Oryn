@@ -5511,6 +5511,7 @@ mod theme_surfaces;
 mod trash_error;
 mod type_chips;
 mod type_jump;
+mod type_menu;
 mod window_place;
 mod zip_dates;
 mod zip_junk;

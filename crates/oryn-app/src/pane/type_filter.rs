@@ -20,10 +20,11 @@ impl FilePane {
 
     pub fn set_type_chips(&mut self, on: bool, cx: &mut Context<Self>) {
         self.type_chips = on;
-        if !on {
-            self.clear_types(cx);
-        }
         cx.notify();
+    }
+
+    pub fn picked_types(&self) -> &[FileType] {
+        &self.types
     }
 
     pub fn type_filter_total(&self) -> Option<usize> {

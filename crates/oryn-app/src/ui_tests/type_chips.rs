@@ -1,6 +1,14 @@
 use super::*;
 
-fn mixed() -> (tempfile::TempDir, PathBuf, PathBuf) {
+pub(crate) fn show_type_row() {
+    std::fs::write(
+        super::data_dir().join("settings.json"),
+        r#"{"typeChips": true}"#,
+    )
+    .unwrap();
+}
+
+pub(crate) fn mixed() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let (tmp, a, b) = dirs();
     for (name, bytes) in [
         ("cat.png", 300),
@@ -19,17 +27,17 @@ fn mixed() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (tmp, a, b)
 }
 
-fn sorted(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+pub(crate) fn sorted(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
     let mut all = row_names(cx, ws);
     all.sort();
     all
 }
 
-fn status(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
+pub(crate) fn status(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
     cx.update(|cx| ws.read(cx).status_text(cx))
 }
 
-fn filter(cx: &mut TestAppContext, ws: &Entity<Workspace>, text: &str) {
+pub(crate) fn filter(cx: &mut TestAppContext, ws: &Entity<Workspace>, text: &str) {
     cx.update(|cx| {
         ws.read(cx)
             .pane_at(0)
@@ -37,7 +45,7 @@ fn filter(cx: &mut TestAppContext, ws: &Entity<Workspace>, text: &str) {
     });
 }
 
-const EVERYTHING: [&str; 10] = [
+pub(crate) const EVERYTHING: [&str; 10] = [
     "bundle.zip",
     "cat.png",
     "clip.mp4",
@@ -53,6 +61,7 @@ const EVERYTHING: [&str; 10] = [
 #[gpui_kit::test]
 fn images_shows_only_images_and_all_brings_everything_back(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_type_row();
     let (_tmp, a, b) = mixed();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::TogglePanes);
@@ -71,6 +80,7 @@ fn images_shows_only_images_and_all_brings_everything_back(cx: &mut TestAppConte
 #[gpui_kit::test]
 fn clicking_a_chip_again_turns_it_off(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_type_row();
     let (_tmp, a, b) = mixed();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::TogglePanes);
@@ -83,6 +93,7 @@ fn clicking_a_chip_again_turns_it_off(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn every_chip_picks_its_own_kind_of_item(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_type_row();
     let (_tmp, a, b) = mixed();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::TogglePanes);
@@ -101,6 +112,7 @@ fn every_chip_picks_its_own_kind_of_item(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_text_filter_narrows_inside_the_chip(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_type_row();
     let (_tmp, a, b) = mixed();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::TogglePanes);
@@ -117,6 +129,7 @@ fn the_text_filter_narrows_inside_the_chip(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn sorting_by_size_still_applies_inside_the_chip(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_type_row();
     let (_tmp, a, b) = mixed();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::TogglePanes);
@@ -130,6 +143,7 @@ fn sorting_by_size_still_applies_inside_the_chip(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn chips_work_in_flat_view_and_stay_on_when_navigating(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_type_row();
     let (_tmp, a, b) = mixed();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::TogglePanes);
@@ -158,6 +172,7 @@ fn chips_work_in_flat_view_and_stay_on_when_navigating(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn a_chip_with_no_match_says_so(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_type_row();
     let (_tmp, a, b) = mixed();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::TogglePanes);
@@ -173,8 +188,9 @@ fn a_chip_with_no_match_says_so(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn turning_the_setting_off_hides_the_chips_and_shows_everything(cx: &mut TestAppContext) {
+fn turning_the_setting_off_hides_the_chips_and_keeps_the_type(cx: &mut TestAppContext) {
     let _serial = serial();
+    show_type_row();
     let (_tmp, a, b) = mixed();
     let (window, ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::TogglePanes);
@@ -183,13 +199,14 @@ fn turning_the_setting_off_hides_the_chips_and_shows_everything(cx: &mut TestApp
     click(cx, window, "section-files");
     click(cx, window, "settings-type-chips");
     click(cx, window, "btn-settings-done");
-    assert_eq!(sorted(cx, &ws), EVERYTHING);
+    assert_eq!(sorted(cx, &ws), ["cat.png", "dog.jpg"]);
     let mut v = VisualTestContext::from_window(window, cx);
     assert!(v.debug_bounds("chip-images").is_none());
     send(cx, window, crate::actions::OpenSettings);
     click(cx, window, "section-files");
     click(cx, window, "settings-type-chips");
     click(cx, window, "btn-settings-done");
-    click(cx, window, "chip-images");
     assert_eq!(sorted(cx, &ws), ["cat.png", "dog.jpg"]);
+    click(cx, window, "chip-images");
+    assert_eq!(sorted(cx, &ws), EVERYTHING);
 }
