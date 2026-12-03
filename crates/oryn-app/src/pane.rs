@@ -43,33 +43,21 @@ use crate::size_store::SizeStore;
 use crate::theme::{Palette, black_alpha, hex, palette, tag_color, with_alpha};
 use crate::view_store::ViewStore;
 
-mod render;
-
-mod view;
-
-mod type_filter;
-
-mod keys;
-
-mod selection;
-
-mod thumbs;
-
-mod media;
-
-mod drag;
-
-mod flat_view;
-
-mod navigation;
-
-mod preview;
-
-mod sizes;
-
 mod columns;
-
+mod drag;
+mod flat_view;
+mod keys;
 mod listing;
+mod media;
+mod navigation;
+mod preview;
+mod render;
+mod row_events;
+mod selection;
+mod sizes;
+mod thumbs;
+mod type_filter;
+mod view;
 
 #[cfg(test)]
 use listing::hold_walk;
@@ -746,7 +734,7 @@ impl FilePane {
         let row = &self.rows[ix];
         let marked = self.is_marked(ix);
         let is_cursor = ix == self.cursor;
-        div()
+        let base = div()
             .id(ix)
             .debug_selector(|| format!("row-{}", row.name))
             .role(Role::ListItem)
@@ -777,54 +765,8 @@ impl FilePane {
             })
             .when(!marked && is_cursor && active, |d| d.bg(p.ink(0.08)))
             .when(!marked && is_cursor && !active, |d| d.bg(p.ink(0.05)))
-            .when(!marked && !is_cursor, |d| d.hover(|s| s.bg(p.ink(0.06))))
-            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                window.focus(&this.focus, cx);
-                this.click_row(ix, ev.modifiers(), cx);
-                if ev.click_count() >= 2 {
-                    this.open_at(ix, cx);
-                }
-            }))
-            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                if ev.is_middle_click() {
-                    this.open_in_tab(ix, cx);
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.context_row(ix, ev.position, window, cx);
-                }),
-            )
-            .when(!row.is_parent, |d| {
-                d.on_drag(self.drag_item(self.path.clone(), row), Self::drag_preview)
-                    .external_drag_payload(|item: &DragItem, _, _| item.offered())
-            })
-            .when(row.is_dir && !row.is_parent, |d| {
-                let dir = self.path.join(row.name.as_ref());
-                let armed = self.spring_target() == Some(dir.as_path());
-                let watch = dir.clone();
-                let into = dir.clone();
-                let d = file_drop_target(d, into, cx, |pane, paths, dir, _, cx| {
-                    pane.emit_drop(paths, dir, cx)
-                });
-                d.drag_over::<DragItem>(|s, _, _, cx| {
-                    let p = palette(cx);
-                    s.bg(with_alpha(p.accent, 0.35))
-                })
-                .on_drag_move::<DragItem>(cx.listener(
-                    move |this, ev: &DragMoveEvent<DragItem>, _, cx| {
-                        let inside = ev.bounds.contains(&ev.event.position);
-                        this.spring_move(&watch, inside, cx);
-                    },
-                ))
-                .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
-                    cx.stop_propagation();
-                    this.drop_into(dir.clone(), item, cx);
-                }))
-                .when(armed, |d| d.child(spring_pulse(&row.name, p.accent)))
-            })
+            .when(!marked && !is_cursor, |d| d.hover(|s| s.bg(p.ink(0.06))));
+        row_events::with_row_events(self, ix, row, p, base, cx)
             .relative()
             .children(cloud_badge(row, p).map(|badge| {
                 div()
@@ -894,7 +836,7 @@ impl FilePane {
             format!("{}, {}, modified {}", row.name, size, date)
         };
 
-        div()
+        let base = div()
             .id(ix)
             .debug_selector(|| format!("row-{}", row.name))
             .role(Role::Row)
@@ -911,54 +853,8 @@ impl FilePane {
             .when(marked && !is_cursor, |d| d.bg(p.accent_soft))
             .when(!marked && is_cursor && active, |d| d.bg(p.ink(0.08)))
             .when(!marked && is_cursor && !active, |d| d.bg(p.ink(0.04)))
-            .when(!marked && !is_cursor, |d| d.hover(|s| s.bg(p.ink(0.04))))
-            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                window.focus(&this.focus, cx);
-                this.click_row(ix, ev.modifiers(), cx);
-                if ev.click_count() >= 2 {
-                    this.open_at(ix, cx);
-                }
-            }))
-            .on_aux_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                if ev.is_middle_click() {
-                    this.open_in_tab(ix, cx);
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.context_row(ix, ev.position, window, cx);
-                }),
-            )
-            .when(!row.is_parent, |d| {
-                d.on_drag(self.drag_item(self.path.clone(), row), Self::drag_preview)
-                    .external_drag_payload(|item: &DragItem, _, _| item.offered())
-            })
-            .when(row.is_dir && !row.is_parent, |d| {
-                let dir = self.path.join(row.name.as_ref());
-                let armed = self.spring_target() == Some(dir.as_path());
-                let watch = dir.clone();
-                let into = dir.clone();
-                let d = file_drop_target(d, into, cx, |pane, paths, dir, _, cx| {
-                    pane.emit_drop(paths, dir, cx)
-                });
-                d.drag_over::<DragItem>(|s, _, _, cx| {
-                    let p = palette(cx);
-                    s.bg(with_alpha(p.accent, 0.35))
-                })
-                .on_drag_move::<DragItem>(cx.listener(
-                    move |this, ev: &DragMoveEvent<DragItem>, _, cx| {
-                        let inside = ev.bounds.contains(&ev.event.position);
-                        this.spring_move(&watch, inside, cx);
-                    },
-                ))
-                .on_drop(cx.listener(move |this, item: &DragItem, _, cx| {
-                    cx.stop_propagation();
-                    this.drop_into(dir.clone(), item, cx);
-                }))
-                .when(armed, |d| d.child(spring_pulse(&row.name, p.accent)))
-            })
+            .when(!marked && !is_cursor, |d| d.hover(|s| s.bg(p.ink(0.04))));
+        row_events::with_row_events(self, ix, row, p, base, cx)
             .child(
                 div()
                     .debug_selector(|| format!("name-cell-{}", row.name))
