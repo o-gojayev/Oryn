@@ -23,6 +23,7 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
     let data = data_dir();
     for name in [
         "settings.json",
+        "settings.json.bad",
         "favorites.json",
         "tags.json",
         "bookmarks.json",
@@ -5447,6 +5448,7 @@ mod safe_replace;
 mod saved_searches;
 mod scale_zoom;
 mod select_visible;
+mod settings_values;
 mod shelf;
 mod space_check;
 mod spring_folders;
