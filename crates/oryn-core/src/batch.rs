@@ -12,7 +12,7 @@ use crate::job_queue::{drive_key, DriveKey};
 use crate::open_in::{explain, Budget, Need};
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_rename::{entry_id, EntryId};
-use crate::services::fs_size::{path_size, DirSizeSummary};
+use crate::services::fs_size::{path_size, paths_size, DirSizeSummary};
 use crate::services::fs_transfer::sink::ProgressSink;
 use crate::services::fs_transfer::{
     copy, move_path_then, FileFailure, OverwritePolicy, TransferOut,
@@ -556,12 +556,18 @@ fn run_steps(
         .zip(&claims)
         .map(|(far, claim)| kind == BatchKind::Move && !far && !claim.existed)
         .collect();
-    let summaries: Vec<DirSizeSummary> = steps
+    let measured: Vec<&Path> = steps
         .iter()
         .zip(&quick)
-        .map(|(step, quick)| match quick {
+        .filter(|(_, quick)| !**quick)
+        .map(|(step, _)| step.src)
+        .collect();
+    let mut sizes = paths_size(&measured).into_iter();
+    let summaries: Vec<DirSizeSummary> = quick
+        .iter()
+        .map(|quick| match quick {
             true => DirSizeSummary::default(),
-            false => path_size(step.src),
+            false => sizes.next().unwrap_or_default(),
         })
         .collect();
     if check_space && matches!(kind, BatchKind::Copy | BatchKind::Move) {

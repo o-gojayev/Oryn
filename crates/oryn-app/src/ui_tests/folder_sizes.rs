@@ -348,3 +348,32 @@ fn a_result_for_an_older_version_of_a_folder_is_ignored(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert_eq!(size_text(cx, &ws, "big"), fmt_size(Some(150)));
 }
+
+#[gpui_kit::test]
+fn a_copy_of_many_folders_counts_every_file_and_byte_before_it_starts(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::remove_file(a.join("notes.txt")).unwrap();
+    for i in 0..300u64 {
+        let dir = a.join(format!("d{i:03}"));
+        std::fs::create_dir_all(dir.join("inner")).unwrap();
+        std::fs::write(dir.join("one.bin"), vec![0u8; i as usize]).unwrap();
+        std::fs::write(dir.join("inner/two.bin"), vec![1u8; 3]).unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    let release = crate::workspace::hold_next_job();
+    send(cx, window, crate::actions::CopyToOther);
+    dispatch_now(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+    let progress = cx
+        .update(|cx| ws.read(cx).job_progress_for_test())
+        .expect("a job is running");
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    let bytes: u64 = (0..300u64).map(|i| i + 3).sum();
+    assert_eq!(progress.bytes_total.load(Ordering::Relaxed), bytes);
+    assert_eq!(progress.total.load(Ordering::Relaxed), 600);
+    assert_eq!(std::fs::read(b.join("d299/one.bin")).unwrap().len(), 299);
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 300);
+}

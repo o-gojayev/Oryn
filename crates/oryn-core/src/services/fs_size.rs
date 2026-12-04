@@ -66,44 +66,16 @@ pub fn analyze_directory(root: &Path) -> std::io::Result<DiskSpaceAnalysis> {
         }
     }
 
-    if !dir_entries.is_empty() {
-        use std::sync::Mutex as StdMutex;
-        let queue = StdMutex::new(dir_entries);
-        let dir_nodes = StdMutex::new(Vec::new());
-
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .min(8);
-
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                let queue = &queue;
-                let dir_nodes = &dir_nodes;
-                scope.spawn(move || loop {
-                    let next = {
-                        let mut guard = queue.lock().unwrap();
-                        guard.pop()
-                    };
-                    let Some((name, path)) = next else {
-                        break;
-                    };
-                    let summary = path_size(&path);
-                    let mut guard = dir_nodes.lock().unwrap();
-                    guard.push(DiskSpaceNode {
-                        name,
-                        path: path.to_string_lossy().to_string(),
-                        size: summary.bytes,
-                        files: summary.files,
-                        dirs: summary.dirs,
-                        is_dir: true,
-                    });
-                });
-            }
+    let paths: Vec<&Path> = dir_entries.iter().map(|(_, path)| path.as_path()).collect();
+    for ((name, path), summary) in dir_entries.iter().zip(paths_size(&paths)) {
+        items.push(DiskSpaceNode {
+            name: name.clone(),
+            path: path.to_string_lossy().to_string(),
+            size: summary.bytes,
+            files: summary.files,
+            dirs: summary.dirs,
+            is_dir: true,
         });
-
-        let mut dirs_done = dir_nodes.into_inner().unwrap();
-        items.append(&mut dirs_done);
     }
 
     items.sort_by_key(|a| std::cmp::Reverse(a.size));
@@ -129,18 +101,35 @@ pub fn analyze_directory(root: &Path) -> std::io::Result<DiskSpaceAnalysis> {
 }
 
 pub fn path_size(root: &Path) -> DirSizeSummary {
-    let Ok(meta) = std::fs::symlink_metadata(root) else {
-        return DirSizeSummary::default();
-    };
-    if !meta.is_dir() {
-        return DirSizeSummary {
-            bytes: meta.len(),
-            files: 1,
-            dirs: 0,
-            incomplete: false,
-        };
+    paths_size(&[root]).remove(0)
+}
+
+pub fn paths_size(roots: &[&Path]) -> Vec<DirSizeSummary> {
+    let mut sizes = vec![DirSizeSummary::default(); roots.len()];
+    let mut folders = Vec::new();
+    for (i, root) in roots.iter().enumerate() {
+        match std::fs::symlink_metadata(root) {
+            Ok(meta) if meta.is_dir() => folders.push(i),
+            Ok(meta) => {
+                sizes[i] = DirSizeSummary {
+                    bytes: meta.len(),
+                    files: 1,
+                    dirs: 0,
+                    incomplete: false,
+                }
+            }
+            Err(_) => {}
+        }
     }
-    dir_size(root)
+    let scan = Scan {
+        cancelled: &NEVER,
+        device: None,
+    };
+    let dirs: Vec<&Path> = folders.iter().map(|&i| roots[i]).collect();
+    for (i, (summary, _)) in folders.into_iter().zip(walk_many(&dirs, &scan)) {
+        sizes[i] = summary;
+    }
+    sizes
 }
 
 pub fn folder_size(root: &Path, cancelled: &AtomicBool) -> Option<DirSizeSummary> {
@@ -202,7 +191,7 @@ impl Scan<'_> {
 }
 
 struct Work {
-    queue: Vec<PathBuf>,
+    queue: Vec<(usize, PathBuf)>,
     pending: usize,
 }
 
@@ -222,25 +211,45 @@ impl Tally {
     }
 }
 
-fn dir_size(root: &Path) -> DirSizeSummary {
-    let scan = Scan {
-        cancelled: &NEVER,
-        device: None,
-    };
-    walk(root, &scan).0
+impl Tally {
+    fn new() -> Self {
+        Tally {
+            bytes: AtomicU64::new(0),
+            files: AtomicU64::new(0),
+            dirs: AtomicU64::new(0),
+            incomplete: AtomicBool::new(false),
+            root_unreadable: AtomicBool::new(false),
+        }
+    }
+
+    fn summary(&self) -> (DirSizeSummary, bool) {
+        let summary = DirSizeSummary {
+            bytes: self.bytes.load(Ordering::SeqCst),
+            files: self.files.load(Ordering::SeqCst),
+            dirs: self.dirs.load(Ordering::SeqCst),
+            incomplete: self.incomplete.load(Ordering::SeqCst),
+        };
+        (summary, self.root_unreadable.load(Ordering::SeqCst))
+    }
 }
 
 fn walk(root: &Path, scan: &Scan) -> (DirSizeSummary, bool) {
-    let tally = Tally {
-        bytes: AtomicU64::new(0),
-        files: AtomicU64::new(0),
-        dirs: AtomicU64::new(0),
-        incomplete: AtomicBool::new(false),
-        root_unreadable: AtomicBool::new(false),
-    };
+    walk_many(&[root], scan).remove(0)
+}
+
+fn walk_many(roots: &[&Path], scan: &Scan) -> Vec<(DirSizeSummary, bool)> {
+    if roots.is_empty() {
+        return Vec::new();
+    }
+    let tallies: Vec<Tally> = roots.iter().map(|_| Tally::new()).collect();
     let work = Mutex::new(Work {
-        queue: vec![root.to_path_buf()],
-        pending: 1,
+        queue: roots
+            .iter()
+            .enumerate()
+            .rev()
+            .map(|(i, root)| (i, root.to_path_buf()))
+            .collect(),
+        pending: roots.len(),
     });
     let available = Condvar::new();
 
@@ -252,11 +261,11 @@ fn walk(root: &Path, scan: &Scan) -> (DirSizeSummary, bool) {
     std::thread::scope(|scope| {
         for _ in 0..workers {
             scope.spawn(|| loop {
-                let dir = {
+                let (i, dir) = {
                     let mut guard = work.lock();
                     loop {
-                        if let Some(dir) = guard.queue.pop() {
-                            break dir;
+                        if let Some(next) = guard.queue.pop() {
+                            break next;
                         }
                         if guard.pending == 0 {
                             available.notify_all();
@@ -266,7 +275,8 @@ fn walk(root: &Path, scan: &Scan) -> (DirSizeSummary, bool) {
                     }
                 };
 
-                if scan_one(&dir, scan, &tally, &work, &available) && dir == root {
+                let tally = &tallies[i];
+                if scan_one(i, &dir, scan, tally, &work, &available) && dir == roots[i] {
                     tally.root_unreadable.store(true, Ordering::Relaxed);
                 }
 
@@ -279,16 +289,11 @@ fn walk(root: &Path, scan: &Scan) -> (DirSizeSummary, bool) {
         }
     });
 
-    let summary = DirSizeSummary {
-        bytes: tally.bytes.load(Ordering::SeqCst),
-        files: tally.files.load(Ordering::SeqCst),
-        dirs: tally.dirs.load(Ordering::SeqCst),
-        incomplete: tally.incomplete.load(Ordering::SeqCst),
-    };
-    (summary, tally.root_unreadable.load(Ordering::SeqCst))
+    tallies.iter().map(Tally::summary).collect()
 }
 
 fn scan_one(
+    root: usize,
     dir: &Path,
     scan: &Scan,
     tally: &Tally,
@@ -312,7 +317,7 @@ fn scan_one(
         if ft.is_dir() {
             tally.dirs.fetch_add(1, Ordering::Relaxed);
             let mut guard = work.lock();
-            guard.queue.push(entry.path());
+            guard.queue.push((root, entry.path()));
             guard.pending += 1;
             available.notify_one();
         } else {
@@ -326,7 +331,7 @@ fn scan_one(
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze_directory, folder_size, path_size};
+    use super::{analyze_directory, folder_size, path_size, paths_size};
     use std::fs;
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -545,6 +550,34 @@ mod tests {
 
         let s = path_size(tmp.path());
         assert_eq!(s.bytes, 10, "symlink must not be followed");
+    }
+
+    #[test]
+    fn measuring_many_paths_at_once_gives_each_its_own_size_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut roots = Vec::new();
+        for i in 0..40usize {
+            let d = tmp.path().join(format!("d{i}"));
+            fs::create_dir_all(d.join("inner")).unwrap();
+            fs::write(d.join("a"), vec![0u8; i]).unwrap();
+            fs::write(d.join("inner").join("b"), vec![0u8; 2]).unwrap();
+            roots.push(d);
+        }
+        let file = tmp.path().join("loose.bin");
+        fs::write(&file, vec![0u8; 9]).unwrap();
+        roots.insert(5, file);
+        roots.insert(9, tmp.path().join("gone"));
+        let paths: Vec<&std::path::Path> = roots.iter().map(|p| p.as_path()).collect();
+        let together = paths_size(&paths);
+        let alone: Vec<_> = paths.iter().map(|p| path_size(p)).collect();
+        assert_eq!(together, alone);
+        assert_eq!(together[5].bytes, 9);
+        assert_eq!(together[5].files, 1);
+        assert_eq!(together[9], Default::default());
+        assert_eq!(together[0].bytes, 2);
+        assert_eq!(together[0].dirs, 1);
+        assert_eq!(together[41].bytes, 39 + 2);
+        assert!(paths_size(&[]).is_empty());
     }
 
     #[test]
