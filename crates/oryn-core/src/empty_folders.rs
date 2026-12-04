@@ -282,6 +282,8 @@ mod tests {
 
     #[test]
     fn trash_keeps_a_folder_that_gained_a_file_and_one_that_holds_a_kept_folder() {
+        #[cfg(target_os = "macos")]
+        let _trash = crate::trash_view::tests::lock();
         let t = tree();
         let r = t.path();
         fs::write(r.join("lone/late.txt"), "x").unwrap();

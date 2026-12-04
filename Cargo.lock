@@ -5819,6 +5819,7 @@ dependencies = [
  "matroska",
  "md-5 0.11.0",
  "notify",
+ "objc2-foundation 0.3.2",
  "parking_lot",
  "regex",
  "same-file",

@@ -1,5 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsString;
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -90,17 +89,13 @@ pub fn record(trash_name: &str, original: &Path) {
     save(&map);
 }
 
-pub fn names() -> HashSet<OsString> {
-    fs::read_dir(root())
-        .map(|dir| dir.flatten().map(|e| e.file_name()).collect())
-        .unwrap_or_default()
-}
-
-pub fn note_trashed(before: &HashSet<OsString>, original: &Path) {
-    let added: Vec<_> = names().difference(before).cloned().collect();
-    if let [only] = added.as_slice() {
-        let original = std::path::absolute(original).unwrap_or_else(|_| original.to_path_buf());
-        record(&only.to_string_lossy(), &original);
+pub fn note_landed(landed: &Path, original: &Path) {
+    if landed.parent() == Some(root().as_path()) {
+        let original = super::normalized(&std::path::absolute(original).unwrap_or_default());
+        record(
+            &landed.file_name().unwrap_or_default().to_string_lossy(),
+            &original,
+        );
     }
 }
 
@@ -133,9 +128,25 @@ fn entry_at(path: &Path, known: Option<&Origin>) -> Result<TrashEntry, String> {
     })
 }
 
+fn recorded(store: &BTreeMap<String, Origin>) -> Vec<TrashEntry> {
+    store
+        .iter()
+        .filter_map(|(name, origin)| entry_at(&root().join(name), Some(origin)).ok())
+        .collect()
+}
+
+#[cfg(test)]
+pub fn drop_recorded() {
+    let _ = purge(&recorded(&load()));
+}
+
 pub fn list() -> Result<Vec<TrashEntry>, String> {
     let store = load();
-    let dir = fs::read_dir(root()).map_err(|e| e.to_string())?;
+    let dir = match fs::read_dir(root()) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Ok(recorded(&store)),
+        Err(e) => return Err(e.to_string()),
+    };
     let mut found = Vec::new();
     for item in dir {
         let item = item.map_err(|e| e.to_string())?;
@@ -311,28 +322,58 @@ mod tests {
     }
 
     #[test]
-    fn exactly_one_new_item_gets_its_origin_recorded() {
+    fn a_trash_folder_that_cannot_be_read_still_lists_the_items_oryn_put_there() {
+        use std::os::unix::fs::PermissionsExt;
         let _guard = crate::trash_view::tests::lock();
         let fake = tempfile::tempdir().unwrap();
         let data = tempfile::tempdir().unwrap();
         std::env::set_var("ORYN_TRASH_DIR", fake.path());
         std::env::set_var("ORYN_DATA_DIR", data.path());
         set_scope(None);
-        let before = names();
+        fs::write(fake.path().join("kept.txt"), "abc").unwrap();
+        fs::write(fake.path().join("stranger.txt"), "x").unwrap();
+        record("kept.txt", Path::new("/work/kept.txt"));
+        record("gone.txt", Path::new("/work/gone.txt"));
+        fs::set_permissions(fake.path(), fs::Permissions::from_mode(0o300)).unwrap();
+        let found = list();
+        fs::set_permissions(fake.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let found = found.unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].name, "kept.txt");
+        assert_eq!(found[0].size, Some(3));
+        assert_eq!(
+            found[0].original.as_deref(),
+            Some(Path::new("/work/kept.txt"))
+        );
+        std::env::set_var("ORYN_TRASH_DIR", fake.path().join("missing"));
+        assert!(list().is_err());
+    }
+
+    #[test]
+    fn an_item_that_landed_in_this_trash_gets_its_origin_and_one_elsewhere_does_not() {
+        let _guard = crate::trash_view::tests::lock();
+        let fake = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        std::env::set_var("ORYN_TRASH_DIR", fake.path());
+        std::env::set_var("ORYN_DATA_DIR", data.path());
+        set_scope(None);
         fs::write(fake.path().join("a 10.20.30.txt"), "x").unwrap();
-        note_trashed(&before, Path::new("/work/a.txt"));
+        note_landed(
+            &fake.path().join("a 10.20.30.txt"),
+            Path::new("/work/a.txt"),
+        );
         let found = list().unwrap();
         assert_eq!(found[0].name, "a.txt");
         assert_eq!(found[0].original.as_deref(), Some(Path::new("/work/a.txt")));
 
-        let before = names();
         fs::write(fake.path().join("b"), "x").unwrap();
-        fs::write(fake.path().join("c"), "x").unwrap();
-        note_trashed(&before, Path::new("/work/b"));
+        fs::write(other.path().join("b"), "x").unwrap();
+        note_landed(&other.path().join("b"), Path::new("/work/b"));
         assert!(list()
             .unwrap()
             .iter()
-            .filter(|e| e.name == "b" || e.name == "c")
+            .filter(|e| e.name == "b")
             .all(|e| e.original.is_none()));
     }
 }

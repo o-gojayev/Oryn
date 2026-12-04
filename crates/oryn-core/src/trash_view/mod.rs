@@ -15,7 +15,7 @@ mod mac;
 #[cfg(target_os = "macos")]
 use mac as sys;
 #[cfg(target_os = "macos")]
-pub use mac::{names as trash_names, note_trashed, record, root};
+pub use mac::{note_landed, record, root};
 
 #[cfg(not(target_os = "macos"))]
 mod os;

@@ -8,8 +8,25 @@ use super::*;
 static LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(target_os = "macos")]
-pub fn lock() -> MutexGuard<'static, ()> {
-    LOCK.lock()
+pub struct Locked {
+    _guard: MutexGuard<'static, ()>,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        super::mac::drop_recorded();
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn lock() -> Locked {
+    static DATA: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    let guard = LOCK.lock();
+    let data = DATA.get_or_init(|| tempfile::tempdir().unwrap());
+    std::env::set_var("ORYN_DATA_DIR", data.path());
+    std::env::remove_var("ORYN_TRASH_DIR");
+    Locked { _guard: guard }
 }
 
 struct Sandbox {
