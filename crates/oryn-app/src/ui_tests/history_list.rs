@@ -344,7 +344,7 @@ fn the_context_menu_writes_shift_the_way_the_system_does(cx: &mut TestAppContext
     let (window, ws) = open(cx, &a, &b);
     cursor_to(cx, &ws, "notes.txt");
     right_click(cx, window, "row-notes.txt");
-    let keys = cx.update(|cx| ws.read(cx).menu_item_keys());
+    let keys = cx.update(|cx| ws.read(cx).menu_item_keys(cx));
     let shift = ["Shift+", "\u{21e7}"][cfg!(target_os = "macos") as usize];
     for (label, key) in [
         ("Duplicate", "F5"),

@@ -321,10 +321,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(sec("j"), JumpToFolder, None),
     ]);
     cx.bind_keys(PUNCTUATION.map(|(modifier, key, make)| make(join(modifier, key))));
-    let bound = Rc::new(RefCell::new(HashSet::new()));
-    sync_layout_keys(cx, &bound);
-    cx.on_keyboard_layout_change(move |cx| sync_layout_keys(cx, &bound))
-        .detach();
+    sync_layout_keys(cx, &Bound::default());
 }
 
 const SECONDARY: &str = if cfg!(target_os = "macos") {

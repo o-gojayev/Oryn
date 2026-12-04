@@ -93,6 +93,11 @@ pub enum Dialog {
     RenameSearch {
         index: usize,
     },
+    KeyClash {
+        command: usize,
+        other: usize,
+        stroke: String,
+    },
     TrashClash {
         entries: Vec<TrashEntry>,
         names: Vec<String>,
@@ -302,6 +307,9 @@ impl Dialog {
             Dialog::SaveSearch { .. } => "Save Search".into(),
             Dialog::RenameSearch { .. } => "Rename Saved Search".into(),
             Dialog::TrashClash { .. } => "Restore".into(),
+            Dialog::KeyClash { stroke, .. } => {
+                format!("{} is already in use", oryn_core::keymap::pretty(stroke))
+            }
             Dialog::TrashPurge { all: true, .. } => "Empty Trash".into(),
             Dialog::TrashPurge { all: false, .. } => "Delete Permanently".into(),
             Dialog::Quit { jobs } => format!(
@@ -333,6 +341,7 @@ impl Dialog {
             Dialog::SaveSearch { .. } => "save-search",
             Dialog::RenameSearch { .. } => "rename-search",
             Dialog::TrashClash { .. } => "trash-clash",
+            Dialog::KeyClash { .. } => "key-clash",
             Dialog::TrashPurge { .. } => "trash-purge",
             Dialog::Quit { .. } => "quit",
         }
@@ -409,6 +418,11 @@ impl Dialog {
                 count(entries.len())
             ),
             Dialog::GoTo => "Type or paste a path. ~ stands for your home folder.".into(),
+            Dialog::KeyClash { command, other, .. } => format!(
+                "It runs \u{201c}{}\u{201d}. Replace it to run \u{201c}{}\u{201d} instead.",
+                super::palette::COMMANDS[*other].1,
+                super::palette::COMMANDS[*command].1
+            ),
             Dialog::Info { .. } | Dialog::OpenWith { .. } => String::new(),
             Dialog::SetEditor => {
                 "Editor command, like code -w. Leave empty for the system text editor.".into()
@@ -445,6 +459,7 @@ impl Dialog {
             self,
             Dialog::Delete { .. }
                 | Dialog::TrashClash { .. }
+                | Dialog::KeyClash { .. }
                 | Dialog::TrashPurge { .. }
                 | Dialog::Download { .. }
                 | Dialog::Info { .. }
@@ -569,6 +584,7 @@ impl Dialog {
                 )))
                 .collect(),
             Dialog::SetEditor => vec![("Save".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::KeyClash { .. } => vec![("Replace".into(), Choice::Confirm, Tone::Primary)],
         }
     }
 }
@@ -682,7 +698,9 @@ impl Workspace {
         self.goto.clear();
         self.goto_sel = None;
         self.dialog_error = None;
-        if !self.refocus_tool(window, cx) {
+        if let Some(settings) = self.settings_open.clone() {
+            window.focus(&settings, cx);
+        } else if !self.refocus_tool(window, cx) {
             self.focus_pane(self.active, window, cx);
         }
         cx.notify();
@@ -1037,6 +1055,14 @@ impl Workspace {
                 ..
             } => self.start_transfer(kind, sources, dest, dropped, window, cx),
             Dialog::TrashClash { entries, .. } => self.restore_chosen(entries, choice, window, cx),
+            Dialog::KeyClash {
+                command,
+                other,
+                stroke,
+            } => {
+                self.replace_key(command, other, stroke, cx);
+                self.close_prompt(window, cx);
+            }
             Dialog::TrashPurge { entries, .. } => self.purge_chosen(entries, window, cx),
             Dialog::Quit { .. } => match choice {
                 Choice::QuitNow => self.quit_anyway(cx),

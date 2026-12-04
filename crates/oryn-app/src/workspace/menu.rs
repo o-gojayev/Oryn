@@ -122,6 +122,13 @@ fn menu_keys(keys: &str, mac: bool) -> String {
     keys.replace("Shift+", ["Shift+", "\u{21e7}"][mac as usize])
 }
 
+fn shown_menu_keys(name: &str, keys: &str, cx: &App) -> String {
+    menu_keys(
+        &crate::keys::hint(name, keys.to_string(), cx),
+        cfg!(target_os = "macos"),
+    )
+}
+
 pub(super) struct MenuCtx {
     pub on_item: bool,
     pub on_dir: bool,
@@ -938,15 +945,17 @@ impl Workspace {
     }
 
     #[cfg(test)]
-    pub fn menu_item_keys(&self) -> Vec<(String, String)> {
+    pub fn menu_item_keys(&self, cx: &App) -> Vec<(String, String)> {
         self.menu
             .iter()
             .flat_map(|m| m.entries.iter())
             .filter_map(|e| match e {
-                Entry::Item { label, keys, .. } => Some((
-                    label.to_string(),
-                    menu_keys(keys, cfg!(target_os = "macos")),
-                )),
+                Entry::Item {
+                    label,
+                    keys,
+                    action,
+                    ..
+                } => Some((label.to_string(), shown_menu_keys(action.name(), keys, cx))),
                 _ => None,
             })
             .collect()
@@ -1044,8 +1053,9 @@ impl Workspace {
                     label,
                     keys,
                     danger,
-                    ..
+                    action,
                 } => {
+                    let keys = shown_menu_keys(action.name(), keys, cx);
                     let selected = menu.selected == Some(ix);
                     let hot = if *danger {
                         p.tone(0xff6961)
@@ -1086,7 +1096,7 @@ impl Workspace {
                                     .pl(px(10.0))
                                     .text_size(px(11.0))
                                     .text_color(if selected { hot } else { p.text_muted })
-                                    .child(menu_keys(keys, cfg!(target_os = "macos"))),
+                                    .child(keys),
                             )
                         })
                         .into_any_element()

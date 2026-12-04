@@ -18,6 +18,7 @@ use crate::theme::{OrynTheme, Palette};
 
 mod choices;
 mod chrome;
+mod shortcuts;
 mod toggles;
 
 #[derive(Clone, Copy)]
@@ -227,6 +228,7 @@ fn selector(section: Section) -> &'static str {
         Section::Sidebar => "section-sidebar",
         Section::Toolbar => "section-toolbar",
         Section::Editor => "section-editor",
+        Section::Keyboard => "section-keyboard",
         Section::Updates => "section-updates",
     }
 }
@@ -259,6 +261,7 @@ impl Workspace {
         });
         self.settings_search = Some(search);
         self.settings_rows = Section::ALL.iter().map(|_| cx.focus_handle()).collect();
+        self.listen_for_keys(cx);
         cx.notify();
     }
 
@@ -317,6 +320,8 @@ impl Workspace {
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_open = None;
         self.settings_search = None;
+        self.key_intercept = None;
+        self.key_recording = None;
         self.focus_pane(self.active, window, cx);
     }
 
@@ -545,6 +550,7 @@ fn settings_controls(ws: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -
         }
     }
     controls.push(toggles::editor_control(ws, p, cx));
+    controls.extend(shortcuts::shortcut_controls(ws, p, cx));
     controls
 }
 
