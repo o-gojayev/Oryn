@@ -1,6 +1,5 @@
 #![cfg(unix)]
 
-use std::io::Write;
 use std::os::unix::fs::MetadataExt;
 
 use super::hidden_flag::replace_all;
@@ -76,6 +75,7 @@ fn replace_text_on_a_full_disk_leaves_the_file_as_it_was(cx: &mut TestAppContext
     let a = disk.path().to_path_buf();
     let before = "x".repeat(200_000);
     std::fs::write(a.join("notes.txt"), &before).unwrap();
+    use std::io::Write;
     let free = oryn_core::disk_space::disk_space(&a).unwrap().free;
     std::fs::File::create(a.join("ballast.bin"))
         .unwrap()
