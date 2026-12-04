@@ -245,7 +245,7 @@ fn blocked_by_file(root: &SafeRoot, rel: &Path) -> Result<bool> {
     Ok(false)
 }
 
-fn is_plain_name(name: &str) -> bool {
+pub(crate) fn is_plain_name(name: &str) -> bool {
     !name.is_empty()
         && name != "."
         && name != ".."
