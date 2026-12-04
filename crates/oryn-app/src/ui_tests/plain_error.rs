@@ -125,3 +125,29 @@ fn a_seek_the_player_refuses_gives_its_reason_without_the_system_number(cx: &mut
         .expect("the seek failure is shown");
     assert_eq!(error, "the seek failed", "{error}");
 }
+
+#[gpui_kit::test]
+fn a_file_named_like_a_system_error_keeps_its_whole_name_in_messages(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let name = "a (os error 2)";
+    std::fs::write(a.join(name), "x").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, name);
+    send(cx, window, crate::actions::OpenEntry);
+    assert_eq!(
+        notice_of(cx, &ws, 0).as_deref(),
+        Some("Opened \u{201c}a (os error 2)\u{201d}.")
+    );
+
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "b.txt");
+    click(cx, window, "dialog-Rename");
+    cx.run_until_parked();
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(
+        notice_of(cx, &ws, 0).as_deref(),
+        Some("Undid Rename \"a (os error 2)\".")
+    );
+    assert!(a.join(name).is_file());
+}

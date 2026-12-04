@@ -3,6 +3,28 @@ const TAIL: &str = " (os error ";
 pub fn plain_error(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut rest = text;
+    while let Some((open, end)) = quoted(rest) {
+        strip_into(&mut plain, &rest[..open]);
+        plain.push_str(&rest[open..end]);
+        rest = &rest[end..];
+    }
+    strip_into(&mut plain, rest);
+    plain
+}
+
+fn quoted(text: &str) -> Option<(usize, usize)> {
+    let open = text.find(['\u{201c}', '"'])?;
+    let close = match text[open..].starts_with('"') {
+        true => '"',
+        false => '\u{201d}',
+    };
+    let body = open + text[open..].chars().next()?.len_utf8();
+    let len = text[body..].find(close)?;
+    Some((open, body + len + close.len_utf8()))
+}
+
+fn strip_into(plain: &mut String, text: &str) {
+    let mut rest = text;
     while let Some(at) = rest.find(TAIL) {
         plain.push_str(&rest[..at]);
         let after = &rest[at + TAIL.len()..];
@@ -19,7 +41,6 @@ pub fn plain_error(text: &str) -> String {
         }
     }
     plain.push_str(rest);
-    plain
 }
 
 fn continues_name(rest: &str) -> bool {
@@ -98,6 +119,32 @@ mod tests {
             "a (os error 2)-copy.txt"
         );
         assert_eq!(plain_error("a (os error 2)_.txt"), "a (os error 2)_.txt");
+    }
+
+    #[test]
+    fn a_quoted_name_that_ends_like_the_tail_stays_whole() {
+        assert_eq!(
+            plain_error("Opened \u{201c}a (os error 2)\u{201d}."),
+            "Opened \u{201c}a (os error 2)\u{201d}."
+        );
+        assert_eq!(
+            plain_error("Undid Rename \"a (os error 2)\". (os error 5)"),
+            "Undid Rename \"a (os error 2)\"."
+        );
+        assert_eq!(
+            plain_error("\u{201c}b (os error 3)\u{201d}: Access denied (os error 5). Close it."),
+            "\u{201c}b (os error 3)\u{201d}: Access denied. Close it."
+        );
+        assert_eq!(
+            plain_error("\"x\" and \u{201c}y\u{201d} (os error 2)"),
+            "\"x\" and \u{201c}y\u{201d}"
+        );
+    }
+
+    #[test]
+    fn a_quote_that_never_closes_does_not_protect_the_tail() {
+        assert_eq!(plain_error("Lost \u{201c}a (os error 2)"), "Lost \u{201c}a");
+        assert_eq!(plain_error("Lost \"a (os error 2)"), "Lost \"a");
     }
 
     #[test]
