@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.0.16] - 2026-12-03
+## [0.0.16] - 2026-12-04
 
 ### Added
 - A File types button in the toolbar, next to the view buttons, opens a menu with All and the seven types (Folders, Images, Videos, Audio, Documents, Archives, Code). A check mark shows the chosen ones, and picking a type works like its chip in the row. The button looks active while the pane has a type filter, so a filter stays visible when the row is hidden.
