@@ -1,5 +1,5 @@
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::{Read, Write};
@@ -12,7 +12,7 @@ use crate::batch::Progress;
 use crate::links::{make_link, remove_link};
 use crate::no_replace::rename_to_free_name;
 use crate::services::fs_delete::delete_path;
-use crate::services::fs_rename::{entry_id, same_entry, EntryId};
+use crate::services::fs_rename::{entry_id, EntryId};
 use crate::services::fs_transfer::{copy, move_path, OverwritePolicy, TransferOut};
 use crate::set_date;
 use crate::ui::rename::{apply_plan_with, Mover, Planned};
@@ -220,12 +220,12 @@ fn expect_all_free(dir: &Path, wanted: &[&str], leaving: &[&str]) -> Result<(), 
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
+    let leaving_ids: HashSet<EntryId> =
+        leaving.iter().filter_map(|l| id_of(&dir.join(l))).collect();
     wanted.iter().try_for_each(|name| {
         let alias = !listed.contains(*name)
             && (folded.contains(&name.to_lowercase())
-                || leaving
-                    .iter()
-                    .any(|l| same_entry(&dir.join(name), &dir.join(l))));
+                || id_of(&dir.join(name)).is_some_and(|id| leaving_ids.contains(&id)));
         match exact.contains(name) || alias {
             true => Ok(()),
             false => expect_free(&dir.join(name)),
@@ -233,20 +233,25 @@ fn expect_all_free(dir: &Path, wanted: &[&str], leaving: &[&str]) -> Result<(), 
     })
 }
 
+fn id_of(path: &Path) -> Option<EntryId> {
+    entry_id(path, &path.symlink_metadata().ok()?)
+}
+
 fn starts_of(
     files: &[(String, String, u64)],
     stranded: &[(usize, String)],
     undo: bool,
 ) -> Vec<String> {
+    let mut now: HashMap<usize, &String> = HashMap::new();
+    for (j, at) in stranded {
+        now.entry(*j).or_insert(at);
+    }
     files
         .iter()
         .enumerate()
         .map(|(i, (old, new, _))| {
             let home = if undo { new } else { old };
-            stranded
-                .iter()
-                .find(|(j, _)| *j == i)
-                .map_or_else(|| home.clone(), |(_, now)| now.clone())
+            now.get(&i).map_or_else(|| home.clone(), |at| (*at).clone())
         })
         .collect()
 }
@@ -257,16 +262,17 @@ fn settle(
     stranded: &[(String, String)],
     undo: bool,
 ) -> Vec<(usize, String)> {
+    let mut moved: HashMap<&String, &String> = HashMap::new();
+    for (from, now) in stranded {
+        moved.entry(from).or_insert(now);
+    }
     files
         .iter()
         .zip(starts)
         .enumerate()
         .filter_map(|(i, ((old, new, _), start))| {
             let home = if undo { new } else { old };
-            let at = stranded
-                .iter()
-                .find(|(from, _)| from == start)
-                .map_or(start, |(_, now)| now);
+            let at = moved.get(start).copied().unwrap_or(start);
             (at != home).then(|| (i, at.clone()))
         })
         .collect()
@@ -1346,6 +1352,37 @@ mod tests {
 
     fn tmp() -> tempfile::TempDir {
         tempfile::tempdir().unwrap()
+    }
+
+    #[test]
+    fn undo_and_redo_of_a_large_batch_rename_bring_every_name_and_content_back() {
+        let tmp = tmp();
+        let dir = tmp.path();
+        let pairs: Vec<(String, String)> = (0..400)
+            .map(|i| (format!("a{i:03}.txt"), format!("b{i:03}.txt")))
+            .collect();
+        for (old, new) in &pairs {
+            fs::write(dir.join(new), old).unwrap();
+        }
+        let mut j = Journal::default();
+        j.record("Batch Rename", vec![Change::renamed(dir, &pairs).unwrap()]);
+        j.undo().unwrap();
+        let olds: Vec<String> = pairs.iter().map(|(old, _)| old.clone()).collect();
+        let mut names = listed_names(dir);
+        names.sort();
+        assert_eq!(names, olds);
+        for old in &olds {
+            assert_eq!(fs::read_to_string(dir.join(old)).unwrap(), *old);
+        }
+        j.redo().unwrap();
+        let news: Vec<String> = pairs.iter().map(|(_, new)| new.clone()).collect();
+        let mut names = listed_names(dir);
+        names.sort();
+        assert_eq!(names, news);
+        assert_eq!(
+            fs::read_to_string(dir.join("b123.txt")).unwrap(),
+            "a123.txt"
+        );
     }
 
     #[test]

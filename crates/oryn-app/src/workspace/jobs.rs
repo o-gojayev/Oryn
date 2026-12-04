@@ -17,7 +17,7 @@ use oryn_core::services::fs_transfer::sink::ProgressSink;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
 use oryn_core::services::remote::{mount, transfer};
 use oryn_core::ui::rename::duplicate_name;
-use oryn_core::undo::Change;
+use oryn_core::undo::{Change, Journal};
 
 use super::Workspace;
 use super::dialog::Dialog;
@@ -444,7 +444,7 @@ impl Workspace {
     }
 
     fn busy(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.has_jobs() || self.grouping {
+        if self.has_jobs() || self.grouping || self.history.is_some() {
             self.notify_active("Wait for the current operation to finish.".into(), cx);
             return true;
         }
@@ -563,8 +563,7 @@ impl Workspace {
             return;
         }
         let moves = self.journal.undo_moves();
-        let result = self.journal.undo();
-        self.finish_history(result, &moves, cx);
+        self.run_history(moves, Journal::undo, cx);
     }
 
     pub(super) fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
@@ -572,8 +571,34 @@ impl Workspace {
             return;
         }
         let moves = self.journal.redo_moves();
-        let result = self.journal.redo();
-        self.finish_history(result, &moves, cx);
+        self.run_history(moves, Journal::redo, cx);
+    }
+
+    fn run_history(
+        &mut self,
+        moves: Vec<(PathBuf, PathBuf)>,
+        step: fn(&mut Journal) -> Result<String, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut journal = std::mem::take(&mut self.journal);
+        self.history = Some(Vec::new());
+        let task = cx.background_spawn(async move {
+            #[cfg(test)]
+            hold_job().await;
+            let result = step(&mut journal);
+            (journal, result)
+        });
+        cx.spawn(async move |this, cx| {
+            let (journal, result) = task.await;
+            let _ = this.update(cx, |ws, cx| {
+                ws.journal = journal;
+                for (label, changes) in ws.history.take().unwrap_or_default() {
+                    ws.journal.record(label, changes);
+                }
+                ws.finish_history(result, &moves, cx);
+            });
+        })
+        .detach();
     }
 
     fn finish_history(

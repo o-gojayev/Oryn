@@ -233,3 +233,47 @@ fn a_batch_rename_to_a_composed_letter_is_undone_and_redone(cx: &mut TestAppCont
         "accent"
     );
 }
+
+#[gpui_kit::test]
+fn undo_of_a_large_batch_rename_runs_while_the_window_takes_other_work(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let olds: Vec<String> = (0..300).map(|i| format!("f{i:03}.txt")).collect();
+    for name in &olds {
+        std::fs::write(a.join(name), name).unwrap();
+    }
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    send(cx, window, crate::actions::MultiRename);
+    set_batch_rule(cx, window, &ws, "^f", "g", true);
+    click(cx, window, "batch-apply");
+    cx.run_until_parked();
+    assert!(a.join("g000.txt").is_file() && !a.join("f000.txt").exists());
+
+    let gate = crate::workspace::hold_next_job();
+    send(cx, window, crate::actions::Undo);
+    send(cx, window, crate::actions::Undo);
+    assert_eq!(
+        notice_of(cx, &ws, 0).as_deref(),
+        Some("Wait for the current operation to finish.")
+    );
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    type_into_dialog(cx, window, &ws, "kept.txt");
+    click(cx, window, "dialog-Rename");
+    cx.run_until_parked();
+    assert!(a.join("kept.txt").is_file());
+    assert!(a.join("g000.txt").is_file());
+
+    gate.send(()).unwrap();
+    cx.run_until_parked();
+    let mut want = olds.clone();
+    want.push("kept.txt".into());
+    want.sort();
+    assert_eq!(names_in(&a), want);
+    assert_eq!(
+        std::fs::read_to_string(a.join("f123.txt")).unwrap(),
+        "f123.txt"
+    );
+    assert_eq!(label(cx, &ws).as_deref(), Some("Rename \"notes.txt\""));
+}
