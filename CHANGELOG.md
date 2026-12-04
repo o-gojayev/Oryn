@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.17] - 2026-12-04
+
+### Fixed
+- Find Duplicates checks every byte of the files it groups. Before, files over 2 MB were compared by size and three small samples, so two files that differed in the middle could be shown as copies and the only copy could be sent to the trash. Files that cannot be read are left out.
+- A link that is copied or moved onto a folder of the same name no longer removes that folder. The item fails with "A folder with this name is already here, so it was not replaced." and the folder and its contents stay.
+- A copy no longer writes through a folder in the destination that is a link. With Replace the link is removed, not its target, and a real folder is made in its place. With Skip the link is kept and nothing is written through it.
+- Merging into a folder that already exists no longer gives it the mode and time of the source folder, so a private folder stays private.
+- Replacing a file with one from a server writes to a temporary file first. Cancelling or losing the connection keeps the old file as it was.
+- Copying "A.txt" and "a.txt" from a server to a disk that ignores case stops with an error that names both files, and a move keeps the server folder. Before, the second file replaced the first.
+- Moving to a server removes only the files it sent. A file added to the local folder during the upload stays.
+- A broken link in a server folder is copied as a link. Before, it was skipped and lost on a move.
+- A move with Skip that keeps an existing local file no longer deletes the folder on the server.
+
 ## [0.0.16] - 2026-12-04
 
 ### Added
