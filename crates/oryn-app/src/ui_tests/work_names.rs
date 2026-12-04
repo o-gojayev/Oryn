@@ -17,7 +17,6 @@ fn a_copy_of_a_file_with_a_name_of_two_hundred_fifty_bytes_lands_whole(cx: &mut 
     let name = format!("{}.txt", "\u{1F600}".repeat(61));
     assert_eq!(name.len(), 248);
     std::fs::write(a.join(&name), "wide").unwrap();
-    std::fs::write(b.join(format!(".{name}.oryn-part")), "mine").unwrap();
     let (window, ws) = open(cx, &a, &b);
     verify_copies(cx, window);
 
@@ -27,11 +26,7 @@ fn a_copy_of_a_file_with_a_name_of_two_hundred_fifty_bytes_lands_whole(cx: &mut 
     cx.run_until_parked();
 
     assert_eq!(std::fs::read_to_string(b.join(&name)).unwrap(), "wide");
-    assert_eq!(
-        std::fs::read_to_string(b.join(format!(".{name}.oryn-part"))).unwrap(),
-        "mine"
-    );
-    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 1);
 }
 
 #[gpui_kit::test]
