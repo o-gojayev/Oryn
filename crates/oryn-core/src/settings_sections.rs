@@ -47,7 +47,7 @@ impl Section {
             Section::Deleting => "What happens when you delete files.",
             Section::CopyMove => "How files are copied and moved.",
             Section::Window => "Which panes and bars the window shows.",
-            Section::Sidebar => "Which groups the sidebar on the left shows. Favorites and Locations are always there.",
+            Section::Sidebar => "Which groups the sidebar on the left shows. Pinned folders and Disks are always there.",
             Section::Toolbar => "Extra buttons for the top bar. New tab, dual pane, terminal and Settings are always there.",
             Section::Editor => "Programs Oryn opens files with.",
             Section::Updates => "How Oryn keeps itself up to date.",

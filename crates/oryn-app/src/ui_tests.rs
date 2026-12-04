@@ -1603,6 +1603,7 @@ pub(crate) fn title_bar_buttons_take_clicks_instead_of_dragging_the_window(
     for sel in [
         "btn-settings",
         "btn-add-tab",
+        "tool-up",
         "btn-pane-toggle",
         "btn-remote",
         "tab-0",
@@ -1615,7 +1616,7 @@ pub(crate) fn title_bar_buttons_take_clicks_instead_of_dragging_the_window(
         send(cx, window, crate::actions::CancelPrompt);
     }
 
-    let title = bounds_of(cx, window, "folder-title").center();
+    let title = bounds_of(cx, window, "header-drag").center();
     press_and_drag(cx, window, title);
     assert_eq!(chrome.take(), ["move"]);
 }
@@ -1627,7 +1628,7 @@ pub(crate) fn settings_open_from_the_title_bar_and_cover_the_drag_area(cx: &mut 
     click(cx, window, "btn-settings");
     assert_eq!(overlays(cx, &ws), ["settings"]);
 
-    let title = bounds_of(cx, window, "folder-title").center();
+    let title = bounds_of(cx, window, "header-drag").center();
     press_and_drag(cx, window, title);
     assert!(chrome.take().is_empty());
     assert!(overlays(cx, &ws).is_empty());
@@ -1648,7 +1649,7 @@ pub(crate) fn window_buttons_and_double_click_drive_the_window(cx: &mut TestAppC
     }
     assert_eq!(chrome.take(), ["minimize", "zoom", "close"]);
 
-    double_click(cx, window, "folder-title");
+    double_click(cx, window, "header-drag");
     assert_eq!(chrome.take(), ["zoom"]);
 }
 
@@ -1665,7 +1666,7 @@ pub(crate) fn settings_fit_a_small_window_and_scroll(cx: &mut TestAppContext) {
         done.bottom() <= px(560.0),
         "Done sits off screen at {done:?}"
     );
-    let header = bounds_of(cx, window, "folder-title");
+    let header = bounds_of(cx, window, "header-drag");
     let body = bounds_of(cx, window, "settings-body");
     assert!(body.top() > header.bottom(), "settings cover the title bar");
     click(cx, window, "btn-settings-done");

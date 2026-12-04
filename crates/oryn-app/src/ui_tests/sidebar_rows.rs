@@ -54,8 +54,8 @@ fn a_small_window_does_not_squeeze_the_sidebar_rows(cx: &mut TestAppContext) {
     let tall = layout(cx, window);
     assert_eq!(tall[0], (0.0, 30.0));
     assert_eq!(tall[1], (30.0, 30.0));
-    assert_eq!(tall[2], (70.0, 28.0));
-    assert_eq!(tall[3], (98.0, 30.0));
+    assert_eq!(tall[2], (74.0, 30.0));
+    assert_eq!(tall[3], (104.0, 30.0));
     resize(cx, window, 420.0);
     assert_eq!(layout(cx, window), tall);
 }

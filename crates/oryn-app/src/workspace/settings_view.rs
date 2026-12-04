@@ -152,14 +152,14 @@ const TOGGLES: [(Toggle, Section, &str, &str, &str); 23] = [
         Toggle::Section(SidebarSection::Searches),
         Section::Sidebar,
         "settings-show-searches",
-        "Searches",
+        "Saved searches",
         "Show your saved searches in the sidebar.",
     ),
     (
         Toggle::Section(SidebarSection::Remote),
         Section::Sidebar,
         "settings-show-remote",
-        "Remote (SFTP)",
+        "Servers",
         "Show your saved SFTP servers in the sidebar.",
     ),
     (
