@@ -436,6 +436,14 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn palette_keys(&self, cx: &App) -> Vec<(String, String)> {
+        self.matches(cx)
+            .into_iter()
+            .map(|i| (COMMANDS[i].1.to_string(), command_keys(i, cx)))
+            .collect()
+    }
+
+    #[cfg(test)]
     pub fn palette_input(&self) -> Option<Entity<InputState>> {
         self.palette.as_ref().map(|p| p.input.clone())
     }
@@ -658,8 +666,9 @@ impl Workspace {
                 .take(12)
                 .enumerate()
                 .map(|(row, &ix)| {
-                    let (name, label, keys, _) = COMMANDS[ix];
+                    let (name, label, ..) = COMMANDS[ix];
                     let label = self.command_label(label);
+                    let keys = command_keys(ix, cx);
                     let on = row == pal.selected;
                     div()
                         .id(("cmd", ix))
@@ -694,7 +703,7 @@ impl Workspace {
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(if on { p.on_accent } else { p.text_muted })
-                                    .child(shown_keys(keys, cfg!(target_os = "macos"))),
+                                    .child(keys),
                             )
                         })
                         .into_any_element()
@@ -789,6 +798,15 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+fn command_keys(ix: usize, cx: &App) -> String {
+    let (_, _, keys, make) = COMMANDS[ix];
+    crate::keys::hint(
+        make().name(),
+        shown_keys(keys, cfg!(target_os = "macos")),
+        cx,
+    )
 }
 
 pub fn shown_keys(keys: &str, mac: bool) -> String {

@@ -26,7 +26,7 @@ fn open_file_menu(
 ) -> Vec<String> {
     send(cx, window, crate::actions::MoveDown);
     send(cx, window, crate::actions::OpenContextMenu);
-    cx.update(|cx| ws.read(cx).menu_item_keys())
+    cx.update(|cx| ws.read(cx).menu_item_keys(cx))
         .into_iter()
         .map(|(label, _)| label)
         .collect()

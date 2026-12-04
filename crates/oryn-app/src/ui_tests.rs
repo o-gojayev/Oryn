@@ -37,6 +37,8 @@ pub(crate) fn serial() -> parking_lot::MutexGuard<'static, ()> {
         "frecency.json",
         "closed_tabs.json",
         "pinned_tabs.json",
+        "keymap.json",
+        "keymap.json.bad",
     ] {
         let _ = std::fs::remove_file(data.join(name));
     }
@@ -5455,6 +5457,7 @@ mod cloud;
 mod colored_icons;
 mod copy_contents;
 mod copy_path;
+mod custom_keys;
 mod danger_buttons;
 mod date_header;
 mod dialog_error;

@@ -5,6 +5,7 @@ mod chrome;
 mod click_keys;
 mod document;
 mod icons;
+mod keys;
 mod media;
 mod media_store;
 mod opener;
@@ -41,12 +42,13 @@ fn start_dir(arg: Option<String>) -> PathBuf {
 }
 
 pub(crate) fn install_globals(cx: &mut App, tray: usize) {
+    cx.clear_key_bindings();
     gpui_kit::init(cx);
     let system_dark = crate::theme::is_dark_appearance(cx.window_appearance());
     let choice = oryn_core::settings::Settings::load().theme;
     cx.set_global(OrynTheme::new(tray, choice, system_dark));
     cx.set_global(TagStyles(oryn_core::tools::tag_defs::TagDefs::load()));
-    actions::bind_keys(cx);
+    keys::install(cx);
 }
 
 fn main() {
