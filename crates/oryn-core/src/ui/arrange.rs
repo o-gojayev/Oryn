@@ -139,8 +139,10 @@ pub fn short_extension(base: &str, is_dir: bool) -> String {
 }
 
 pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (la, lb) = (a.to_lowercase(), b.to_lowercase());
-    let (mut x, mut y) = (la.as_str(), lb.as_str());
+    natural_cmp_lowered(&a.to_lowercase(), &b.to_lowercase())
+}
+
+fn natural_cmp_lowered(mut x: &str, mut y: &str) -> Ordering {
     loop {
         match (x.chars().next(), y.chars().next()) {
             (None, None) => return Ordering::Equal,
@@ -171,10 +173,6 @@ pub fn natural_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn name_cmp(a: &str, b: &str) -> Ordering {
-    natural_cmp(a, b).then_with(|| a.cmp(b))
-}
-
 pub fn arrange<E: ArrangeEntry>(
     items: &[E],
     filter: &str,
@@ -200,6 +198,14 @@ pub fn arrange<E: ArrangeEntry>(
 
     let folders_first = folders.applies(order.field);
     let mut rest: Vec<usize> = (0..items.len()).filter(|&i| allowed(&items[i])).collect();
+    let lowered: Vec<String> = items.iter().map(|it| it.base().to_lowercase()).collect();
+    let exts: Vec<String> = match order.field {
+        SortField::Ext => items
+            .iter()
+            .map(|it| short_extension(it.base(), it.is_dir()))
+            .collect(),
+        _ => Vec::new(),
+    };
     rest.sort_by(|&ia, &ib| {
         let (a, b) = (&items[ia], &items[ib]);
         if folders_first && a.is_dir() != b.is_dir() {
@@ -211,9 +217,7 @@ pub fn arrange<E: ArrangeEntry>(
         }
         let primary = match order.field {
             SortField::Name => Ordering::Equal,
-            SortField::Ext => {
-                short_extension(a.base(), a.is_dir()).cmp(&short_extension(b.base(), b.is_dir()))
-            }
+            SortField::Ext => exts[ia].cmp(&exts[ib]),
             SortField::Size => a.size().cmp(&b.size()),
             SortField::Date => a.mtime_ms().cmp(&b.mtime_ms()),
             SortField::Dimensions | SortField::Length => {
@@ -230,7 +234,9 @@ pub fn arrange<E: ArrangeEntry>(
                 }
             }
         };
-        let ord = primary.then_with(|| name_cmp(a.base(), b.base()));
+        let ord = primary
+            .then_with(|| natural_cmp_lowered(&lowered[ia], &lowered[ib]))
+            .then_with(|| a.base().cmp(b.base()));
         if order.ascending {
             ord
         } else {
@@ -304,6 +310,47 @@ mod tests {
             ),
             ["app.ts", "apple.png"]
         );
+    }
+
+    #[test]
+    fn prepared_keys_sort_names_and_types_like_one_comparison_at_a_time() {
+        let names: Vec<String> = (0..300)
+            .map(|i| {
+                let stem = ["Img", "img", "\u{c4}pfel", "\u{e4}pfel", "z", "Z"][i % 6];
+                let ext = ["JPG", "jpg", "Txt", "", "tar.GZ"][i % 5];
+                match ext {
+                    "" => format!("{stem}{}", i / 4),
+                    _ => format!("{stem}{}.{ext}", i / 4),
+                }
+            })
+            .collect();
+        let items: Vec<It> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| It(Box::leak(n.clone().into_boxed_str()), i % 11 == 0, 0, 0))
+            .collect();
+        let one_by_one = |by_ext: bool| {
+            let mut idx: Vec<usize> = (0..items.len()).collect();
+            idx.sort_by(|&x, &y| {
+                let (a, b) = (&items[x], &items[y]);
+                b.1.cmp(&a.1)
+                    .then_with(|| match by_ext {
+                        true => short_extension(a.0, a.1).cmp(&short_extension(b.0, b.1)),
+                        false => Ordering::Equal,
+                    })
+                    .then_with(|| natural_cmp(a.0, b.0))
+                    .then_with(|| a.0.cmp(b.0))
+            });
+            idx
+        };
+        for (field, by_ext) in [(SortField::Name, false), (SortField::Ext, true)] {
+            let order = SortOrder {
+                field,
+                ascending: true,
+            };
+            let sorted = arrange(&items, "", order, FoldersOnTop::Always, &[]);
+            assert_eq!(sorted, one_by_one(by_ext));
+        }
     }
 
     #[test]

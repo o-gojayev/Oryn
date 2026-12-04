@@ -308,3 +308,36 @@ fn a_copy_over_a_file_neither_takes_the_source_tags_nor_loses_its_own(cx: &mut T
     assert_eq!(tags_of(&b.join("notes.txt")), ["Red"]);
     assert_eq!(tags_of(&a.join("notes.txt")), ["Blue"]);
 }
+
+#[gpui_kit::test]
+fn a_move_of_many_tagged_files_carries_each_tag_and_leaves_the_others(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::remove_file(a.join("notes.txt")).unwrap();
+    let names: Vec<String> = (0..400).map(|i| format!("f{i:03}.txt")).collect();
+    for name in &names {
+        std::fs::write(a.join(name), name).unwrap();
+    }
+    let reds: Vec<PathBuf> = names.iter().step_by(2).map(|n| a.join(n)).collect();
+    let blues: Vec<PathBuf> = names.iter().skip(1).step_by(2).map(|n| a.join(n)).collect();
+    let elsewhere: Vec<PathBuf> = (0..2000)
+        .map(|i| b.parent().unwrap().join(format!("other/f{i:03}.txt")))
+        .collect();
+    tag(&reds, "Red");
+    tag(&blues, "Blue");
+    tag(&elsewhere, "Green");
+    tag(&[b.join("f001.txt")], "Stale");
+    let (window, _ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    send(cx, window, crate::actions::MoveToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+
+    assert_eq!(std::fs::read_dir(&b).unwrap().count(), 400);
+    for (i, name) in names.iter().enumerate() {
+        let want = if i % 2 == 0 { "Red" } else { "Blue" };
+        assert_eq!(tags_of(&b.join(name)), [want], "{name}");
+        assert!(tags_of(&a.join(name)).is_empty(), "{name}");
+    }
+    assert_eq!(tags_of(&elsewhere[1999]), ["Green"]);
+}
