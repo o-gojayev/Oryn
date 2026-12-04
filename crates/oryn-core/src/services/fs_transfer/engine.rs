@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::services::fs_rename::same_entry;
+use crate::services::fs_transfer::occupant::Occupant;
 use crate::services::fs_transfer::sink::ProgressSink;
 use crate::vfs::{VfsRouter, VirtualFileSystem};
 
@@ -222,6 +223,9 @@ impl<'a> CopyEngine<'a> {
             return;
         };
         if meta.is_dir() {
+            if reported.contains(from) {
+                return;
+            }
             for name in child_names(from).unwrap_or_default() {
                 self.report_stayed(&from.join(&name), &to.join(&name), reported);
             }
@@ -326,6 +330,11 @@ impl<'a> CopyEngine<'a> {
             return Err(CopyError::Failed(SPECIAL.into()));
         }
 
+        let occupant = Occupant::at(dst);
+        if occupant == Occupant::Link && self.policy.keeps_path(src, dst) {
+            self.keep(src);
+            return Ok(());
+        }
         self.claim(dst, true)?;
         if self.whole_folders
             && !self.sink.verify_copies()
@@ -334,6 +343,9 @@ impl<'a> CopyEngine<'a> {
             return Ok(());
         }
 
+        if occupant == Occupant::Link {
+            occupant.clear(dst)?;
+        }
         fs::create_dir_all(dst)?;
         self.dirs.push(src.to_path_buf());
         for name in child_names(src)? {
@@ -347,8 +359,17 @@ impl<'a> CopyEngine<'a> {
                 other => other?,
             }
         }
-        preserve_metadata(&meta, dst);
+        if occupant != Occupant::Folder {
+            preserve_metadata(&meta, dst);
+        }
         Ok(())
+    }
+
+    fn keep(&mut self, src: &Path) {
+        self.stats.skipped_existing += 1;
+        self.kept.push(src.to_path_buf());
+        self.sink
+            .emit(json!({"type": "skip", "path": self.rel_of(src)}));
     }
 
     fn extract_from_archive(&mut self, src: &Path, dst: &Path) -> Result<(), CopyError> {
@@ -369,16 +390,11 @@ impl<'a> CopyEngine<'a> {
     ) -> Result<(), CopyError> {
         let target = fs::read_link(src)?;
         if self.policy.keeps_path(src, dst) {
-            self.stats.skipped_existing += 1;
-            self.kept.push(src.to_path_buf());
-            self.sink
-                .emit(json!({"type": "skip", "path": self.rel_of(src)}));
+            self.keep(src);
             return Ok(());
         }
         self.claim(dst, false)?;
-        if fs::symlink_metadata(dst).is_ok() {
-            remove_existing(dst)?;
-        }
+        Occupant::at(dst).clear(dst)?;
 
         #[cfg(unix)]
         {
@@ -405,10 +421,7 @@ impl<'a> CopyEngine<'a> {
         meta: &fs::Metadata,
     ) -> Result<(), CopyError> {
         if self.policy.keeps_path(src, dst) {
-            self.stats.skipped_existing += 1;
-            self.kept.push(src.to_path_buf());
-            self.sink
-                .emit(json!({"type": "skip", "path": self.rel_of(src)}));
+            self.keep(src);
             return Ok(());
         }
         self.claim(dst, false)?;
@@ -861,14 +874,6 @@ fn child_names(dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
     fs::read_dir(dir)?
         .map(|entry| entry.map(|e| e.file_name()))
         .collect()
-}
-
-fn remove_existing(dst: &Path) -> std::io::Result<()> {
-    match fs::symlink_metadata(dst) {
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(dst),
-        Ok(_) => fs::remove_file(dst),
-        Err(_) => Ok(()),
-    }
 }
 
 fn is_archive_inner_path(src: &Path) -> bool {
@@ -2201,5 +2206,130 @@ mod tests {
         assert_ne!(first, second);
         assert!(CopyEngine::name_of(&first).starts_with(".file.txt."));
         assert!(CopyEngine::name_of(&first).ends_with(".oryn-part"));
+    }
+
+    #[cfg(unix)]
+    fn linked_subfolder() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst, outside) = (
+            tmp.path().join("src"),
+            tmp.path().join("dst"),
+            tmp.path().join("outside"),
+        );
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(src.join("sub/a.txt"), "new").unwrap();
+        fs::write(src.join("sub/b.txt"), "added").unwrap();
+        fs::write(outside.join("a.txt"), "outside").unwrap();
+        std::os::unix::fs::symlink(&outside, dst.join("sub")).unwrap();
+        (tmp, src, dst, outside)
+    }
+
+    #[cfg(unix)]
+    fn outside_is_untouched(outside: &Path) {
+        assert_eq!(
+            fs::read_to_string(outside.join("a.txt")).unwrap(),
+            "outside"
+        );
+        assert!(!outside.join("b.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_never_replaces_a_filled_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(dst.join("docs")).unwrap();
+        fs::write(dst.join("docs/keep.txt"), "keep").unwrap();
+        std::os::unix::fs::symlink("/tmp", src.join("docs")).unwrap();
+        let sink = TestSink::default();
+        let (result, failures) =
+            CopyEngine::new(&sink, OverwritePolicy::Overwrite, &src).run_detailed(&src, &dst);
+        result.unwrap();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(failures[0].error, super::super::occupant::FOLDER_IN_THE_WAY);
+        assert_eq!(
+            fs::read_to_string(dst.join("docs/keep.txt")).unwrap(),
+            "keep"
+        );
+        assert!(!fs::symlink_metadata(dst.join("docs"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_still_replaces_a_file_or_a_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        std::os::unix::fs::symlink("a", src.join("file")).unwrap();
+        std::os::unix::fs::symlink("b", src.join("link")).unwrap();
+        fs::write(dst.join("file"), "old").unwrap();
+        std::os::unix::fs::symlink("old", dst.join("link")).unwrap();
+        let stats = run_copy(&src, &dst, OverwritePolicy::Overwrite);
+        assert_eq!(stats.symlinks, 2);
+        assert_eq!(fs::read_link(dst.join("file")).unwrap(), Path::new("a"));
+        assert_eq!(fs::read_link(dst.join("link")).unwrap(), Path::new("b"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_swaps_a_linked_subfolder_for_a_real_one_and_leaves_its_target() {
+        let (_tmp, src, dst, outside) = linked_subfolder();
+        let stats = run_copy(&src, &dst, OverwritePolicy::Overwrite);
+        assert_eq!(stats.copied, 2);
+        outside_is_untouched(&outside);
+        assert!(fs::symlink_metadata(dst.join("sub")).unwrap().is_dir());
+        assert_eq!(fs::read_to_string(dst.join("sub/a.txt")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(dst.join("sub/b.txt")).unwrap(), "added");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skip_keeps_a_linked_subfolder_and_writes_nothing_through_it() {
+        let (_tmp, src, dst, outside) = linked_subfolder();
+        let stats = run_copy(&src, &dst, OverwritePolicy::Skip);
+        assert_eq!((stats.copied, stats.skipped_existing), (0, 1));
+        outside_is_untouched(&outside);
+        assert_eq!(fs::read_link(dst.join("sub")).unwrap(), outside);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_kept_by_a_linked_subfolder_stays_without_noise() {
+        let (_tmp, src, dst, outside) = linked_subfolder();
+        let sink = TestSink::default();
+        let (result, failures, released) =
+            CopyEngine::new(&sink, OverwritePolicy::Skip, &src).run_move(&src, &dst);
+        assert_eq!(result.unwrap().skipped_existing, 1);
+        assert!(failures.is_empty() && released.is_empty(), "{failures:?}");
+        outside_is_untouched(&outside);
+        assert!(src.join("sub/a.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_merge_leaves_the_mode_of_an_existing_folder_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+        fs::create_dir_all(src.join("private")).unwrap();
+        fs::create_dir_all(src.join("fresh")).unwrap();
+        fs::create_dir_all(dst.join("private")).unwrap();
+        fs::set_permissions(src.join("private"), fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(src.join("fresh"), fs::Permissions::from_mode(0o750)).unwrap();
+        fs::set_permissions(dst.join("private"), fs::Permissions::from_mode(0o700)).unwrap();
+        for policy in [OverwritePolicy::Skip, OverwritePolicy::Overwrite] {
+            run_copy(&src, &dst, policy);
+            let mode =
+                |name: &str| fs::metadata(dst.join(name)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode("private"), 0o700);
+            assert_eq!(mode("fresh"), 0o750);
+        }
     }
 }
