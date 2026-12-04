@@ -261,8 +261,33 @@ fn symlink_copy_checks(router: &VfsRouter, folder: &str, root: &Path) {
         b"b bytes"
     );
     assert_eq!(std::fs::read(out.join("data/fl")).unwrap(), b"b bytes");
-    assert!(!out.join("data/dead").exists());
+    assert_eq!(
+        std::fs::read_link(out.join("data/dead")).unwrap(),
+        Path::new("nowhere"),
+        "a link to nothing on the server stays a link"
+    );
     assert!(!out.join("data/link/back").exists());
+
+    let filled = root.join("filled-out");
+    std::fs::create_dir_all(filled.join("data/dead")).unwrap();
+    std::fs::write(filled.join("data/dead/mine.txt"), "mine").unwrap();
+    let err = router
+        .copy_dir_out(
+            &format!("{folder}/links/data"),
+            &filled.join("data"),
+            true,
+            &|| false,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("dead:"),
+        "a link that cannot land is named: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(filled.join("data/dead/mine.txt")).unwrap(),
+        "mine"
+    );
 
     let perm_out = root.join("perm-out");
     std::fs::create_dir_all(&perm_out).unwrap();
@@ -334,6 +359,31 @@ fn streaming_cancel_checks(router: &VfsRouter, folder: &str, root: &Path) {
         !partial.exists(),
         "a cancelled single-file copy leaves no partial file"
     );
+
+    let calls = AtomicUsize::new(0);
+    let cancel_soon = || calls.fetch_add(1, Ordering::SeqCst) >= 3;
+    let older = root.join("older.bin");
+    std::fs::write(&older, "the old file").unwrap();
+    assert!(router
+        .extract_to_with(&format!("{folder}/big/big.bin"), &older, &cancel_soon)
+        .is_err());
+    assert_eq!(
+        std::fs::read_to_string(&older).unwrap(),
+        "the old file",
+        "a cancelled replace keeps the old file"
+    );
+    assert_eq!(
+        std::fs::read_dir(root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".oryn-part"))
+            .count(),
+        0
+    );
+    router
+        .extract_to_with(&format!("{folder}/big/big.bin"), &older, &|| false)
+        .unwrap();
+    assert_eq!(std::fs::read(&older).unwrap(), full);
 }
 
 fn profiles_get_ids_and_keep_them() {
@@ -421,6 +471,12 @@ fn a_server_folder_takes_uploads_clashes_and_removals(root: &Path) {
     assert_eq!(out.report.done, 2);
     assert!(out.report.failed.is_empty(), "{:?}", out.report.failed);
     assert_eq!(out.landed, vec![local.join("a.txt"), local.join("tree")]);
+    assert_eq!(out.sent[0].files, vec![local.join("a.txt")]);
+    assert_eq!(out.sent[1].files, vec![local.join("tree/inner/b.txt")]);
+    assert_eq!(
+        out.sent[1].folders,
+        vec![local.join("tree/inner"), local.join("tree")]
+    );
     assert_eq!(
         std::fs::read_to_string(served.join("a.txt")).unwrap(),
         "alpha"

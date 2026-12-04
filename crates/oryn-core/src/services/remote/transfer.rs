@@ -26,6 +26,41 @@ const CHUNK: usize = 64 * 1024;
 pub struct UploadOutcome {
     pub report: BatchReport,
     pub landed: Vec<PathBuf>,
+    pub sent: Vec<Sent>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub item: PathBuf,
+    pub files: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
+}
+
+impl Sent {
+    fn new(item: &Path) -> Self {
+        Self {
+            item: item.to_path_buf(),
+            ..Self::default()
+        }
+    }
+
+    pub fn remove(&self) -> Vec<String> {
+        let mut failed = Vec::new();
+        for file in &self.files {
+            if let Err(e) = std::fs::remove_file(file) {
+                failed.push(format!("{}: {e}", file.display()));
+            }
+        }
+        for folder in &self.folders {
+            match std::fs::remove_dir(folder) {
+                Err(e) if e.kind() != std::io::ErrorKind::DirectoryNotEmpty => {
+                    failed.push(format!("{}: {e}", folder.display()));
+                }
+                _ => {}
+            }
+        }
+        failed
+    }
 }
 
 type Names = HashMap<String, (bool, Option<u64>)>;
@@ -45,6 +80,7 @@ struct Uploader<'a> {
     item: String,
     item_clean: bool,
     trail: Vec<String>,
+    sent: Sent,
 }
 
 pub fn conflicts(id: &str, dir: &str, names: &[String]) -> Result<Vec<String>> {
@@ -113,6 +149,7 @@ pub fn upload(
         item: String::new(),
         item_clean: true,
         trail: Vec::new(),
+        sent: Sent::default(),
     };
     let mut names = match up.list(dir) {
         Ok(names) => names,
@@ -135,6 +172,7 @@ pub fn upload(
             .map_or_else(|| name.clone(), |(_, new)| new.clone());
         up.item = name.clone();
         up.item_clean = true;
+        up.sent = Sent::new(src);
         sink.emit(json!({ "path": name }));
         match up.place(src, dir, &mut names, &target) {
             Ok(Step::Cancelled) => {
@@ -144,6 +182,7 @@ pub fn upload(
             Ok(Step::Sent) if up.item_clean => {
                 up.report.done += 1;
                 outcome.landed.push(src.clone());
+                outcome.sent.push(std::mem::take(&mut up.sent));
             }
             Ok(Step::Sent | Step::Skipped) => {}
             Err(err) => up.report.failed.push((name, err)),
@@ -248,10 +287,16 @@ impl Uploader<'_> {
             self.trail.push(target);
             let step = self.children(src, &remote, &mut inside);
             self.trail.pop();
+            if matches!(step, Ok(Step::Sent)) {
+                self.sent.folders.push(src.to_path_buf());
+            }
             step
         } else {
             let step = self.stream(src, dir, &target)?;
             names.insert(target, (false, None));
+            if step == Step::Sent {
+                self.sent.files.push(src.to_path_buf());
+            }
             Ok(step)
         }
     }
@@ -434,6 +479,44 @@ mod tests {
             record(&log, "restore"),
         );
         (out, log.into_inner())
+    }
+
+    #[test]
+    fn removing_what_was_sent_keeps_files_that_arrived_later() {
+        let tmp = tempfile::tempdir().unwrap();
+        let tree = tmp.path().join("tree");
+        std::fs::create_dir_all(tree.join("inner")).unwrap();
+        std::fs::create_dir_all(tree.join("done")).unwrap();
+        std::fs::write(tree.join("inner/sent.txt"), "sent").unwrap();
+        std::fs::write(tree.join("done/sent.txt"), "sent").unwrap();
+        std::fs::write(tree.join("inner/new.txt"), "new").unwrap();
+        let sent = Sent {
+            item: tree.clone(),
+            files: vec![tree.join("inner/sent.txt"), tree.join("done/sent.txt")],
+            folders: vec![tree.join("inner"), tree.join("done"), tree.clone()],
+        };
+        assert_eq!(sent.remove(), Vec::<String>::new());
+        assert!(!tree.join("inner/sent.txt").exists());
+        assert!(!tree.join("done").exists());
+        assert_eq!(
+            std::fs::read_to_string(tree.join("inner/new.txt")).unwrap(),
+            "new"
+        );
+    }
+
+    #[test]
+    fn removing_what_was_sent_reports_what_could_not_go() {
+        let tmp = tempfile::tempdir().unwrap();
+        let gone = tmp.path().join("gone.txt");
+        let sent = Sent {
+            item: gone.clone(),
+            files: vec![gone.clone()],
+            folders: vec![tmp.path().join("no-folder")],
+        };
+        let failed = sent.remove();
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert!(failed[0].starts_with(&gone.display().to_string()));
+        assert_eq!(Sent::new(&gone).item, gone);
     }
 
     #[test]

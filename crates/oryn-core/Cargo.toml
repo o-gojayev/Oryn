@@ -29,6 +29,7 @@ self-replace = "1.5"
 tracing = "0.1"
 trash = "5"
 walkdir = "2"
+same-file = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk"] }
 symphonia = { version = "0.5", default-features = false, features = ["mp3", "flac", "wav", "pcm", "ogg", "vorbis", "isomp4", "aac"] }
