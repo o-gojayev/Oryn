@@ -99,15 +99,23 @@ pub fn copy(
 #[cfg(test)]
 thread_local! {
     pub(crate) static REFUSE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static APPEARS_BEFORE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn rename_path(src: &Path, dst: &Path) -> std::io::Result<()> {
+fn rename_path(src: &Path, dst: &Path, policy: OverwritePolicy) -> std::io::Result<()> {
     #[cfg(test)]
     if REFUSE_RENAME.with(std::cell::Cell::get) {
         #[cfg(unix)]
         return Err(std::io::Error::from_raw_os_error(libc::EXDEV));
         #[cfg(windows)]
         return Err(std::io::Error::from_raw_os_error(17));
+    }
+    #[cfg(test)]
+    if APPEARS_BEFORE_RENAME.with(std::cell::Cell::get) {
+        fs::write(dst, "other program")?;
+    }
+    if policy.never_replaces() {
+        return crate::no_replace::rename_to_free_name(src, dst);
     }
     fs::rename(src, dst)
 }
@@ -130,20 +138,20 @@ pub fn move_path_then(
 ) -> TransferOut {
     let dst_exists = fs::symlink_metadata(dst).is_ok();
     if dst_exists && policy.keeps_path(src, dst) {
-        let mut out = TransferOut::success(CopyStats {
-            skipped_existing: 1,
-            ..CopyStats::default()
-        });
-        out.src_kept = Some(true);
-        return out;
+        return kept_in_source();
     }
 
-    match rename_path(src, dst) {
+    match rename_path(src, dst, policy) {
         Ok(()) => {
             return TransferOut::success(CopyStats {
                 copied: 1,
                 ..CopyStats::default()
             })
+        }
+        Err(error)
+            if error.kind() == std::io::ErrorKind::AlreadyExists && policy.never_replaces() =>
+        {
+            return kept_in_source();
         }
         Err(error) if !should_copy_instead_of_rename(&error) && !dst_exists => {
             return TransferOut::failed(error.to_string());
@@ -158,6 +166,15 @@ pub fn move_path_then(
     if out.ok && fs::symlink_metadata(src).is_ok() {
         out.src_kept = Some(true);
     }
+    out
+}
+
+fn kept_in_source() -> TransferOut {
+    let mut out = TransferOut::success(CopyStats {
+        skipped_existing: 1,
+        ..CopyStats::default()
+    });
+    out.src_kept = Some(true);
     out
 }
 
@@ -267,6 +284,42 @@ mod tests {
         assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "incoming-a");
         assert_eq!(fs::read_to_string(dst.join("b.txt")).unwrap(), "existing-b");
         assert!(src.join("b.txt").exists());
+    }
+
+    #[test]
+    fn skip_and_keep_both_moves_never_replace_a_file_that_appears_before_the_rename() {
+        for policy in [OverwritePolicy::Skip, OverwritePolicy::KeepBoth] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (src, dst) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
+            fs::write(&src, "moved").unwrap();
+            APPEARS_BEFORE_RENAME.with(|on| on.set(true));
+            let out = move_path(&TransferControlSink, &src, &dst, policy);
+            APPEARS_BEFORE_RENAME.with(|on| on.set(false));
+            assert!(out.ok && out.skipped == Some(1) && out.src_kept == Some(true));
+            assert_eq!(fs::read_to_string(&src).unwrap(), "moved");
+            assert_eq!(fs::read_to_string(&dst).unwrap(), "other program");
+        }
+    }
+
+    #[test]
+    fn skip_and_keep_both_copies_never_replace_a_file_that_appears_during_the_copy() {
+        for policy in [OverwritePolicy::Skip, OverwritePolicy::KeepBoth] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (src, dst) = (tmp.path().join("src"), tmp.path().join("dst"));
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("a.txt"), "copy").unwrap();
+            let late = dst.join("a.txt");
+            let sink = crate::batch::Progress::default();
+            sink.set_verify(true);
+            let target = late.clone();
+            sink.on_copied(move |_| fs::write(&target, "other program").unwrap());
+
+            let out = copy(&sink, &src, &dst, policy);
+
+            assert!(out.ok && out.skipped == Some(1) && out.copied == Some(0));
+            assert_eq!(fs::read_to_string(&late).unwrap(), "other program");
+            assert_eq!(fs::read_dir(&dst).unwrap().count(), 1);
+        }
     }
 
     struct HookSink<F: Fn() + Send + Sync>(F);
