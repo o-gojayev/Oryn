@@ -2,21 +2,8 @@ use anyhow::{anyhow, Result};
 use std::fs::{self, File};
 use zip::ZipArchive;
 
+use crate::vfs::split_archive;
 use crate::vfs::types::{ArchiveEntry, FileItem, VirtualFileSystem};
-
-fn split_zip_path(full_path: &str) -> Option<(String, String)> {
-    let lower = full_path.to_lowercase();
-    if let Some(idx) = lower.find(".zip/").or_else(|| lower.find(".zip\\")) {
-        let split_idx = idx + 4;
-        let host_path = &full_path[..split_idx];
-        let inner_path = &full_path[split_idx + 1..];
-        Some((host_path.to_string(), inner_path.replace('\\', "/")))
-    } else if lower.ends_with(".zip") {
-        Some((full_path.to_string(), "".to_string()))
-    } else {
-        None
-    }
-}
 
 fn entry_mtime_iso<R: std::io::Read + ?Sized>(file: &zip::read::ZipFile<'_, R>) -> String {
     use chrono::TimeZone;
@@ -49,9 +36,9 @@ impl VirtualFileSystem for ZipProvider {
         visit: &mut dyn FnMut(&str, ArchiveEntry<'_>) -> Result<()>,
     ) -> Result<()> {
         let (host_path, inner_path) =
-            split_zip_path(src_path).ok_or_else(|| anyhow!("Not a zip path"))?;
+            split_archive(src_path).ok_or_else(|| anyhow!("Not a zip path"))?;
         let prefix = format!("{}/", inner_path.trim_matches('/'));
-        let mut archive = ZipArchive::new(File::open(&host_path)?)?;
+        let mut archive = ZipArchive::new(File::open(host_path)?)?;
         for index in 0..archive.len() {
             if cancelled() {
                 break;
@@ -76,7 +63,7 @@ impl VirtualFileSystem for ZipProvider {
 
     fn read_dir(&self, path: &str) -> Result<Vec<FileItem>> {
         let (host_path, mut inner_path) =
-            split_zip_path(path).ok_or_else(|| anyhow!("Not a zip path"))?;
+            split_archive(path).ok_or_else(|| anyhow!("Not a zip path"))?;
 
         inner_path = inner_path.trim_matches('/').to_string();
 
@@ -86,7 +73,7 @@ impl VirtualFileSystem for ZipProvider {
             format!("{}/", inner_path)
         };
 
-        let file = File::open(&host_path)?;
+        let file = File::open(host_path)?;
         let mut archive = ZipArchive::new(file)?;
 
         let mut dirs: Vec<FileItem> = Vec::new();
@@ -161,11 +148,11 @@ impl VirtualFileSystem for ZipProvider {
 
     fn extract_to(&self, src_path: &str, dst: &std::path::Path) -> Result<()> {
         let (host_path, mut inner_path) =
-            split_zip_path(src_path).ok_or_else(|| anyhow!("Not a zip path"))?;
+            split_archive(src_path).ok_or_else(|| anyhow!("Not a zip path"))?;
 
         inner_path = inner_path.trim_matches('/').to_string();
 
-        let file = File::open(&host_path)?;
+        let file = File::open(host_path)?;
         let mut archive = ZipArchive::new(file)?;
 
         let mut zip_file = archive.by_name(&inner_path)?;

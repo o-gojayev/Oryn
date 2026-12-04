@@ -3,55 +3,15 @@ use flate2::read::GzDecoder;
 use std::fs::File;
 use tar::Archive;
 
+use crate::vfs::split_archive;
 use crate::vfs::types::{ArchiveEntry, FileItem, VirtualFileSystem};
-
-fn split_tar_path(full_path: &str) -> Option<(String, String)> {
-    let lower = full_path.to_lowercase();
-    let extensions = [
-        ".tar.gz/",
-        ".tar.gz\\",
-        ".tar.gz",
-        ".tar.bz2/",
-        ".tar.bz2\\",
-        ".tar.bz2",
-        ".tar.xz/",
-        ".tar.xz\\",
-        ".tar.xz",
-        ".tar.zst/",
-        ".tar.zst\\",
-        ".tar.zst",
-        ".tgz/",
-        ".tgz\\",
-        ".tgz",
-        ".tar/",
-        ".tar\\",
-        ".tar",
-    ];
-
-    for ext in extensions {
-        if let Some(idx) = lower.find(ext) {
-            let clean_ext = ext.trim_end_matches(['/', '\\']);
-            let split_idx = idx + clean_ext.len();
-            let host_path = &full_path[..split_idx];
-            let inner_path = if full_path.len() > split_idx {
-                let rest = &full_path[split_idx..];
-                rest.trim_start_matches(['/', '\\'])
-            } else {
-                ""
-            };
-            return Some((host_path.to_string(), inner_path.replace('\\', "/")));
-        }
-    }
-
-    None
-}
 
 pub struct TarProvider;
 
 impl VirtualFileSystem for TarProvider {
     fn read_dir(&self, path: &str) -> Result<Vec<FileItem>> {
         let (host_path, mut inner_path) =
-            split_tar_path(path).ok_or_else(|| anyhow!("Not a tar path"))?;
+            split_archive(path).ok_or_else(|| anyhow!("Not a tar path"))?;
 
         inner_path = inner_path.trim_matches('/').to_string();
         let inner_prefix = if inner_path.is_empty() {
@@ -60,7 +20,7 @@ impl VirtualFileSystem for TarProvider {
             format!("{}/", inner_path)
         };
 
-        let file = File::open(&host_path)?;
+        let file = File::open(host_path)?;
         let mut archive = if host_path.ends_with(".gz") || host_path.ends_with(".tgz") {
             Archive::new(Box::new(GzDecoder::new(file)) as Box<dyn std::io::Read>)
         } else {
@@ -151,10 +111,10 @@ impl VirtualFileSystem for TarProvider {
 
     fn extract_to(&self, src_path: &str, dst: &std::path::Path) -> Result<()> {
         let (host_path, mut inner_path) =
-            split_tar_path(src_path).ok_or_else(|| anyhow!("Not a tar path"))?;
+            split_archive(src_path).ok_or_else(|| anyhow!("Not a tar path"))?;
 
         inner_path = inner_path.trim_matches('/').to_string();
-        let file = File::open(&host_path)?;
+        let file = File::open(host_path)?;
 
         let mut archive = if host_path.ends_with(".gz") || host_path.ends_with(".tgz") {
             Archive::new(Box::new(GzDecoder::new(file)) as Box<dyn std::io::Read>)
@@ -192,9 +152,9 @@ impl VirtualFileSystem for TarProvider {
         visit: &mut dyn FnMut(&str, ArchiveEntry<'_>) -> Result<()>,
     ) -> Result<()> {
         let (host_path, inner_path) =
-            split_tar_path(src_path).ok_or_else(|| anyhow!("Not a tar path"))?;
+            split_archive(src_path).ok_or_else(|| anyhow!("Not a tar path"))?;
         let prefix = format!("{}/", inner_path.trim_matches('/'));
-        let file = File::open(&host_path)?;
+        let file = File::open(host_path)?;
         let mut archive = if host_path.ends_with(".gz") || host_path.ends_with(".tgz") {
             Archive::new(Box::new(GzDecoder::new(file)) as Box<dyn std::io::Read>)
         } else {
