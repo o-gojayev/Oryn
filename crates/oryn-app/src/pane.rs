@@ -172,7 +172,6 @@ fn flat_row(file: FlatFile) -> Row {
     Row {
         name: file.rel.to_string_lossy().into_owned().into(),
         is_dir: false,
-        is_parent: false,
         size: Some(file.size),
         mtime: file.mtime,
         mtime_ms: file.mtime_ms,
@@ -205,7 +204,6 @@ struct Flat {
 pub struct Row {
     pub name: SharedString,
     pub is_dir: bool,
-    pub is_parent: bool,
     pub size: Option<u64>,
     pub mtime: String,
     pub mtime_ms: i64,
@@ -219,11 +217,7 @@ pub struct Row {
 
 impl ArrangeEntry for Row {
     fn base(&self) -> &str {
-        if self.is_parent {
-            ".."
-        } else {
-            leaf(&self.name)
-        }
+        leaf(&self.name)
     }
     fn is_dir(&self) -> bool {
         self.is_dir
@@ -244,7 +238,7 @@ impl ArrangeEntry for Row {
 
 impl Entry for Row {
     fn base(&self) -> &str {
-        if self.is_parent { ".." } else { &self.name }
+        &self.name
     }
     fn is_dir(&self) -> bool {
         self.is_dir
@@ -555,7 +549,7 @@ pub struct FilePane {
     queued_notice: Option<SharedString>,
     pub rows: Vec<Row>,
     all_rows: Vec<Row>,
-    pub cursor: usize,
+    pub cursor: Option<usize>,
     pub selection: Selection,
     selected_cache: RefCell<Option<SelectedPaths>>,
     marker: RangeMarker,
@@ -627,7 +621,7 @@ impl FilePane {
             queued_notice: None,
             rows: Vec::new(),
             all_rows: Vec::new(),
-            cursor: 0,
+            cursor: None,
             selection: Selection::default(),
             selected_cache: RefCell::new(None),
             marker: RangeMarker::default(),
@@ -735,16 +729,12 @@ impl FilePane {
     ) -> Stateful<Div> {
         let row = &self.rows[ix];
         let marked = self.is_marked(ix);
-        let is_cursor = ix == self.cursor;
+        let is_cursor = self.cursor == Some(ix);
         let base = div()
             .id(ix)
             .debug_selector(|| format!("row-{}", row.name))
             .role(Role::ListItem)
-            .aria_label(SharedString::from(if row.is_parent {
-                "Parent folder".to_string()
-            } else {
-                row.name.to_string()
-            }))
+            .aria_label(SharedString::from(row.name.to_string()))
             .aria_selected(marked || is_cursor)
             .flex()
             .flex_col()
@@ -788,7 +778,7 @@ impl FilePane {
             }))
             .child(grid_thumbnail(
                 &row.name,
-                row.is_dir || row.is_parent,
+                row.is_dir,
                 f32::from(self.icon) * 0.8,
                 f32::from(self.icon),
                 self.ready_thumb(row, &self.path, self.grid_edge()),
@@ -818,21 +808,15 @@ impl FilePane {
     ) -> Stateful<Div> {
         let row = &self.rows[ix];
         let marked = self.is_marked(ix);
-        let is_cursor = ix == self.cursor;
+        let is_cursor = self.cursor == Some(ix);
         let (name_color, meta_color) = if marked || is_cursor {
             (p.text_strong, p.text_secondary)
         } else {
             (p.text, p.text_secondary)
         };
-        let date = if row.is_parent {
-            String::new()
-        } else {
-            list_date_text(&row.mtime)
-        };
+        let date = list_date_text(&row.mtime);
         let size = self.size_cell(row);
-        let label = if row.is_parent {
-            "Parent folder".to_string()
-        } else if row.is_dir {
+        let label = if row.is_dir {
             format!("Folder {}, modified {}", row.name, date)
         } else {
             format!("{}, {}, modified {}", row.name, size, date)
@@ -943,7 +927,7 @@ impl FilePane {
             .frames
             .push(now.duration_since(bench.last).as_secs_f64() * 1000.0);
         bench.last = now;
-        if self.cursor + 1 >= self.rows.len() || bench.frames.len() >= 600 {
+        if self.cursor.unwrap_or(0) + 1 >= self.rows.len() || bench.frames.len() >= 600 {
             let mut f = bench.frames.split_off(1);
             f.sort_by(|a, b| a.total_cmp(b));
             let avg = f.iter().sum::<f64>() / f.len().max(1) as f64;
@@ -959,7 +943,7 @@ impl FilePane {
             self.bench = None;
             return;
         }
-        self.cursor = (self.cursor + 173).min(self.rows.len() - 1);
+        self.cursor = Some((self.cursor.unwrap_or(0) + 173).min(self.rows.len().saturating_sub(1)));
         self.scroll
             .scroll_to_item(self.scroll_target(), ScrollStrategy::Center);
         window.request_animation_frame();
@@ -985,6 +969,7 @@ impl Render for FilePane {
         self.bar_was_shown = bar;
         let message = |text: SharedString| {
             div()
+                .debug_selector(|| "pane-message".into())
                 .flex_1()
                 .flex()
                 .items_center()
@@ -996,7 +981,7 @@ impl Render for FilePane {
         };
         let body: AnyElement = if let Some(err) = &self.error {
             message(err.clone())
-        } else if count <= 1 && !self.filter.is_empty() {
+        } else if count == 0 && !self.filter.is_empty() {
             message(format!("Nothing here matches \u{201c}{}\u{201d}", self.filter).into())
         } else if count <= 1 && !self.types.is_empty() {
             message("Nothing here matches the type filter".into())

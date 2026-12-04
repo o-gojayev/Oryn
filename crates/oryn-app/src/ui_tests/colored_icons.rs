@@ -161,7 +161,6 @@ fn the_band_text_reads_on_every_band_colour_with_a_contrast_of_four_and_a_half()
             .strip_prefix("file-")
             .and_then(|f| f.strip_suffix(".svg"))
             && key != "folder"
-            && key != "parent"
         {
             assert!(keys.contains(key), "no sample for {key}");
         }
@@ -253,7 +252,7 @@ fn a_picture_with_a_thumbnail_shows_the_picture_and_not_the_letters(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn grid_folders_are_drawn_in_two_tones_and_the_parent_row_keeps_its_icon(cx: &mut TestAppContext) {
+fn grid_folders_are_drawn_in_two_tones(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, _ws) = grid(cx);
     assert!(shown(cx, window, "grid-folder-folder"));
@@ -270,15 +269,4 @@ fn grid_folders_are_drawn_in_two_tones_and_the_parent_row_keeps_its_icon(cx: &mu
     ] {
         assert!(drawn.contains(name), "{name}");
     }
-}
-
-#[gpui_kit::test]
-fn the_parent_row_in_the_grid_is_not_a_two_tone_folder(cx: &mut TestAppContext) {
-    let _serial = serial();
-    let (_tmp, a, b) = dirs();
-    let inner = a.join("inner");
-    std::fs::create_dir(&inner).unwrap();
-    let (window, _ws) = open(cx, &inner, &b);
-    send(cx, window, crate::actions::ViewGrid);
-    assert!(!shown(cx, window, "grid-folder-.."));
 }

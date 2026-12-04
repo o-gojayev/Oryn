@@ -116,10 +116,7 @@ mod tests {
     }
 
     fn items() -> Vec<Item> {
-        ["..", "a", "b", "c", "d", "e"]
-            .into_iter()
-            .map(Item)
-            .collect()
+        ["a", "b", "c", "d", "e"].into_iter().map(Item).collect()
     }
 
     fn names(sel: &Selection) -> Vec<&str> {
@@ -141,14 +138,12 @@ mod tests {
         let items = items();
         let mut sel = Selection::default();
         let mut m = RangeMarker::default();
-        m.pick(&mut sel, &items, 2, 3, PickMode::Extend);
+        m.pick(&mut sel, &items, 1, 2, PickMode::Extend);
         assert_eq!(names(&sel), vec!["b", "c"]);
-        assert_eq!(m.anchor(), Some(2));
-        m.pick(&mut sel, &items, 3, 4, PickMode::Extend);
+        assert_eq!(m.anchor(), Some(1));
+        m.pick(&mut sel, &items, 2, 3, PickMode::Extend);
         assert_eq!(names(&sel), vec!["b", "c", "d"]);
-        m.pick(&mut sel, &items, 4, 1, PickMode::Extend);
-        assert_eq!(names(&sel), vec!["a", "b"]);
-        m.pick(&mut sel, &items, 1, 0, PickMode::Extend);
+        m.pick(&mut sel, &items, 3, 0, PickMode::Extend);
         assert_eq!(names(&sel), vec!["a", "b"]);
     }
 
@@ -158,11 +153,11 @@ mod tests {
         let mut sel = Selection::default();
         sel.toggle("e");
         let mut m = RangeMarker::default();
-        m.pick(&mut sel, &items, 1, 2, PickMode::Extend);
+        m.pick(&mut sel, &items, 0, 1, PickMode::Extend);
         assert_eq!(names(&sel), vec!["a", "b", "e"]);
         m.reset();
         assert_eq!(m.anchor(), None);
-        m.pick(&mut sel, &items, 3, 3, PickMode::Extend);
+        m.pick(&mut sel, &items, 2, 2, PickMode::Extend);
         assert_eq!(names(&sel), vec!["a", "b", "c", "e"]);
     }
 
@@ -172,9 +167,9 @@ mod tests {
         let mut sel = Selection::default();
         sel.toggle("a");
         let mut m = RangeMarker::default();
-        m.pick(&mut sel, &items, 1, 3, PickMode::Replace);
+        m.pick(&mut sel, &items, 0, 2, PickMode::Replace);
         assert!(sel.is_empty());
-        m.pick(&mut sel, &items, 3, 5, PickMode::Extend);
+        m.pick(&mut sel, &items, 2, 4, PickMode::Extend);
         assert_eq!(names(&sel), vec!["c", "d", "e"]);
     }
 
@@ -183,18 +178,16 @@ mod tests {
         let items = items();
         let mut sel = Selection::default();
         let mut m = RangeMarker::default();
-        m.pick(&mut sel, &items, 1, 3, PickMode::Toggle);
+        m.pick(&mut sel, &items, 0, 2, PickMode::Toggle);
         assert_eq!(names(&sel), vec!["a", "c"]);
-        m.pick(&mut sel, &items, 3, 1, PickMode::Toggle);
+        m.pick(&mut sel, &items, 2, 0, PickMode::Toggle);
         assert_eq!(names(&sel), vec!["c"]);
-        m.pick(&mut sel, &items, 1, 4, PickMode::Extend);
-        assert_eq!(names(&sel), vec!["a", "b", "c", "d"]);
-        m.pick(&mut sel, &items, 4, 0, PickMode::Toggle);
+        m.pick(&mut sel, &items, 0, 3, PickMode::Extend);
         assert_eq!(names(&sel), vec!["a", "b", "c", "d"]);
         let mut fresh = Selection::default();
-        m.pick(&mut fresh, &items, 2, 2, PickMode::Toggle);
+        m.pick(&mut fresh, &items, 1, 1, PickMode::Toggle);
         assert_eq!(names(&fresh), vec!["b"]);
-        m.pick(&mut fresh, &items, 2, 9, PickMode::Toggle);
+        m.pick(&mut fresh, &items, 1, 8, PickMode::Toggle);
         assert_eq!(names(&fresh), vec!["b"]);
     }
 }

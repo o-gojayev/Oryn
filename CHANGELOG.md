@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Hiding the file type row in Settings no longer clears a chosen type.
 - Bookmarks, Searches, Remote and Tags in the sidebar, and the Sync browsing, Flat view, Remote servers and Shelf buttons in the toolbar, are hidden until you turn them on in the new Sidebar and Toolbar sections of Settings. A hidden button still shows while its feature is on. Favorites always stays in the sidebar.
 - Settings are now sorted into Appearance, Files and folders, Layout, Sidebar and Toolbar, with an icon and a summary for every section, and rows grouped into cards with a title and a description.
+- The ".." item at the top of each folder is gone. Go up with the Parent folder button, Backspace or Alt+Up.
 
 ### Fixed
 - A damaged tags or favorites file is kept with a `.bad` ending. Before, the next save replaced it and everything in it was lost.

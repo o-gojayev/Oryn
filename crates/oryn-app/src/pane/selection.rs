@@ -20,10 +20,7 @@ impl FilePane {
         {
             return col.selected().map(|r| (r.name.to_string(), r.is_dir));
         }
-        self.rows
-            .get(self.cursor)
-            .filter(|r| !r.is_parent)
-            .map(|r| (r.name.to_string(), r.is_dir))
+        self.row_at_cursor().map(|r| (r.name.to_string(), r.is_dir))
     }
 
     pub fn cursor_link(&self) -> LinkState {
@@ -32,10 +29,7 @@ impl FilePane {
         {
             return col.selected().map_or(LinkState::None, |r| r.link);
         }
-        self.rows
-            .get(self.cursor)
-            .filter(|r| !r.is_parent)
-            .map_or(LinkState::None, |r| r.link)
+        self.row_at_cursor().map_or(LinkState::None, |r| r.link)
     }
 
     pub(super) fn marks(&self) -> (&[Row], &Selection) {
@@ -79,9 +73,9 @@ impl FilePane {
         })
     }
 
-    pub(super) fn active_cursor(&self) -> usize {
+    pub(super) fn active_cursor(&self) -> Option<usize> {
         if self.view == ViewMode::Columns {
-            return self.col_current().unwrap_or(0);
+            return self.col_current();
         }
         self.cursor
     }
@@ -104,7 +98,7 @@ impl FilePane {
         let (rows, selection) = self.marks();
         let mut marked = rows
             .iter()
-            .filter(|r| !r.is_parent && selection.contains(r.name.as_ref()))
+            .filter(|r| selection.contains(r.name.as_ref()))
             .peekable();
         let all_dirs = marked.peek().is_some();
         marked.fold((all_dirs, false), |(dirs, links), r| {
@@ -122,7 +116,7 @@ impl FilePane {
 
     pub fn click_row(&mut self, ix: usize, modifiers: Modifiers, cx: &mut Context<Self>) {
         let mode = PickMode::from_keys(&ClickKeys::new(modifiers));
-        self.pick(self.cursor, ix, mode);
+        self.pick(self.cursor.unwrap_or(ix), ix, mode);
         self.set_cursor(ix, cx);
     }
 
@@ -181,7 +175,7 @@ impl FilePane {
         if !self.is_marked(ix) {
             self.set_cursor(ix, cx);
         }
-        let on_item = self.rows.get(ix).is_some_and(|r| !r.is_parent);
+        let on_item = self.rows.get(ix).is_some();
         cx.emit(PaneEvent::ContextMenu(pos, on_item));
     }
 
@@ -210,7 +204,7 @@ impl FilePane {
     pub fn is_marked(&self, ix: usize) -> bool {
         self.rows
             .get(ix)
-            .is_some_and(|r| !r.is_parent && self.selection.contains(&r.name))
+            .is_some_and(|r| self.selection.contains(&r.name))
     }
 
     pub(super) fn cursor_row(&self) -> Option<&Row> {
@@ -221,7 +215,7 @@ impl FilePane {
                 .get(self.column.ix)
                 .and_then(Column::selected);
         }
-        self.rows.get(self.cursor)
+        self.row_at_cursor()
     }
 
     pub fn marked_summary(&self) -> (usize, u64) {
@@ -233,15 +227,19 @@ impl FilePane {
     pub fn totals(&self) -> (usize, u64) {
         self.rows
             .iter()
-            .filter(|r| !r.is_parent)
             .fold((0, 0), |(n, s), r| (n + 1, s + r.size.unwrap_or(0)))
+    }
+
+    pub fn row_at_cursor(&self) -> Option<&Row> {
+        self.cursor.and_then(|ix| self.rows.get(ix))
     }
 
     pub(super) fn set_cursor(&mut self, ix: usize, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
+            self.cursor = None;
             return;
         }
-        self.cursor = ix.min(self.rows.len() - 1);
+        self.cursor = Some(ix.min(self.rows.len() - 1));
         self.scroll
             .scroll_to_item(self.scroll_target(), ScrollStrategy::Nearest);
         cx.notify();
@@ -271,10 +269,11 @@ impl FilePane {
     }
 
     pub(super) fn scroll_target(&self) -> usize {
+        let at = self.cursor.unwrap_or(0);
         if self.view == ViewMode::Grid {
-            self.cursor / self.grid_cols()
+            at / self.grid_cols()
         } else {
-            self.cursor
+            at
         }
     }
 
@@ -287,11 +286,18 @@ impl FilePane {
         if self.view == ViewMode::Columns {
             self.col_step(delta, cx);
         } else {
-            let mut i = self.cursor as isize;
+            let mut i = self.cursor.map_or(
+                if delta > 0 {
+                    -1
+                } else {
+                    self.rows.len() as isize
+                },
+                |c| c as isize,
+            );
             loop {
                 i += delta;
                 let row = self.rows.get(usize::try_from(i).ok()?)?;
-                if !row.is_parent && !row.is_dir {
+                if !row.is_dir {
                     break;
                 }
             }
@@ -312,7 +318,7 @@ impl FilePane {
         }
         self.shown_rows()
             .iter()
-            .filter(|r| r.is_dir && !r.is_parent && selection.contains(r.name.as_ref()))
+            .filter(|r| r.is_dir && selection.contains(r.name.as_ref()))
             .map(|r| dir.join(r.name.as_ref()))
             .collect()
     }

@@ -16,11 +16,7 @@ impl FilePane {
             return;
         }
         let store = SizeStore::shared(cx);
-        for row in self
-            .all_rows
-            .iter_mut()
-            .filter(|r| r.is_dir && !r.is_parent)
-        {
+        for row in self.all_rows.iter_mut().filter(|r| r.is_dir) {
             row.size = store.get(&self.path.join(row.name.as_ref()), row.stamp);
             if row.size.is_some() {
                 self.sizes.revalidating.insert(row.name.clone());
@@ -60,7 +56,7 @@ impl FilePane {
         let todo: Vec<(SharedString, i128)> = self
             .all_rows
             .iter()
-            .filter(|r| r.is_dir && !r.is_parent && !self.sizes.unmeasurable.contains(&r.name))
+            .filter(|r| r.is_dir && !self.sizes.unmeasurable.contains(&r.name))
             .filter(|r| (wanted && r.size.is_none()) || self.sizes.revalidating.contains(&r.name))
             .map(|r| (r.name.clone(), r.stamp))
             .collect();
@@ -128,7 +124,7 @@ impl FilePane {
                 self.sizes.unmeasurable.insert(name.clone());
             }
             if self.order.field == SortField::Size {
-                let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+                let current = self.row_at_cursor().map(|r| r.name.to_string());
                 self.arrange_in_place(current.as_deref());
                 self.reset_columns(cx);
             }
@@ -148,9 +144,7 @@ impl FilePane {
     }
 
     pub(super) fn size_cell(&self, row: &Row) -> String {
-        if row.is_parent {
-            String::new()
-        } else if row.is_dir && row.size.is_none() && self.measuring.contains_key(&row.name) {
+        if row.is_dir && row.size.is_none() && self.measuring.contains_key(&row.name) {
             "\u{2026}".to_string()
         } else if row.incomplete {
             format!("\u{2265} {}", fmt_size(row.size))

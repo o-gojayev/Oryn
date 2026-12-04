@@ -311,7 +311,7 @@ fn the_list_stays_usable_while_values_are_still_being_read(cx: &mut TestAppConte
         let waiting = p.media_pending();
         p.set_media_column(MediaColumn::Dimensions, true, cx);
         assert_eq!(p.media_pending(), waiting);
-        assert_eq!(p.rows.len(), 8);
+        assert_eq!(p.rows.len(), 7);
         assert_eq!(p.media_cell("mid.png", MediaColumn::Dimensions), "");
         p.sort_by(SortField::Size, cx);
     });
@@ -380,7 +380,7 @@ fn values_that_arrive_while_sorted_by_dimensions_move_their_rows(cx: &mut TestAp
     let (_window, ws) = open(cx, &a, &b);
     pane_do(cx, &ws, |p, cx| {
         p.sort_by(SortField::Dimensions, cx);
-        assert_eq!(p.rows[1].name.as_ref(), "broken.png");
+        assert_eq!(p.rows[0].name.as_ref(), "broken.png");
         assert!(p.media_pending() > 0);
     });
     settled(cx, &ws);

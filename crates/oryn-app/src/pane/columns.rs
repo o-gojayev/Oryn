@@ -21,9 +21,7 @@ impl FilePane {
                 .map_while(|c| c.selected().map(|r| r.name.clone()))
                 .collect()
         } else {
-            self.rows
-                .get(self.cursor)
-                .filter(|r| !r.is_parent)
+            self.row_at_cursor()
                 .map(|r| vec![r.name.clone()])
                 .unwrap_or_default()
         };
@@ -33,7 +31,7 @@ impl FilePane {
             .filter(|_| same_root)
             .map(|c| (c.path, c.selection))
             .collect();
-        let root: Vec<Row> = self.rows.iter().filter(|r| !r.is_parent).cloned().collect();
+        let root: Vec<Row> = self.rows.clone();
         self.column.list = vec![Column::new(self.path.clone(), root)];
         self.column.chain = chain.into();
         self.column.restore = Some(keep_ix);
@@ -130,12 +128,9 @@ impl FilePane {
         self.stop_restore();
         self.expand_from(ci, cx);
         if ci == 0
-            && let Some(ix) = self
-                .rows
-                .iter()
-                .position(|r| !r.is_parent && r.name == name)
+            && let Some(ix) = self.rows.iter().position(|r| r.name == name)
         {
-            self.cursor = ix;
+            self.cursor = Some(ix);
         }
         let last = self.column.list.len() - 1;
         let tail = if self.column.list[last].selected().is_some_and(|r| !r.is_dir) {
@@ -239,7 +234,7 @@ impl FilePane {
             self.reset_anchor();
         }
         let mode = PickMode::from_keys(&ClickKeys::new(modifiers));
-        self.pick(self.active_cursor(), ri, mode);
+        self.pick(self.active_cursor().unwrap_or(ri), ri, mode);
         self.col_select(ci, ri, cx);
     }
 

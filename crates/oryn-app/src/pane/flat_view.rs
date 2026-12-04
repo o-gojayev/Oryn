@@ -123,7 +123,7 @@ impl FilePane {
         self.flat.applies += 1;
         self.all_rows.extend(batch.into_iter().map(flat_row));
         self.apply_cached_media(cx);
-        let current = self.rows.get(self.cursor).map(|r| r.name.to_string());
+        let current = self.row_at_cursor().map(|r| r.name.to_string());
         self.apply_filter(current.as_deref(), cx);
         self.read_media_missing(cx);
         cx.notify();
@@ -139,7 +139,7 @@ impl FilePane {
         self.selection.retain(&self.all_rows);
         let current = keep
             .map(str::to_string)
-            .or_else(|| self.rows.get(self.cursor).map(|r| r.name.to_string()));
+            .or_else(|| self.row_at_cursor().map(|r| r.name.to_string()));
         self.apply_filter(current.as_deref(), cx);
         cx.notify();
     }

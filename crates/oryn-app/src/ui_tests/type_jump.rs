@@ -161,22 +161,6 @@ fn arrows_and_escape_end_the_typed_text(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_parent_row_is_skipped(cx: &mut TestAppContext) {
-    let _serial = serial();
-    let (_tmp, a, b) = folder();
-    let sub = a.join("sub");
-    std::fs::create_dir_all(&sub).unwrap();
-    std::fs::write(sub.join("dotfile"), "x").unwrap();
-    let (window, ws) = open(cx, &a, &b);
-    navigate_pane(cx, &ws, 0, sub);
-    type_keys(cx, window, "d o");
-    assert_eq!(cursor_name(cx, &ws), "dotfile");
-    type_keys(cx, window, "x");
-    assert_eq!(cursor_name(cx, &ws), "dotfile");
-    assert!(badge(cx, window, "type-jump-miss"));
-}
-
-#[gpui_kit::test]
 fn keys_without_a_character_are_not_typed(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = folder();

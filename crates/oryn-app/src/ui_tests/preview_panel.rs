@@ -40,7 +40,7 @@ fn pane_do<R>(
 
 fn move_cursor_in(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: usize, name: &str) {
     pane_do(cx, ws, side, |p, cx| {
-        p.cursor = p.rows.iter().position(|r| r.name.as_ref() == name).unwrap();
+        p.cursor = Some(p.rows.iter().position(|r| r.name.as_ref() == name).unwrap());
         cx.notify();
     });
 }
@@ -169,12 +169,11 @@ fn nothing_is_read_for_the_pane_that_is_not_active(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_parent_row_shows_the_folder_and_its_item_count(cx: &mut TestAppContext) {
+fn with_nothing_picked_the_folder_shows_its_item_count(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
     click(cx, window, "tool-preview-panel");
-    move_cursor(cx, &ws, "..");
     cx.run_until_parked();
     assert!(matches!(
         facts(cx, &ws),
@@ -189,7 +188,6 @@ fn an_empty_folder_says_0_items(cx: &mut TestAppContext) {
     std::fs::remove_file(a.join("notes.txt")).unwrap();
     let (window, ws) = open(cx, &a, &b);
     click(cx, window, "tool-preview-panel");
-    move_cursor(cx, &ws, "..");
     cx.run_until_parked();
     assert!(matches!(facts(cx, &ws), Preview::Folder { summary, .. } if summary == "0 items"));
 }
@@ -231,7 +229,6 @@ fn a_file_and_a_folder_show_when_they_were_created_where_the_system_knows(cx: &m
     move_cursor(cx, &ws, "mid.png");
     cx.run_until_parked();
     assert_eq!(fact(cx, &ws, "Created").is_some(), file_known);
-    move_cursor(cx, &ws, "..");
     cx.run_until_parked();
     assert_eq!(fact(cx, &ws, "Created").is_some(), folder_known);
 }
@@ -599,8 +596,10 @@ fn a_refresh_reads_the_folder_dates_again_and_a_plain_frame_does_not(cx: &mut Te
     std::fs::create_dir(a.join("album")).unwrap();
     let (window, ws) = open(cx, &a, &b);
     click(cx, window, "tool-preview-panel");
-    for name in ["..", "album"] {
-        move_cursor(cx, &ws, name);
+    for name in [None, Some("album")] {
+        if let Some(name) = name {
+            move_cursor(cx, &ws, name);
+        }
         cx.run_until_parked();
         let before = reads();
         frame(cx, window);
@@ -609,7 +608,7 @@ fn a_refresh_reads_the_folder_dates_again_and_a_plain_frame_does_not(cx: &mut Te
         send(cx, window, crate::actions::RefreshPanes);
         cx.run_until_parked();
         frame(cx, window);
-        assert_eq!(reads(), before + 1, "{name}");
+        assert_eq!(reads(), before + 1, "{name:?}");
     }
 }
 

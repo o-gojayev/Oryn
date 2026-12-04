@@ -710,7 +710,6 @@ fn browsing_and_copy_edge_cases(root: &Path) {
     assert_eq!(
         rows,
         vec![
-            ("..", true),
             ("Alpha", true),
             ("nested", true),
             ("beta.txt", false),

@@ -27,14 +27,12 @@ pub(super) fn with_row_events(
             this.context_row(ix, ev.position, window, cx);
         }),
     )
-    .when(!row.is_parent, |d| {
-        d.on_drag(
-            view.drag_item(view.path.clone(), row),
-            FilePane::drag_preview,
-        )
-        .external_drag_payload(|item: &DragItem, _, _| item.offered())
-    })
-    .when(row.is_dir && !row.is_parent, |d| {
+    .on_drag(
+        view.drag_item(view.path.clone(), row),
+        FilePane::drag_preview,
+    )
+    .external_drag_payload(|item: &DragItem, _, _| item.offered())
+    .when(row.is_dir, |d| {
         let dir = view.path.join(row.name.as_ref());
         let armed = view.spring_target() == Some(dir.as_path());
         let watch = dir.clone();

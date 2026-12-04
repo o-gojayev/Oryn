@@ -232,16 +232,6 @@ fn a_row_outside_the_selection_carries_only_itself(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_parent_row_cannot_be_dragged_out(cx: &mut TestAppContext) {
-    let _serial = serial();
-    let (_tmp, a, b) = folder_with_files();
-    let (window, ws) = open(cx, &a, &b);
-    navigate_pane(cx, &ws, 0, a.join("docs"));
-    assert!(carried(cx, &ws, window, "row-..").is_empty());
-    assert!(!dragging(cx));
-}
-
-#[gpui_kit::test]
 fn a_local_file_and_a_folder_are_offered_to_the_system_as_they_are(_: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, _b) = folder_with_files();

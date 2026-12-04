@@ -253,7 +253,7 @@ pub(crate) fn cursor_in(cx: &mut TestAppContext, ws: &Entity<Workspace>, side: u
     cx.update(|cx| {
         let pane = ws.read(cx).pane_at(side);
         pane.update(cx, |p, _| {
-            p.cursor = p.rows.iter().position(|r| r.name.as_ref() == name).unwrap();
+            p.cursor = Some(p.rows.iter().position(|r| r.name.as_ref() == name).unwrap());
         });
     });
 }
@@ -481,9 +481,9 @@ pub(crate) fn the_filter_clears_from_its_button(cx: &mut TestAppContext) {
     v.run_until_parked();
     let count =
         |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).pane_at(0).read(cx).rows.len());
-    assert_eq!(count(cx), 2);
+    assert_eq!(count(cx), 1);
     click(cx, window, "filter-clear");
-    assert_eq!(count(cx), 3);
+    assert_eq!(count(cx), 2);
 }
 
 #[gpui_kit::test]
@@ -1153,14 +1153,15 @@ fn back_and_forward_skip_a_folder_that_was_superseded(cx: &mut TestAppContext) {
 fn a_refresh_of_a_slow_folder_keeps_the_rows_and_the_window_responsive(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("zz.txt"), "zz").unwrap();
     let (window, ws) = open(cx, &a, &b);
     let cursor = |cx: &mut TestAppContext| cx.update(|cx| ws.read(cx).pane_at(0).read(cx).cursor);
 
     let release = crate::pane::hold_listing(&a);
     std::fs::write(a.join("later.txt"), "new").unwrap();
-    cursor_to(cx, &ws, "notes.txt");
+    cursor_to(cx, &ws, "zz.txt");
     send(cx, window, crate::actions::RefreshPanes);
-    assert_eq!(row_names(cx, &ws), ["notes.txt"]);
+    assert_eq!(row_names(cx, &ws), ["notes.txt", "zz.txt"]);
 
     let before = cursor(cx);
     send(cx, window, crate::actions::MoveUp);
@@ -1168,16 +1169,16 @@ fn a_refresh_of_a_slow_folder_keeps_the_rows_and_the_window_responsive(cx: &mut 
         cursor(cx) < before,
         "keys still move the cursor during a refresh"
     );
-    cursor_to(cx, &ws, "notes.txt");
+    cursor_to(cx, &ws, "zz.txt");
 
     let _ = release.send(());
     cx.run_until_parked();
-    assert_eq!(row_names(cx, &ws), ["later.txt", "notes.txt"]);
+    assert_eq!(row_names(cx, &ws), ["later.txt", "notes.txt", "zz.txt"]);
     let kept = cx.update(|cx| {
         let pane = ws.read(cx).pane_at(0).read(cx);
-        pane.rows[pane.cursor].name.to_string()
+        pane.row_at_cursor().unwrap().name.to_string()
     });
-    assert_eq!(kept, "notes.txt", "the cursor stays on the same item");
+    assert_eq!(kept, "zz.txt", "the cursor stays on the same item");
 
     let release = crate::pane::hold_listing(&a);
     send(cx, window, crate::actions::RefreshPanes);
@@ -1338,7 +1339,6 @@ pub(crate) fn row_names(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<
             .read(cx)
             .rows
             .iter()
-            .filter(|r| !r.is_parent)
             .map(|r| r.name.to_string())
             .collect()
     })
@@ -2995,7 +2995,9 @@ pub(crate) fn cursor_name(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> St
     cx.update(|cx| {
         let pane = ws.read(cx).pane_at(0);
         let pane = pane.read(cx);
-        pane.rows[pane.cursor].name.to_string()
+        pane.row_at_cursor()
+            .map(|r| r.name.to_string())
+            .unwrap_or_default()
     })
 }
 
@@ -3079,16 +3081,7 @@ pub(crate) fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppCon
         send(cx, window, crate::actions::GoParent);
         assert_eq!(pane_path(cx, &ws, 0), folder);
     }
-    let has_parent_row = cx.update(|cx| {
-        ws.read(cx)
-            .pane_at(0)
-            .read(cx)
-            .rows
-            .iter()
-            .any(|r| r.is_parent)
-    });
-    assert!(has_parent_row);
-
+    assert!(cx.update(|cx| ws.read(cx).pane_at(0).read(cx).parent_path().is_some()));
     cursor_to(cx, &ws, "docs");
     #[cfg(unix)]
     {
@@ -3161,16 +3154,13 @@ pub(crate) fn a_server_folder_browses_and_copies_out_with_f5(cx: &mut TestAppCon
         0,
         oryn_core::services::remote::mount::remote_path(&id, "/"),
     );
-    let (title, root_has_parent) = cx.update(|cx| {
+    let (title, can_go_up) = cx.update(|cx| {
         let pane = ws.read(cx).pane_at(0);
         let pane = pane.read(cx);
-        (
-            pane.title().to_string(),
-            pane.rows.iter().any(|r| r.is_parent),
-        )
+        (pane.title().to_string(), pane.parent_path().is_some())
     });
     assert_eq!(title, "Test server");
-    assert!(!root_has_parent);
+    assert!(!can_go_up);
     navigate_pane(cx, &ws, 0, folder.clone());
     oryn_core::services::remote::mount::unmount(&id);
     send(cx, window, crate::actions::RefreshPanes);
@@ -4256,7 +4246,7 @@ fn arrows_move_the_highlight_and_enter_opens_the_item_in_its_folder(cx: &mut Tes
     assert_eq!(pane_path(cx, &ws, 0), a.join(dir));
     let cursor = cx.update(|cx| {
         let pane = ws.read(cx).pane_at(0).read(cx);
-        pane.rows[pane.cursor].name.to_string()
+        pane.row_at_cursor().unwrap().name.to_string()
     });
     assert_eq!(cursor, name);
     assert_eq!(cx.update(|cx| ws.read(cx).search_value(cx)), "");
@@ -4282,7 +4272,7 @@ fn enter_on_a_folder_hit_focuses_the_folder_in_its_parent(cx: &mut TestAppContex
     assert_eq!(pane_path(cx, &ws, 0), a.join("dir05"));
     let cursor = cx.update(|cx| {
         let pane = ws.read(cx).pane_at(0).read(cx);
-        pane.rows[pane.cursor].name.to_string()
+        pane.row_at_cursor().unwrap().name.to_string()
     });
     assert_eq!(cursor, "deep");
 }
@@ -5501,6 +5491,7 @@ mod network_drives;
 mod open_in;
 mod open_new_tab;
 mod pane_paths;
+mod parent_row;
 mod paste_file;
 mod pinned_tabs;
 mod plain_error;
