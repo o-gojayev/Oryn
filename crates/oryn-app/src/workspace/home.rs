@@ -64,7 +64,10 @@ impl Workspace {
             self.recent.note_change(change, at);
         }
         self.recent.save();
-        self.journal.record(label, changes);
+        match &mut self.history {
+            Some(held) => held.push((label, changes)),
+            None => self.journal.record(label, changes),
+        }
     }
 
     pub(super) fn visit_folder(&mut self, path: &Path) {
