@@ -88,11 +88,15 @@ fn drives_in_the_sidebar_get_the_same_coloured_tile_as_places(cx: &mut TestAppCo
             removable,
             network: false,
         });
+    let os = oryn_core::tools::launch::Os::current();
+    let tiles = volumes.clone().map(|v| {
+        leak(format!(
+            "place-icon-{}",
+            oryn_core::stats::volume_label(&v, os).to_lowercase()
+        ))
+    });
     cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes.into(), cx)));
-    for (tile, row) in [
-        ("place-icon-disk", "drive-0"),
-        ("place-icon-stick", "drive-1"),
-    ] {
+    for (tile, row) in [(tiles[0], "drive-0"), (tiles[1], "drive-1")] {
         assert!(shown(cx, window, tile), "{tile}");
         let tile = bounds_of(cx, window, tile);
         let row = bounds_of(cx, window, row);
