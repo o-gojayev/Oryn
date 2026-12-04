@@ -277,3 +277,43 @@ fn undo_of_a_large_batch_rename_runs_while_the_window_takes_other_work(cx: &mut 
     );
     assert_eq!(label(cx, &ws).as_deref(), Some("Rename \"notes.txt\""));
 }
+
+#[gpui_kit::test]
+fn batch_rename_of_a_thousand_files_flags_a_clash_and_renames_them_in_order(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::remove_file(a.join("notes.txt")).unwrap();
+    let olds: Vec<String> = (0..1000).map(|i| format!("f{i:04}.txt")).collect();
+    for name in &olds {
+        std::fs::write(a.join(name), name).unwrap();
+    }
+    std::fs::write(a.join("G0500.TXT"), "other").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    cursor_to(cx, &ws, "G0500.TXT");
+    send(cx, window, crate::actions::ToggleMark);
+    send(cx, window, crate::actions::MultiRename);
+
+    set_batch_rule(cx, window, &ws, r"^f(\d+)", "g$1", true);
+    let news = cx.update(|cx| ws.read(cx).batch_new_names_for_test(cx));
+    let want: Vec<String> = (0..1000).map(|i| format!("g{i:04}.txt")).collect();
+    assert_eq!(news, want);
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).batch_problems_for_test(cx)),
+        ["already exists"]
+    );
+
+    set_batch_rule(cx, window, &ws, r"^f(\d+)", "h$1", true);
+    click(cx, window, "batch-apply");
+    cx.run_until_parked();
+    let mut want: Vec<String> = (0..1000).map(|i| format!("h{i:04}.txt")).collect();
+    want.push("G0500.TXT".into());
+    want.sort();
+    assert_eq!(names_in(&a), want);
+    assert_eq!(
+        std::fs::read_to_string(a.join("h0123.txt")).unwrap(),
+        "f0123.txt"
+    );
+}

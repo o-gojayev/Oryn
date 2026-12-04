@@ -98,6 +98,22 @@ impl MultiRename {
     }
 
     pub fn apply(&self, original: &str, index: usize, day: Day) -> String {
+        self.apply_with(original, index, day, self.pattern().as_ref())
+    }
+
+    fn pattern(&self) -> Option<Regex> {
+        (self.regex && !self.find.is_empty())
+            .then(|| Regex::new(&self.find).ok())
+            .flatten()
+    }
+
+    fn apply_with(
+        &self,
+        original: &str,
+        index: usize,
+        day: Day,
+        pattern: Option<&Regex>,
+    ) -> String {
         let (stem, ext) = split_name(original);
         let mut ext = ext.to_string();
         let mut result = stem.to_string();
@@ -105,7 +121,7 @@ impl MultiRename {
         if !self.find.is_empty() {
             let rep = self.tokens(&self.replace, stem, &ext, index, day);
             if self.regex {
-                if let Ok(re) = Regex::new(&self.find) {
+                if let Some(re) = pattern {
                     result = re.replace_all(&result, rep.as_str()).into_owned();
                 }
             } else {
@@ -177,14 +193,23 @@ pub fn duplicate_name(base: &str, is_dir: bool, exists: impl Fn(&str) -> bool) -
 }
 
 pub fn numbered_name(base: &str, is_dir: bool, exists: impl Fn(&str) -> bool) -> String {
+    numbered_name_from(base, is_dir, 2, exists).0
+}
+
+pub fn numbered_name_from(
+    base: &str,
+    is_dir: bool,
+    from: u64,
+    exists: impl Fn(&str) -> bool,
+) -> (String, u64) {
     let (stem, ext) = if is_dir { (base, "") } else { split_name(base) };
-    let mut counter = 2;
+    let mut counter = from;
     let mut candidate = format!("{stem} ({counter}){ext}");
     while exists(&candidate) {
         counter += 1;
         candidate = format!("{stem} ({counter}){ext}");
     }
-    candidate
+    (candidate, counter)
 }
 
 const WINDOWS_FORBIDDEN: [char; 9] = ['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
@@ -278,10 +303,11 @@ pub struct Planned {
 }
 
 pub fn plan(names: &[String], opts: &MultiRename, day: Day, others: &[String]) -> Vec<Planned> {
+    let pattern = opts.pattern();
     let news: Vec<String> = names
         .iter()
         .enumerate()
-        .map(|(i, n)| opts.apply(n, i, day))
+        .map(|(i, n)| opts.apply_with(n, i, day, pattern.as_ref()))
         .collect();
     let mut counts = std::collections::HashMap::new();
     for n in &news {
@@ -289,6 +315,11 @@ pub fn plan(names: &[String], opts: &MultiRename, day: Day, others: &[String]) -
     }
     let renamed: std::collections::HashSet<String> =
         names.iter().map(|n| n.to_lowercase()).collect();
+    let staying: std::collections::HashSet<String> = others
+        .iter()
+        .filter(|o| !renamed.contains(&o.to_lowercase()))
+        .map(|o| o.to_ascii_lowercase())
+        .collect();
     names
         .iter()
         .zip(news)
@@ -297,10 +328,7 @@ pub fn plan(names: &[String], opts: &MultiRename, day: Day, others: &[String]) -
                 Some("invalid name")
             } else if counts[&new.to_lowercase()] > 1 {
                 Some("duplicate name")
-            } else if others
-                .iter()
-                .any(|o| o.eq_ignore_ascii_case(&new) && !renamed.contains(&o.to_lowercase()))
-            {
+            } else if staying.contains(&new.to_ascii_lowercase()) {
                 Some("already exists")
             } else {
                 None
@@ -596,6 +624,55 @@ mod tests {
         );
         assert_eq!(duplicate_name("dir.d", true, |_| false), "dir.d - Copy");
         assert_eq!(duplicate_name(".env", false, |_| false), ".env - Copy");
+    }
+
+    #[test]
+    fn a_plan_gives_each_name_what_apply_gives_it_and_flags_only_ascii_case_clashes() {
+        let names: Vec<String> = (0..50).map(|i| format!("img_{i}.JPG")).collect();
+        let opts = MultiRename {
+            find: r"img_(\d+)".into(),
+            replace: "photo-$1-[C]".into(),
+            regex: true,
+            case: CaseTransform::Lower,
+            ..Default::default()
+        };
+        let p = plan(&names, &opts, DAY, &[]);
+        for (i, (planned, name)) in p.iter().zip(&names).enumerate() {
+            assert_eq!(planned.new, opts.apply(name, i, DAY));
+        }
+        assert_eq!(p[7].new, "photo-7-08.jpg");
+        let others = vec!["PHOTO-7-08.JPG".to_string()];
+        let p = plan(&names, &opts, DAY, &others);
+        let flagged: Vec<usize> = (0..p.len()).filter(|&i| p[i].problem.is_some()).collect();
+        assert_eq!(flagged, [7]);
+        let umlaut = MultiRename {
+            find: "img_0".into(),
+            replace: "\u{e4}".into(),
+            ..Default::default()
+        };
+        let p = plan(&names[..1], &umlaut, DAY, &["\u{c4}.JPG".to_string()]);
+        assert_eq!(p[0].new, "\u{e4}.JPG");
+        assert_eq!(p[0].problem, None);
+        let broken = MultiRename {
+            find: "(".into(),
+            replace: "x".into(),
+            regex: true,
+            ..Default::default()
+        };
+        assert_eq!(plan(&names[..1], &broken, DAY, &[])[0].new, "img_0.JPG");
+    }
+
+    #[test]
+    fn numbered_names_can_start_after_the_numbers_known_to_be_taken() {
+        let taken = ["a (5).txt"];
+        assert_eq!(
+            numbered_name_from("a.txt", false, 5, |n| taken.contains(&n)),
+            ("a (6).txt".to_string(), 6)
+        );
+        assert_eq!(
+            numbered_name_from("dir.d", true, 3, |_| false),
+            ("dir.d (3)".to_string(), 3)
+        );
     }
 
     #[test]

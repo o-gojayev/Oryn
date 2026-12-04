@@ -88,3 +88,39 @@ fn batch_rename_from_one_folder_in_flat_view_still_opens(cx: &mut TestAppContext
     cx.run_until_parked();
     assert!(dialog_open(cx, window));
 }
+
+#[gpui_kit::test]
+fn keep_both_on_many_files_with_one_name_numbers_them_in_order(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::remove_file(a.join("notes.txt")).unwrap();
+    for i in 0..60 {
+        let dir = a.join(format!("d{i:02}"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("same.txt"), format!("{i}")).unwrap();
+    }
+    std::fs::write(b.join("same.txt"), "old").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ToggleFlatView);
+    settle(cx, &ws, 0);
+    send(cx, window, crate::actions::MarkAll);
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    click(cx, window, "dialog-Keep both");
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(b.join("same.txt")).unwrap(), "old");
+    let mut copied: Vec<(String, String)> = std::fs::read_dir(&b)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap() != "same.txt")
+        .map(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(&p).unwrap())
+        })
+        .collect();
+    copied.sort_by(|x, y| oryn_core::ui::arrange::natural_cmp(&x.0, &y.0));
+    let want: Vec<(String, String)> = (0..60)
+        .map(|i| (format!("same ({}).txt", i + 2), format!("{i}")))
+        .collect();
+    assert_eq!(copied, want);
+}
