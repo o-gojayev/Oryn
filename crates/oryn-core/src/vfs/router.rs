@@ -271,42 +271,57 @@ pub(crate) fn route_kind(path: &str) -> RouteKind {
     if mount::parse(Path::new(path)).is_some() {
         return RouteKind::Remote;
     }
-    let lower = path.to_lowercase().replace('\\', "/");
-    if lower.contains(".zip/") || lower.ends_with(".zip") {
-        RouteKind::Zip
-    } else if is_tar_path(&lower) {
-        RouteKind::Tar
-    } else {
-        RouteKind::Local
-    }
+    split_archive(path)
+        .and_then(|(host, _)| archive_kind(host))
+        .unwrap_or(RouteKind::Local)
 }
 
-fn is_tar_path(lower: &str) -> bool {
-    let tar_exts = [
-        ".tar/",
-        ".tar.gz/",
-        ".tar.bz2/",
-        ".tar.xz/",
-        ".tar.zst/",
-        ".tgz/",
-    ];
-    let tar_ends = [".tar", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz"];
-    tar_exts.iter().any(|ext| lower.contains(ext))
-        || tar_ends.iter().any(|ext| lower.ends_with(ext))
+const ARCHIVE_ENDS: [(&str, RouteKind); 7] = [
+    (".zip", RouteKind::Zip),
+    (".tar", RouteKind::Tar),
+    (".tar.gz", RouteKind::Tar),
+    (".tar.bz2", RouteKind::Tar),
+    (".tar.xz", RouteKind::Tar),
+    (".tar.zst", RouteKind::Tar),
+    (".tgz", RouteKind::Tar),
+];
+
+fn archive_kind(name: &str) -> Option<RouteKind> {
+    let name = name.as_bytes();
+    ARCHIVE_ENDS
+        .iter()
+        .find(|(end, _)| {
+            name.len() >= end.len()
+                && name[name.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
+        })
+        .map(|(_, kind)| *kind)
+}
+
+pub(crate) fn split_archive(path: &str) -> Option<(&str, String)> {
+    let mut name_at = 0;
+    for (at, c) in path.char_indices().chain([(path.len(), '/')]) {
+        if c != '/' && c != '\\' {
+            continue;
+        }
+        let host = &path[..at];
+        let name = &host[name_at..];
+        name_at = at + 1;
+        if archive_kind(name).is_some() && Path::new(host).is_file() {
+            let inner = path.get(at + 1..).unwrap_or("");
+            return Some((host, inner.replace('\\', "/")));
+        }
+    }
+    None
 }
 
 pub fn is_virtual(path: &std::path::Path) -> bool {
-    if mount::parse(path).is_some() {
-        return true;
-    }
-    route_kind(&path.to_string_lossy()) != RouteKind::Local
-        && path.symlink_metadata().is_err()
-        && path.ancestors().skip(1).any(is_archive_file)
+    mount::parse(path).is_some()
+        || split_archive(&path.to_string_lossy()).is_some_and(|(_, inner)| !inner.is_empty())
 }
 
 pub fn is_archive_file(path: &std::path::Path) -> bool {
     path.file_name()
-        .is_some_and(|n| route_kind(&n.to_string_lossy()) != RouteKind::Local)
+        .is_some_and(|n| archive_kind(&n.to_string_lossy()).is_some())
         && path.is_file()
 }
 
@@ -709,34 +724,80 @@ mod tests {
         assert!(!is_virtual(&dir.join("missing.txt")));
     }
 
+    fn archives_in(dir: &Path, names: &[&str]) -> String {
+        for name in names {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        dir.to_string_lossy().into_owned()
+    }
+
     #[test]
     fn plain_paths_are_local() {
         assert_eq!(route_kind("/Users/me/Documents"), RouteKind::Local);
         assert_eq!(route_kind("/tmp/file.json"), RouteKind::Local);
         assert_eq!(route_kind("C:\\Users\\me"), RouteKind::Local);
-        assert_eq!(route_kind("C:\\me\\a.zip\\b.txt"), RouteKind::Zip);
-        assert_eq!(route_kind("C:\\me\\a.tar.gz\\b"), RouteKind::Tar);
     }
 
     #[test]
     fn zip_paths_route_to_zip() {
-        assert_eq!(route_kind("/tmp/archive.zip"), RouteKind::Zip);
-        assert_eq!(route_kind("/tmp/Archive.ZIP"), RouteKind::Zip);
-        assert_eq!(route_kind("/tmp/archive.zip/inner/dir"), RouteKind::Zip);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = archives_in(tmp.path(), &["archive.zip", "Archive.ZIP"]);
+        assert_eq!(route_kind(&format!("{dir}/archive.zip")), RouteKind::Zip);
+        assert_eq!(route_kind(&format!("{dir}/Archive.ZIP")), RouteKind::Zip);
+        assert_eq!(
+            route_kind(&format!("{dir}/archive.zip/inner/dir")),
+            RouteKind::Zip
+        );
+        assert_eq!(
+            route_kind(&format!("{dir}/archive.zip\\b.txt")),
+            RouteKind::Zip
+        );
     }
 
     #[test]
     fn tar_paths_route_to_tar() {
-        assert_eq!(route_kind("/tmp/a.tar"), RouteKind::Tar);
-        assert_eq!(route_kind("/tmp/a.tar.gz"), RouteKind::Tar);
-        assert_eq!(route_kind("/tmp/a.tgz/inner"), RouteKind::Tar);
-        assert_eq!(route_kind("/tmp/a.tar.zst/x/y"), RouteKind::Tar);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = archives_in(tmp.path(), &["a.tar", "a.tar.gz", "a.tgz", "a.tar.zst"]);
+        assert_eq!(route_kind(&format!("{dir}/a.tar")), RouteKind::Tar);
+        assert_eq!(route_kind(&format!("{dir}/a.tar.gz")), RouteKind::Tar);
+        assert_eq!(route_kind(&format!("{dir}/a.tgz/inner")), RouteKind::Tar);
+        assert_eq!(route_kind(&format!("{dir}/a.tar.zst/x/y")), RouteKind::Tar);
     }
 
     #[test]
-    fn lookalike_extensions_stay_local() {
-        assert_eq!(route_kind("/tmp/file.zipx"), RouteKind::Local);
-        assert_eq!(route_kind("/tmp/tarball.txt"), RouteKind::Local);
+    fn lookalike_extensions_and_missing_archives_stay_local() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = archives_in(tmp.path(), &["file.zipx", "tarball.txt"]);
+        assert_eq!(route_kind(&format!("{dir}/file.zipx")), RouteKind::Local);
+        assert_eq!(route_kind(&format!("{dir}/tarball.txt")), RouteKind::Local);
+        assert_eq!(
+            route_kind(&format!("{dir}/gone.zip/inner")),
+            RouteKind::Local
+        );
+    }
+
+    #[test]
+    fn a_folder_with_a_dotted_capital_i_above_an_archive_splits_at_the_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("\u{130}stanbul");
+        std::fs::create_dir(&folder).unwrap();
+        let dir = archives_in(&folder, &["trip.zip"]);
+        let inner = format!("{dir}/trip.zip/day 1/photo.jpg");
+        let (host, rest) = super::split_archive(&inner).unwrap();
+        assert_eq!(host, format!("{dir}/trip.zip"));
+        assert_eq!(rest, "day 1/photo.jpg");
+    }
+
+    #[test]
+    fn a_real_folder_with_an_archive_name_is_not_split() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("photos.zip/inner.tar")).unwrap();
+        let dir = archives_in(&tmp.path().join("photos.zip/inner.tar"), &["deep.zip"]);
+        let path = format!("{dir}/deep.zip/a.txt");
+        let (host, rest) = super::split_archive(&path).unwrap();
+        assert_eq!(host, format!("{dir}/deep.zip"));
+        assert_eq!(rest, "a.txt");
+        assert_eq!(super::split_archive(&format!("{dir}/x.txt")), None);
     }
 
     #[test]

@@ -877,17 +877,7 @@ fn child_names(dir: &Path) -> std::io::Result<Vec<std::ffi::OsString>> {
 }
 
 fn is_archive_inner_path(src: &Path) -> bool {
-    let text = src.to_string_lossy().to_lowercase();
-    let markers = [
-        ".zip/",
-        ".tar/",
-        ".tar.gz/",
-        ".tar.bz2/",
-        ".tar.xz/",
-        ".tar.zst/",
-        ".tgz/",
-    ];
-    markers.iter().any(|m| text.contains(m))
+    crate::vfs::split_archive(&src.to_string_lossy()).is_some_and(|(_, inner)| !inner.is_empty())
 }
 
 pub(crate) fn should_copy_instead_of_rename(error: &std::io::Error) -> bool {
