@@ -70,7 +70,8 @@ pub use jobs::{JobView, after_next_job, hold_next_job};
 use oryn_core::closed_tabs::ClosedTabs;
 
 const NARROW_HEADER: f32 = 700.0;
-const TOOLBAR_IN_HEADER: f32 = 1280.0;
+const TOOLBAR_WIDTH: f32 = 580.0;
+const TAB_ROOM: f32 = 140.0;
 const TRAFFIC_LIGHTS: f32 = 78.0;
 
 pub struct Workspace {
@@ -1583,6 +1584,30 @@ impl Workspace {
             ))
     }
 
+    fn header_room(&self, width: f32, cx: &App) -> f32 {
+        let flat = self.active_pane().read(cx).is_flat();
+        let optional = [
+            self.shows_button(ToolbarButton::Sync, self.sync.is_some()),
+            self.shows_button(ToolbarButton::Flat, flat),
+            self.shows_button(ToolbarButton::Remote, false),
+            self.shows_button(ToolbarButton::Shelf, self.show_shelf),
+        ];
+        let buttons = 4 + optional.iter().filter(|on| **on).count();
+        let right = buttons as f32 * 38.0;
+        let update = if self.update.is_some() { 150.0 } else { 0.0 };
+        let caption = if self.chrome.shows_captions() {
+            120.0
+        } else {
+            0.0
+        };
+        let left = if self.sidebar {
+            220.0 + 20.0
+        } else {
+            TRAFFIC_LIGHTS + 140.0
+        };
+        width - left - 20.0 - 16.0 * 3.0 - 24.0 - TAB_ROOM - right - update - caption
+    }
+
     fn render_header(
         &self,
         narrow: bool,
@@ -2320,7 +2345,7 @@ impl Workspace {
         let p = palette(cx);
         let width = crate::scale::logical(window.viewport_size().width.as_f32());
         let narrow = width < NARROW_HEADER;
-        let inline_tools = width >= TOOLBAR_IN_HEADER;
+        let inline_tools = self.header_room(width, cx) >= TOOLBAR_WIDTH;
         let (title, path) = {
             let a = self.active_pane().read(cx);
             (a.title(), a.path.clone())

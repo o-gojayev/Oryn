@@ -161,3 +161,18 @@ fn the_toolbar_takes_the_title_spot_in_a_wide_window_and_its_own_row_in_a_small_
     let settings = bounds_of(cx, window, "btn-settings");
     assert!(up.top() > settings.bottom(), "{up:?} {settings:?}");
 }
+
+#[gpui_kit::test]
+fn every_header_control_stays_inside_a_1280_window_with_the_sidebar_and_all_buttons(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    show_every_section_and_button();
+    let (_tmp, window, _ws, _chrome) = with_chrome(cx);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1280.0), px(800.0)));
+    cx.run_until_parked();
+    let close = bounds_of(cx, window, "win-close");
+    assert!(close.right() <= px(1280.0), "{close:?}");
+    let up = bounds_of(cx, window, "tool-up");
+    assert!(up.top() > close.bottom(), "{up:?} {close:?}");
+}
