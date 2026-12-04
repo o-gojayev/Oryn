@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::fs_safe::SafeRoot;
 use crate::vfs::types::{ArchiveEntry, MAX_VFS_EXTRACT_BYTES};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 
@@ -40,6 +40,141 @@ impl VfsRouter {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CopiedOut {
+    pub copied: u64,
+    pub kept: u64,
+}
+
+pub trait SameEntry {
+    fn same(&self, a: &Path, b: &Path) -> bool;
+}
+
+pub struct DiskIdentity;
+
+impl SameEntry for DiskIdentity {
+    fn same(&self, a: &Path, b: &Path) -> bool {
+        same_file::is_same_file(a, b).unwrap_or(false)
+    }
+}
+
+struct Landed<'a> {
+    identity: &'a dyn SameEntry,
+    names: HashMap<String, String>,
+}
+
+impl<'a> Landed<'a> {
+    fn new(identity: &'a dyn SameEntry) -> Self {
+        Self {
+            identity,
+            names: HashMap::new(),
+        }
+    }
+
+    fn note(&mut self, name: &str) {
+        self.names
+            .entry(name.to_lowercase())
+            .or_insert_with(|| name.to_string());
+    }
+
+    fn clash(&self, root: &SafeRoot, top: &Path, name: &str) -> Result<Option<String>> {
+        let Some(other) = self.names.get(&name.to_lowercase()) else {
+            return Ok(None);
+        };
+        if other == name {
+            return Ok(None);
+        }
+        let first = root.resolved_path(&top.join(other))?;
+        let next = root.resolved_path(&top.join(name))?;
+        Ok(self.identity.same(&first, &next).then(|| other.clone()))
+    }
+}
+
+struct OutCopy<'a> {
+    root: SafeRoot,
+    top: &'a Path,
+    overwrite: bool,
+    landed: Landed<'a>,
+    written: HashSet<String>,
+    kept: HashSet<String>,
+    count: CopiedOut,
+}
+
+impl OutCopy<'_> {
+    fn visit(&mut self, name: &str, entry: ArchiveEntry<'_>) -> Result<()> {
+        if !name.split('/').all(is_plain_name) {
+            return Err(anyhow!("Unsafe name inside the archive: {name}"));
+        }
+        let rel = self.top.join(name);
+        let mut linked;
+        let reader: &mut dyn Read = match entry {
+            ArchiveEntry::Dir => return self.folder(&rel),
+            ArchiveEntry::File(reader) => reader,
+            ArchiveEntry::Link(target) => {
+                return self.place(name, &rel, |root, rel| root.write_link(rel, &target));
+            }
+            ArchiveEntry::HardLink(Some(target)) if self.written.contains(&target) => {
+                linked = File::open(self.root.resolved_path(&self.top.join(&target))?)?;
+                &mut linked
+            }
+            ArchiveEntry::HardLink(Some(target)) if self.kept.contains(&target) => {
+                self.keep(name);
+                return Ok(());
+            }
+            ArchiveEntry::HardLink(_) => {
+                return Err(anyhow!(
+                    "{name} is a hard link to a file outside this folder"
+                ));
+            }
+        };
+        self.place(name, &rel, |root, rel| {
+            root.write_file(rel, &mut &mut *reader, MAX_VFS_EXTRACT_BYTES, None)
+                .map(drop)
+        })
+    }
+
+    fn folder(&self, rel: &Path) -> Result<()> {
+        if self.overwrite || !blocked_by_file(&self.root, rel)? {
+            self.root.create_dir_all(rel)?;
+        }
+        Ok(())
+    }
+
+    fn place(
+        &mut self,
+        name: &str,
+        rel: &Path,
+        write: impl FnOnce(&SafeRoot, &Path) -> Result<()>,
+    ) -> Result<()> {
+        if let Some(other) = self.landed.clash(&self.root, self.top, name)? {
+            return Err(anyhow!(
+                "{name} and {other} would be the same file here, because this disk ignores case"
+            ));
+        }
+        if !self.overwrite && self.occupied(rel)? {
+            self.keep(name);
+            return Ok(());
+        }
+        write(&self.root, rel)?;
+        self.written.insert(name.to_string());
+        self.landed.note(name);
+        self.count.copied += 1;
+        Ok(())
+    }
+
+    fn occupied(&self, rel: &Path) -> Result<bool> {
+        Ok(self.root.resolved_path(rel)?.symlink_metadata().is_ok()
+            || rel
+                .parent()
+                .is_some_and(|dir| blocked_by_file(&self.root, dir).unwrap_or(true)))
+    }
+
+    fn keep(&mut self, name: &str) {
+        self.kept.insert(name.to_string());
+        self.count.kept += 1;
+    }
+}
+
 impl VfsRouter {
     pub fn copy_dir_out(
         &self,
@@ -48,6 +183,28 @@ impl VfsRouter {
         overwrite: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<u64> {
+        self.copy_dir_out_counted(src, dst, overwrite, cancelled)
+            .map(|count| count.copied)
+    }
+
+    pub fn copy_dir_out_counted(
+        &self,
+        src: &str,
+        dst: &Path,
+        overwrite: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<CopiedOut> {
+        self.copy_dir_out_as(src, dst, overwrite, cancelled, &DiskIdentity)
+    }
+
+    fn copy_dir_out_as(
+        &self,
+        src: &str,
+        dst: &Path,
+        overwrite: bool,
+        cancelled: &dyn Fn() -> bool,
+        identity: &dyn SameEntry,
+    ) -> Result<CopiedOut> {
         let (Some(parent), Some(name)) = (dst.parent(), dst.file_name()) else {
             return Err(anyhow!("Invalid destination {}", dst.display()));
         };
@@ -57,56 +214,21 @@ impl VfsRouter {
             if overwrite {
                 return Err(anyhow!("A file named {} is already there", top.display()));
             }
-            return Ok(0);
+            return Ok(CopiedOut { copied: 0, kept: 1 });
         }
         root.create_dir_all(top)?;
-        let mut copied = 0;
-        let mut written = HashSet::new();
-        let mut kept = HashSet::new();
+        let mut copy = OutCopy {
+            root,
+            top,
+            overwrite,
+            landed: Landed::new(identity),
+            written: HashSet::new(),
+            kept: HashSet::new(),
+            count: CopiedOut::default(),
+        };
         self.provider(src)
-            .walk_under(src, cancelled, &mut |name, entry| {
-                if !name.split('/').all(is_plain_name) {
-                    return Err(anyhow!("Unsafe name inside the archive: {name}"));
-                }
-                let rel = top.join(name);
-                let mut linked;
-                let reader: &mut dyn Read = match entry {
-                    ArchiveEntry::Dir => {
-                        if overwrite || !blocked_by_file(&root, &rel)? {
-                            root.create_dir_all(&rel)?;
-                        }
-                        return Ok(());
-                    }
-                    ArchiveEntry::File(reader) => reader,
-                    ArchiveEntry::HardLink(Some(target)) if written.contains(&target) => {
-                        linked = File::open(root.resolved_path(&top.join(&target))?)?;
-                        &mut linked
-                    }
-                    ArchiveEntry::HardLink(Some(target)) if kept.contains(&target) => {
-                        kept.insert(name.to_string());
-                        return Ok(());
-                    }
-                    ArchiveEntry::HardLink(_) => {
-                        return Err(anyhow!(
-                            "{name} is a hard link to a file outside this folder"
-                        ));
-                    }
-                };
-                if !overwrite
-                    && (root.resolved_path(&rel)?.symlink_metadata().is_ok()
-                        || rel
-                            .parent()
-                            .is_some_and(|dir| blocked_by_file(&root, dir).unwrap_or(true)))
-                {
-                    kept.insert(name.to_string());
-                    return Ok(());
-                }
-                root.write_file(&rel, &mut &mut *reader, MAX_VFS_EXTRACT_BYTES, None)?;
-                written.insert(name.to_string());
-                copied += 1;
-                Ok(())
-            })?;
-        Ok(copied)
+            .walk_under(src, cancelled, &mut |name, entry| copy.visit(name, entry))?;
+        Ok(copy.count)
     }
 }
 
@@ -210,13 +332,129 @@ impl VirtualFileSystem for VfsRouter {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_archive_file, is_virtual, route_kind, RouteKind, VfsRouter};
+    use super::{
+        is_archive_file, is_virtual, route_kind, CopiedOut, DiskIdentity, RouteKind, SameEntry,
+        VfsRouter,
+    };
     use crate::vfs::providers::remote::CLOSED;
     use crate::vfs::types::VirtualFileSystem;
     use std::path::Path;
 
     fn read(path: &std::path::Path) -> String {
         std::fs::read_to_string(path).unwrap()
+    }
+
+    struct IgnoresCase;
+
+    impl SameEntry for IgnoresCase {
+        fn same(&self, a: &Path, b: &Path) -> bool {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        }
+    }
+
+    fn zip_of(path: &Path, files: &[(&str, &str)]) {
+        use std::io::Write;
+        let mut w = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, body) in files {
+            w.start_file(*name, opts).unwrap();
+            w.write_all(body.as_bytes()).unwrap();
+        }
+        w.finish().unwrap();
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_stop_the_copy_on_a_disk_that_ignores_case() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("pack.zip");
+        zip_of(
+            &zip_path,
+            &[
+                ("box/a.txt", "small"),
+                ("box/A.txt", "CAPITAL"),
+                ("box/b.txt", "bee"),
+            ],
+        );
+        let out = tmp.path().join("box");
+        let err = VfsRouter::new()
+            .copy_dir_out_as(
+                &format!("{}/box", zip_path.display()),
+                &out,
+                true,
+                &|| false,
+                &IgnoresCase,
+            )
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("A.txt and a.txt"), "{err}");
+        assert_eq!(read(&out.join("a.txt")), "small");
+    }
+
+    #[test]
+    fn names_that_differ_only_in_case_land_as_the_disk_allows() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("probe"), "").unwrap();
+        let ignores_case = tmp.path().join("PROBE").exists();
+        let zip_path = tmp.path().join("pack.zip");
+        zip_of(
+            &zip_path,
+            &[("box/a.txt", "small"), ("box/A.txt", "CAPITAL")],
+        );
+        let out = tmp.path().join("box");
+        let result = VfsRouter::new().copy_dir_out_counted(
+            &format!("{}/box", zip_path.display()),
+            &out,
+            true,
+            &|| false,
+        );
+        assert_eq!(read(&out.join("a.txt")), "small");
+        if ignores_case {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("A.txt and a.txt"), "{err}");
+        } else {
+            assert_eq!(result.unwrap(), CopiedOut { copied: 2, kept: 0 });
+            assert_eq!(read(&out.join("A.txt")), "CAPITAL");
+        }
+    }
+
+    #[test]
+    fn the_disk_tells_whether_two_paths_are_one_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let one = tmp.path().join("one");
+        std::fs::write(&one, "1").unwrap();
+        std::fs::write(tmp.path().join("two"), "2").unwrap();
+        assert!(DiskIdentity.same(&one, &one));
+        assert!(!DiskIdentity.same(&one, &tmp.path().join("two")));
+        assert!(!DiskIdentity.same(&one, &tmp.path().join("missing")));
+    }
+
+    #[test]
+    fn a_kept_copy_counts_what_stayed_as_it_was() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip_path = tmp.path().join("pack.zip");
+        zip_of(&zip_path, &[("box/a.txt", "new"), ("box/b.txt", "bee")]);
+        let out = tmp.path().join("box");
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("a.txt"), "mine").unwrap();
+        let count = VfsRouter::new()
+            .copy_dir_out_counted(&format!("{}/box", zip_path.display()), &out, false, &|| {
+                false
+            })
+            .unwrap();
+        assert_eq!(count, CopiedOut { copied: 1, kept: 1 });
+        assert_eq!(read(&out.join("a.txt")), "mine");
+
+        let blocked = tmp.path().join("file");
+        std::fs::write(&blocked, "a file").unwrap();
+        let count = VfsRouter::new()
+            .copy_dir_out_counted(
+                &format!("{}/box", zip_path.display()),
+                &blocked,
+                false,
+                &|| false,
+            )
+            .unwrap();
+        assert_eq!(count, CopiedOut { copied: 0, kept: 1 });
     }
 
     #[test]
@@ -518,5 +756,13 @@ mod tests {
             .read_dir("sftp:/never-mounted/")
             .unwrap_err();
         assert_eq!(err.to_string(), CLOSED);
+    }
+
+    #[test]
+    fn a_server_file_needs_a_named_destination() {
+        let err = VfsRouter::new()
+            .extract_to_with("sftp:/never-mounted/a.txt", Path::new("/"), &|| false)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "Invalid destination /");
     }
 }

@@ -13,7 +13,7 @@ use oryn_core::format::{fmt_duration, fmt_size};
 use oryn_core::group_folder::{Grouped, group_into_folder};
 use oryn_core::job_queue::{DriveKey, JobId, job_drive};
 use oryn_core::plain_error::plain_error;
-use oryn_core::services::fs_delete::delete_path;
+use oryn_core::services::fs_transfer::sink::ProgressSink;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
 use oryn_core::services::remote::{mount, transfer};
 use oryn_core::ui::rename::duplicate_name;
@@ -83,25 +83,27 @@ fn copy_out_of_archive(
         let kept = !overwrite && target.symlink_metadata().is_ok();
         let result = if super::dialog::virtual_dir(src) {
             router
-                .copy_dir_out(&src.to_string_lossy(), &target, overwrite, &|| {
+                .copy_dir_out_counted(&src.to_string_lossy(), &target, overwrite, &|| {
                     p.is_cancelled()
                 })
-                .map(drop)
+                .map(|count| count.kept)
         } else if kept {
-            Ok(())
+            Ok(1)
         } else {
-            router.extract_to_with(&src.to_string_lossy(), &target, &|| p.is_cancelled())
+            router
+                .extract_to_with(&src.to_string_lossy(), &target, &|| p.is_cancelled())
+                .map(|()| 0)
         };
         if p.is_cancelled() {
             report.cancelled = true;
             break;
         }
         match result {
-            Ok(()) if kept => report.skipped += 1,
-            Ok(()) => {
+            Ok(0) => {
                 report.done += 1;
                 landed.push(src.clone());
             }
+            Ok(kept) => report.skipped += kept,
             Err(e) => report.failed.push((name, e.to_string())),
         }
     }
@@ -138,14 +140,14 @@ fn upload_job(
     sources: &[PathBuf],
     policy: OverwritePolicy,
     renames: &[(PathBuf, String)],
-    p: &Progress,
+    p: &dyn ProgressSink,
 ) -> BatchReport {
     let outcome = transfer::upload(id, sources, dir, policy, renames, p);
     let mut report = outcome.report;
     if kind == BatchKind::Move {
-        for src in &outcome.landed {
-            if let Err(e) = delete_path(&src.to_string_lossy(), false, None) {
-                report.failed.push((name_of(src), e.to_string()));
+        for sent in &outcome.sent {
+            for err in sent.remove() {
+                report.failed.push((name_of(&sent.item), err));
             }
         }
     }
@@ -1462,6 +1464,8 @@ mod tests {
     use super::copy_out_job;
     #[cfg(unix)]
     use super::upload_job;
+    #[cfg(unix)]
+    use oryn_core::services::fs_transfer::sink::ProgressSink;
 
     #[test]
     fn moving_archive_members_out_keeps_the_archive() {
@@ -1521,6 +1525,124 @@ mod tests {
                 "hello server"
             );
         });
+    }
+
+    #[test]
+    fn a_folder_copied_out_with_skip_counts_the_file_it_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("bundle.zip");
+        make_zip(&zip);
+        let dest = tmp.path().join("out");
+        std::fs::create_dir_all(dest.join("docs")).unwrap();
+        std::fs::write(dest.join("docs/guide.txt"), "mine").unwrap();
+        let report = copy_out_job(
+            BatchKind::Copy,
+            &[zip.join("docs")],
+            &dest,
+            OverwritePolicy::Skip,
+            &[],
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 0);
+        assert_eq!(report.skipped, 1);
+        assert_eq!(
+            std::fs::read_to_string(dest.join("docs/guide.txt")).unwrap(),
+            "mine"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_out_of_a_server_keeps_a_folder_whose_file_was_skipped() {
+        let _serial = serial();
+        let _home = HomeGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let _ = test_server(tmp.path()).map(|server| {
+            let served = tmp.path().join("served");
+            std::fs::create_dir_all(served.join("box")).unwrap();
+            std::fs::write(served.join("box/a.txt"), "server a").unwrap();
+            std::fs::write(served.join("box/b.txt"), "server b").unwrap();
+            let id = mount_server(&server);
+            let src = mount::remote_path(&id, &served.join("box").to_string_lossy());
+            let dest = tmp.path().join("out");
+            std::fs::create_dir_all(dest.join("box")).unwrap();
+            std::fs::write(dest.join("box/a.txt"), "local a").unwrap();
+            let report = copy_out_job(
+                BatchKind::Move,
+                &[src],
+                &dest,
+                OverwritePolicy::Skip,
+                &[],
+                &Progress::default(),
+            );
+            mount::unmount(&id);
+            assert_eq!(report.done, 0);
+            assert_eq!(report.skipped, 1);
+            assert_eq!(
+                std::fs::read_to_string(served.join("box/a.txt")).unwrap(),
+                "server a"
+            );
+            assert_eq!(
+                std::fs::read_to_string(dest.join("box/b.txt")).unwrap(),
+                "server b"
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_move_up_leaves_a_file_added_while_it_ran() {
+        let _serial = serial();
+        let _home = HomeGuard::new();
+        let tmp = tempfile::tempdir().unwrap();
+        let _ = test_server(tmp.path()).map(|server| {
+            let served = tmp.path().join("served");
+            std::fs::create_dir_all(&served).unwrap();
+            let local = tmp.path().join("local");
+            std::fs::create_dir_all(local.join("tree")).unwrap();
+            std::fs::write(local.join("tree/sent.txt"), "sent").unwrap();
+            let id = mount_server(&server);
+            let added = local.join("tree/added.txt");
+            let progress = Progress::default();
+            let report = upload_job(
+                BatchKind::Move,
+                &id,
+                &served.to_string_lossy(),
+                &[local.join("tree")],
+                OverwritePolicy::Overwrite,
+                &[],
+                &AddsAFile {
+                    inner: &progress,
+                    path: &added,
+                },
+            );
+            mount::unmount(&id);
+            assert!(report.failed.is_empty(), "{:?}", report.failed);
+            assert_eq!(report.done, 1);
+            assert!(!local.join("tree/sent.txt").exists());
+            assert_eq!(std::fs::read_to_string(&added).unwrap(), "added");
+            assert!(!served.join("tree/added.txt").exists());
+        });
+    }
+
+    #[cfg(unix)]
+    struct AddsAFile<'a> {
+        inner: &'a Progress,
+        path: &'a std::path::Path,
+    }
+
+    #[cfg(unix)]
+    impl ProgressSink for AddsAFile<'_> {
+        fn emit(&self, payload: serde_json::Value) {
+            if payload.get("type").and_then(|t| t.as_str()) == Some("done") {
+                std::fs::write(self.path, "added").unwrap();
+            }
+            self.inner.emit(payload);
+        }
+
+        fn is_aborted(&self) -> bool {
+            self.inner.is_aborted()
+        }
     }
 
     #[cfg(unix)]

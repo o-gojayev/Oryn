@@ -92,6 +92,26 @@ impl SafeRoot {
         result
     }
 
+    pub fn write_link(&self, rel: &Path, target: &Path) -> Result<()> {
+        let safe = sanitize_rel(rel)?;
+        let name = safe
+            .file_name()
+            .ok_or_else(|| anyhow!("Refusing to write an entry with an empty path"))?;
+        let part = safe.with_file_name(format!(".{}.oryn-part", name.to_string_lossy()));
+        let _ = self.dir.remove_file(&part);
+        let result = link_at(&self.dir, target, &part)
+            .with_context(|| format!("Failed to create the link {}", safe.display()))
+            .and_then(|()| {
+                self.dir
+                    .rename(&part, &self.dir, &safe)
+                    .with_context(|| format!("Failed to put {} in place", safe.display()))
+            });
+        if result.is_err() {
+            let _ = self.dir.remove_file(&part);
+        }
+        result
+    }
+
     pub fn create_file(&self, rel: &Path, unix_mode: Option<u32>) -> Result<File> {
         let rel = sanitize_rel(rel)?;
         if rel.as_os_str().is_empty() {
@@ -140,6 +160,16 @@ impl SafeRoot {
             .set_times(std::fs::FileTimes::new().set_modified(modified))
             .context("Failed to set the date of an entry in the sandbox")
     }
+}
+
+#[cfg(not(windows))]
+fn link_at(dir: &Dir, target: &Path, link: &Path) -> std::io::Result<()> {
+    dir.symlink_contents(target, link)
+}
+
+#[cfg(windows)]
+fn link_at(dir: &Dir, target: &Path, link: &Path) -> std::io::Result<()> {
+    dir.symlink_file(target, link)
 }
 
 #[cfg(not(windows))]
@@ -194,6 +224,53 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let safe = SafeRoot::open(&root).unwrap();
         (tmp, safe)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_link_places_a_link_even_when_its_target_is_missing() {
+        let (tmp, safe) = root();
+        safe.write_link(Path::new("dead"), Path::new("/nowhere/at/all"))
+            .unwrap();
+        let link = tmp.path().join("root/dead");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("/nowhere/at/all"));
+        assert!(!tmp.path().join("root/.dead.oryn-part").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_link_replaces_a_file_but_not_a_filled_folder() {
+        let (tmp, safe) = root();
+        let base = tmp.path().join("root");
+        fs::write(base.join("file"), "old").unwrap();
+        safe.write_link(Path::new("file"), Path::new("missing"))
+            .unwrap();
+        assert_eq!(
+            fs::read_link(base.join("file")).unwrap(),
+            Path::new("missing")
+        );
+
+        fs::create_dir_all(base.join("full")).unwrap();
+        fs::write(base.join("full/kept.txt"), "kept").unwrap();
+        let err = safe
+            .write_link(Path::new("full"), Path::new("missing"))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("full"), "{err:#}");
+        assert_eq!(
+            fs::read_to_string(base.join("full/kept.txt")).unwrap(),
+            "kept"
+        );
+        assert!(base.join(".full.oryn-part").symlink_metadata().is_err());
+    }
+
+    #[test]
+    fn write_link_refuses_a_name_that_leaves_the_root() {
+        let (_tmp, safe) = root();
+        assert!(safe
+            .write_link(Path::new("../out"), Path::new("x"))
+            .is_err());
+        assert!(safe.write_link(Path::new(""), Path::new("x")).is_err());
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub enum ArchiveEntry<'a> {
     Dir,
     File(&'a mut dyn std::io::Read),
     HardLink(Option<String>),
+    Link(std::path::PathBuf),
 }
 
 pub trait VirtualFileSystem: Send + Sync {

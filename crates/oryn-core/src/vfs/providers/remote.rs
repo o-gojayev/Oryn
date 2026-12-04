@@ -4,6 +4,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::fs_safe::SafeRoot;
 use crate::services::remote::mount;
 use crate::services::remote::ops;
 use crate::services::remote::session::RemoteSession;
@@ -13,6 +14,7 @@ pub const CLOSED: &str =
     "The connection to this server was closed. Open it again from the SFTP tool.";
 
 const MAX_DEPTH: usize = 64;
+const WHOLE_FILE: u64 = u64::MAX - 1;
 const LIBSSH2_FX_NO_SUCH_FILE: i32 = 2;
 const S_IFMT: u32 = 0o170000;
 const S_IFLNK: u32 = 0o120000;
@@ -86,7 +88,10 @@ impl Walk<'_> {
             let target = if is_link(&stat) {
                 match session.sftp().stat(&path) {
                     Ok(target) => target,
-                    Err(e) if is_no_such_file(&e) => continue,
+                    Err(e) if is_no_such_file(&e) => {
+                        self.dangling(session, &path, &rel);
+                        continue;
+                    }
                     Err(e) => {
                         self.failures.push(format!("{rel}: {e}"));
                         continue;
@@ -121,6 +126,17 @@ impl Walk<'_> {
         self.ancestors.push(real);
         self.folder(session, path, rel, depth + 1);
         self.ancestors.pop();
+    }
+
+    fn dangling(&mut self, session: &RemoteSession, path: &Path, rel: &str) {
+        let result = session
+            .sftp()
+            .readlink(path)
+            .map_err(anyhow::Error::from)
+            .and_then(|target| (self.visit)(rel, ArchiveEntry::Link(target)));
+        if let Err(e) = result {
+            self.failures.push(format!("{rel}: {e:#}"));
+        }
     }
 
     fn file(&mut self, session: &RemoteSession, path: &Path, rel: &str) {
@@ -201,6 +217,9 @@ impl VirtualFileSystem for RemoteProvider {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<()> {
         let (id, file) = target(src_path)?;
+        let (Some(parent), Some(name)) = (dst.parent(), dst.file_name()) else {
+            return Err(anyhow!("Invalid destination {}", dst.display()));
+        };
         let session = mounted(&id)?;
         let guard = session.lock();
         let remote = guard.sftp().open(Path::new(&file))?;
@@ -208,12 +227,7 @@ impl VirtualFileSystem for RemoteProvider {
             inner: remote,
             cancelled,
         };
-        let mut local = std::fs::File::create(dst)?;
-        if let Err(e) = std::io::copy(&mut reader, &mut local) {
-            drop(local);
-            let _ = std::fs::remove_file(dst);
-            return Err(e.into());
-        }
+        SafeRoot::open(parent)?.write_file(Path::new(name), &mut reader, WHOLE_FILE, None)?;
         Ok(())
     }
 
