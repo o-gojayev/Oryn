@@ -63,6 +63,8 @@ pub fn place_color(icon: &str) -> u32 {
         "image" => 0xdb2777,
         "music" => 0xe11d48,
         "play" => 0x0891b2,
+        "hard-drive" => 0x0d9488,
+        "usb" => 0xea580c,
         _ => 0x64748b,
     }
 }

@@ -402,6 +402,11 @@ pub(crate) fn a_side_button_opens_and_closes_no_tab(cx: &mut TestAppContext) {
         }],
     }
     .save();
+    oryn_core::favorites::Favorites {
+        paths: vec![root.join("y")],
+    }
+    .save_to(&data_dir().join("favorites.json"))
+    .unwrap();
     let (window, ws) = open(cx, &root, other.path());
     send(cx, window, NewTab);
     let side = MouseButton::Navigate(gpui_kit::NavigationDirection::Forward);

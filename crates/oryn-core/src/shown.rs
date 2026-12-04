@@ -73,8 +73,8 @@ impl Optional for SidebarSection {
     fn title(self) -> &'static str {
         match self {
             SidebarSection::Bookmarks => "Bookmarks",
-            SidebarSection::Searches => "Searches",
-            SidebarSection::Remote => "Remote (SFTP)",
+            SidebarSection::Searches => "Saved searches",
+            SidebarSection::Remote => "Servers",
             SidebarSection::Tags => "Tags",
         }
     }
@@ -145,7 +145,7 @@ mod tests {
         let keys: Vec<&str> = SidebarSection::ALL.iter().map(|s| s.key()).collect();
         assert_eq!(keys, ["bookmarks", "searches", "remote", "tags"]);
         let titles: Vec<&str> = SidebarSection::ALL.iter().map(|s| s.title()).collect();
-        assert_eq!(titles, ["Bookmarks", "Searches", "Remote (SFTP)", "Tags"]);
+        assert_eq!(titles, ["Bookmarks", "Saved searches", "Servers", "Tags"]);
         let keys: Vec<&str> = ToolbarButton::ALL.iter().map(|b| b.key()).collect();
         assert_eq!(keys, ["sync", "flat", "remote", "shelf"]);
         let titles: Vec<&str> = ToolbarButton::ALL.iter().map(|b| b.title()).collect();

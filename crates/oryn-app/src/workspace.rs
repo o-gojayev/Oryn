@@ -70,6 +70,8 @@ pub use jobs::{JobView, after_next_job, hold_next_job};
 use oryn_core::closed_tabs::ClosedTabs;
 
 const NARROW_HEADER: f32 = 700.0;
+const TOOLBAR_WIDTH: f32 = 580.0;
+const TAB_ROOM: f32 = 140.0;
 const TRAFFIC_LIGHTS: f32 = 78.0;
 
 pub struct Workspace {
@@ -196,13 +198,10 @@ fn system_drive() -> Place {
     }
 }
 
-fn folder_title(title: SharedString) -> Stateful<Div> {
+fn header_drag() -> Stateful<Div> {
     div()
-        .id("folder-title")
-        .debug_selector(|| "folder-title".into())
-        .role(Role::Heading)
-        .aria_label(title.clone())
-        .child(title)
+        .id("header-drag")
+        .debug_selector(|| "header-drag".into())
 }
 
 fn crumb_link(i: usize, label: &str) -> Stateful<Div> {
@@ -889,7 +888,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let collapsed = self.is_collapsed(key);
-        let chevron = oryn_icon("section-chevron", 10.0, p.text_muted).when(collapsed, |s| {
+        let chevron = oryn_icon("section-chevron", 10.0, p.text_secondary).when(collapsed, |s| {
             s.with_transformation(Transformation::rotate(percentage(0.75)))
         });
         div()
@@ -902,10 +901,10 @@ impl Workspace {
             ))
             .flex()
             .items_center()
-            .h(px(28.0))
+            .h(px(30.0))
             .pl(px(8.0))
             .pr(px(6.0))
-            .mt(px(10.0))
+            .mt(px(14.0))
             .rounded(px(6.0))
             .cursor_pointer()
             .hover(|s| s.bg(p.ink(0.03)))
@@ -915,10 +914,10 @@ impl Workspace {
                     .flex()
                     .flex_1()
                     .items_center()
-                    .gap(px(5.0))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text_muted)
+                    .gap(px(6.0))
+                    .text_size(px(13.0))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(p.text_strong)
                     .child(chevron)
                     .child(title),
             )
@@ -1013,7 +1012,7 @@ impl Workspace {
                 let row = Self::sidebar_row(
                     ("drive", i),
                     volume_label(v, os).into(),
-                    icon(volume_icon(v), 16.0, p.accent_text).into_any_element(),
+                    place_tile(volume_icon(v), &volume_label(v, os)).into_any_element(),
                     drive_text(i, v, os),
                     current == v.mount,
                     p,
@@ -1385,7 +1384,7 @@ impl Workspace {
                     )
                     .child(self.section_header(
                         "favorites",
-                        "Favorites",
+                        "Pinned folders",
                         Some(("Add this folder to favourites", |this, w, cx| {
                             this.add_current_favorite(w, cx)
                         })),
@@ -1417,7 +1416,7 @@ impl Workspace {
                     .when(self.shows_section(SidebarSection::Searches), |d| {
                         d.child(self.section_header(
                             "searches",
-                            "Searches",
+                            "Saved searches",
                             Some(("Open the search panel", |this, w, cx| {
                                 this.open_tool(ToolKind::Search, w, cx)
                             })),
@@ -1434,7 +1433,7 @@ impl Workspace {
                                 })
                         })
                     })
-                    .child(self.section_header("locations", "Locations", None, p, cx))
+                    .child(self.section_header("locations", "Disks", None, p, cx))
                     .when(!self.is_collapsed("locations"), |d| {
                         if self.volumes.is_empty() {
                             let drive = system_drive();
@@ -1461,7 +1460,7 @@ impl Workspace {
                     .when(self.shows_section(SidebarSection::Remote), |d| {
                         d.child(self.section_header(
                             "remote",
-                            "Remote (SFTP)",
+                            "Servers",
                             Some(("Add a server", |this, w, cx| {
                                 this.open_tool(ToolKind::Sftp, w, cx)
                             })),
@@ -1545,13 +1544,23 @@ impl Workspace {
         p: &Palette,
     ) -> Stateful<Div> {
         let label = label.into();
-        div()
+        let button = div()
             .id(id)
             .debug_selector(|| format!("btn-{id}"))
             .occlude()
             .role(Role::Button)
             .tooltip(tip(label.clone()))
-            .aria_label(label)
+            .aria_label(label);
+        Self::button_face(button, name, active, p)
+    }
+
+    fn button_face(
+        button: Stateful<Div>,
+        name: &'static str,
+        active: bool,
+        p: &Palette,
+    ) -> Stateful<Div> {
+        button
             .flex()
             .flex_none()
             .items_center()
@@ -1579,16 +1588,41 @@ impl Workspace {
             ))
     }
 
+    fn header_room(&self, width: f32, cx: &App) -> f32 {
+        let flat = self.active_pane().read(cx).is_flat();
+        let optional = [
+            self.shows_button(ToolbarButton::Sync, self.sync.is_some()),
+            self.shows_button(ToolbarButton::Flat, flat),
+            self.shows_button(ToolbarButton::Remote, false),
+            self.shows_button(ToolbarButton::Shelf, self.show_shelf),
+        ];
+        let buttons = 4 + optional.iter().filter(|on| **on).count();
+        let right = buttons as f32 * 38.0;
+        let update = if self.update.is_some() { 150.0 } else { 0.0 };
+        let caption = if self.chrome.shows_captions() {
+            120.0
+        } else {
+            0.0
+        };
+        let left = if self.sidebar {
+            220.0 + 20.0
+        } else {
+            TRAFFIC_LIGHTS + 140.0
+        };
+        width - left - 20.0 - 16.0 * 3.0 - 24.0 - TAB_ROOM - right - update - caption
+    }
+
     fn render_header(
         &self,
-        title: SharedString,
         narrow: bool,
+        inline_tools: bool,
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let caption = self.chrome.shows_captions();
         let flat = self.active_pane().read(cx).is_flat();
-        self.drag_region(div().id("header"), cx)
+        div()
+            .id("header")
             .flex()
             .flex_none()
             .items_center()
@@ -1630,14 +1664,12 @@ impl Workspace {
                         ),
                 )
             })
+            .when(inline_tools, |d| d.child(self.render_toolbar(p, cx)))
             .child(
-                folder_title(title.clone())
+                self.drag_region(header_drag(), cx)
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(18.0))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(p.text_strong),
+                    .min_w(px(24.0))
+                    .self_stretch(),
             )
             .child(self.render_tabs(p, cx))
             .when_some(self.update.clone(), |d, rel| {
@@ -1886,38 +1918,20 @@ impl Workspace {
         active: bool,
         p: &Palette,
     ) -> Stateful<Div> {
-        div()
+        let button = div()
             .id(id)
             .debug_selector(|| format!("tool-{id}"))
             .role(Role::Button)
             .aria_label(aria)
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(28.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .tooltip(tip(aria))
-            .when(active, |d| d.bg(p.ink(0.1)))
-            .when(!active, |d| {
-                d.hover(|s| s.bg(p.ink(0.09)).text_color(p.text_strong))
-            })
-            .child(oryn_icon(
-                name,
-                14.0,
-                if active {
-                    p.text_strong
-                } else {
-                    p.text_secondary
-                },
-            ))
+            .tooltip(tip(aria));
+        Self::button_face(button, name, active, p)
     }
 
     fn group() -> Div {
-        div().flex().flex_none().items_center().gap(px(2.0))
+        div().flex().flex_none().items_center().gap(px(6.0))
     }
 
-    fn render_toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let view = self.active_pane().read(cx).view;
         let typed = !self.active_pane().read(cx).picked_types().is_empty();
         let (back, fwd) = {
@@ -1932,11 +1946,9 @@ impl Workspace {
             .flex_none()
             .items_center()
             .flex_wrap()
+            .min_w_0()
             .gap_x(px(10.0))
             .gap_y(px(4.0))
-            .min_h(px(46.0))
-            .py(px(9.0))
-            .px(px(18.0))
             .child(
                 Self::group()
                     .child(
@@ -2049,7 +2061,7 @@ impl Workspace {
                     .child(
                         Self::tool(
                             "preview-panel",
-                            "preview",
+                            "preview-panel",
                             "Preview panel",
                             self.preview_panel,
                             p,
@@ -2335,7 +2347,9 @@ impl Workspace {
             }
         }
         let p = palette(cx);
-        let narrow = crate::scale::logical(window.viewport_size().width.as_f32()) < NARROW_HEADER;
+        let width = crate::scale::logical(window.viewport_size().width.as_f32());
+        let narrow = width < NARROW_HEADER;
+        let inline_tools = self.header_room(width, cx) >= TOOLBAR_WIDTH;
         let (title, path) = {
             let a = self.active_pane().read(cx);
             (a.title(), a.path.clone())
@@ -2573,8 +2587,15 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(self.render_header(title.clone(), narrow, &p, cx))
-                    .child(self.render_toolbar(&p, cx))
+                    .child(self.render_header(narrow, inline_tools, &p, cx))
+                    .when(!inline_tools, |d| {
+                        d.child(
+                            self.render_toolbar(&p, cx)
+                                .min_h(px(46.0))
+                                .py(px(9.0))
+                                .px(px(18.0)),
+                        )
+                    })
                     .child(self.render_nav_bar(&path, &p, cx))
                     .child(
                         div()
@@ -2631,7 +2652,7 @@ impl Workspace {
 
 #[cfg(test)]
 mod spoken_name_tests {
-    use super::{crumb_link, folder_title};
+    use super::crumb_link;
     use gpui_kit::{Div, Element, Role, Stateful};
 
     fn spoken(element: Stateful<Div>) -> Option<String> {
@@ -2644,12 +2665,6 @@ mod spoken_name_tests {
     fn a_path_part_is_read_by_its_text() {
         let name = spoken(crumb_link(2, "Documents"));
         assert_eq!(name.as_deref(), Some("Documents"));
-    }
-
-    #[test]
-    fn the_folder_title_is_read_by_the_folder_name() {
-        let name = spoken(folder_title("Projects".into()));
-        assert_eq!(name.as_deref(), Some("Projects"));
     }
 }
 

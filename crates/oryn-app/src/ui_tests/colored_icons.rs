@@ -74,6 +74,37 @@ fn home_trash_and_the_user_folders_in_the_sidebar_get_a_coloured_tile(cx: &mut T
     assert_eq!(tile.size.height, px(22.0));
 }
 
+#[gpui_kit::test]
+fn drives_in_the_sidebar_get_the_same_coloured_tile_as_places(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    let volumes =
+        [("Disk", false), ("Stick", true)].map(|(name, removable)| oryn_core::stats::Volume {
+            name: name.into(),
+            mount: a.join(name),
+            total: 100,
+            free: 40,
+            removable,
+            network: false,
+        });
+    let os = oryn_core::tools::launch::Os::current();
+    let tiles = volumes.clone().map(|v| {
+        leak(format!(
+            "place-icon-{}",
+            oryn_core::stats::volume_label(&v, os).to_lowercase()
+        ))
+    });
+    cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes.into(), cx)));
+    for (tile, row) in [(tiles[0], "drive-0"), (tiles[1], "drive-1")] {
+        assert!(shown(cx, window, tile), "{tile}");
+        let tile = bounds_of(cx, window, tile);
+        let row = bounds_of(cx, window, row);
+        assert_eq!(tile.size.width, px(22.0));
+        assert!(row.contains(&tile.center()), "{tile:?} outside {row:?}");
+    }
+}
+
 #[test]
 fn the_white_icon_on_every_place_tile_has_a_contrast_of_three_or_more() {
     for icon in [
@@ -85,6 +116,8 @@ fn the_white_icon_on_every_place_tile_has_a_contrast_of_three_or_more() {
         "image",
         "music",
         "play",
+        "hard-drive",
+        "usb",
         "folder",
     ] {
         let ratio = contrast(0xffffff, place_color(icon));
