@@ -391,22 +391,30 @@ mod tests {
     }
 
     #[test]
-    fn names_that_differ_only_in_case_both_land_on_a_disk_that_keeps_case() {
+    fn names_that_differ_only_in_case_land_as_the_disk_allows() {
         let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("probe"), "").unwrap();
+        let ignores_case = tmp.path().join("PROBE").exists();
         let zip_path = tmp.path().join("pack.zip");
         zip_of(
             &zip_path,
             &[("box/a.txt", "small"), ("box/A.txt", "CAPITAL")],
         );
         let out = tmp.path().join("box");
-        let count = VfsRouter::new()
-            .copy_dir_out_counted(&format!("{}/box", zip_path.display()), &out, true, &|| {
-                false
-            })
-            .unwrap();
-        assert_eq!(count, CopiedOut { copied: 2, kept: 0 });
+        let result = VfsRouter::new().copy_dir_out_counted(
+            &format!("{}/box", zip_path.display()),
+            &out,
+            true,
+            &|| false,
+        );
         assert_eq!(read(&out.join("a.txt")), "small");
-        assert_eq!(read(&out.join("A.txt")), "CAPITAL");
+        if ignores_case {
+            let err = result.unwrap_err().to_string();
+            assert!(err.contains("A.txt and a.txt"), "{err}");
+        } else {
+            assert_eq!(result.unwrap(), CopiedOut { copied: 2, kept: 0 });
+            assert_eq!(read(&out.join("A.txt")), "CAPITAL");
+        }
     }
 
     #[test]
