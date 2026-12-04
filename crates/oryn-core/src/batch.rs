@@ -17,7 +17,7 @@ use crate::services::fs_transfer::sink::ProgressSink;
 use crate::services::fs_transfer::{
     copy, move_path_then, FileFailure, OverwritePolicy, TransferOut,
 };
-use crate::ui::rename::numbered_name;
+use crate::ui::rename::numbered_name_from;
 use crate::undo::Change;
 
 #[cfg(test)]
@@ -327,14 +327,18 @@ pub fn destination(dir: &Path, src: &Path, name: &str, policy: OverwritePolicy) 
     if policy != OverwritePolicy::KeepBoth || dst.symlink_metadata().is_err() {
         return dst;
     }
-    free_beside(dir, src, name)
+    free_beside(dir, is_folder(src), name, 2).0
 }
 
-fn free_beside(dir: &Path, src: &Path, name: &str) -> PathBuf {
-    let is_dir = src.symlink_metadata().is_ok_and(|m| m.is_dir());
-    dir.join(numbered_name(name, is_dir, |n| {
+fn is_folder(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|m| m.is_dir())
+}
+
+fn free_beside(dir: &Path, is_dir: bool, name: &str, from: u64) -> (PathBuf, u64) {
+    let (free, n) = numbered_name_from(name, is_dir, from, |n| {
         dir.join(n).symlink_metadata().is_ok()
-    }))
+    });
+    (dir.join(free), n)
 }
 
 pub fn run(
@@ -440,8 +444,9 @@ fn short_of_space<'a>(
     let mut target = None;
     for ((step, &size), &far) in steps.iter().zip(bytes).zip(remote) {
         let Some(dir) = step.dir else { continue };
-        let dst = destination(dir, step.src, &step.target, policy);
-        if dst.symlink_metadata().is_ok() || !far {
+        let taken = policy != OverwritePolicy::KeepBoth
+            && dir.join(&step.target).symlink_metadata().is_ok();
+        if taken || !far {
             continue;
         }
         needed += size;
@@ -603,6 +608,7 @@ fn run_steps(
     let mut report = BatchReport::default();
     let budget = Budget::start();
     let mut taken: HashSet<(EntryId, String)> = HashSet::new();
+    let mut next_number: HashMap<(&Path, &str, bool), u64> = HashMap::new();
     for ((((step, files), summary), claim), &quick_step) in steps
         .iter()
         .zip(sizes)
@@ -643,10 +649,16 @@ fn run_steps(
             (BatchKind::Copy | BatchKind::Move, Some(dir)) => {
                 let twin = claim.key.as_ref().is_some_and(|key| taken.contains(key));
                 let made_now = !claim.existed && dir.join(&step.target).symlink_metadata().is_ok();
-                let dst = if twin || made_now {
-                    free_beside(dir, src, &step.target)
+                let kept_both = policy == OverwritePolicy::KeepBoth
+                    && dir.join(&step.target).symlink_metadata().is_ok();
+                let dst = if twin || made_now || kept_both {
+                    let slot = (dir, step.target.as_str(), is_folder(src));
+                    let from = next_number.get(&slot).copied().unwrap_or(2);
+                    let (dst, n) = free_beside(dir, slot.2, &step.target, from);
+                    next_number.insert(slot, n + 1);
+                    dst
                 } else {
-                    destination(dir, src, &step.target, policy)
+                    dir.join(&step.target)
                 };
                 if let (false, Some(key)) = (twin, &claim.key) {
                     taken.insert(key.clone());
@@ -1033,6 +1045,39 @@ mod tests {
         assert_eq!(p.bytes_total.load(Ordering::Relaxed), 800);
         p.emit(serde_json::json!({"type": "start", "files": 0, "bytes": 0}));
         assert_eq!(p.total.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn keep_both_on_many_files_and_a_folder_with_one_name_numbers_each_kind_from_two() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dst = tmp.path().join("dst");
+        fs::create_dir(&dst).unwrap();
+        fs::write(dst.join("same.txt"), "old").unwrap();
+        let mut items = Vec::new();
+        for i in 0..40 {
+            let dir = tmp.path().join(format!("s{i:02}"));
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("same.txt"), i.to_string()).unwrap();
+            items.push(dir.join("same.txt"));
+        }
+        let folder = tmp.path().join("f").join("same.txt");
+        fs::create_dir_all(&folder).unwrap();
+        items.insert(20, folder);
+        let report = run(
+            BatchKind::Copy,
+            &items,
+            Some(&dst),
+            OverwritePolicy::KeepBoth,
+            &Progress::default(),
+        );
+        assert_eq!(report.done, 41);
+        assert_eq!(fs::read_to_string(dst.join("same.txt")).unwrap(), "old");
+        for i in 0..40 {
+            let name = format!("same ({}).txt", i + 2);
+            assert_eq!(fs::read_to_string(dst.join(name)).unwrap(), i.to_string());
+        }
+        assert!(dst.join("same.txt (2)").is_dir());
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), 42);
     }
 
     #[test]
