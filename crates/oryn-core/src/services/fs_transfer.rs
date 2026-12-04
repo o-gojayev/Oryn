@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 mod clone;
 mod engine;
+mod occupant;
 pub mod sink;
 
 pub use engine::{is_newer, CopyError, CopyStats, FileFailure, OverwritePolicy, MISMATCH};
