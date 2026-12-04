@@ -258,9 +258,7 @@ impl Uploader<'_> {
                     OverwritePolicy::KeepBoth | OverwritePolicy::Overwrite => false,
                 };
                 if keep {
-                    self.report.skipped += 1;
-                    self.item_clean = false;
-                    self.progress_skip(name);
+                    self.skip(name);
                     return Ok(Step::Skipped);
                 }
                 if self.policy == OverwritePolicy::KeepBoth {
@@ -294,8 +292,10 @@ impl Uploader<'_> {
         } else {
             let step = self.stream(src, dir, &target)?;
             names.insert(target, (false, None));
-            if step == Step::Sent {
-                self.sent.files.push(src.to_path_buf());
+            match step {
+                Step::Sent => self.sent.files.push(src.to_path_buf()),
+                Step::Skipped => self.skip(name),
+                Step::Cancelled => {}
             }
             Ok(step)
         }
@@ -330,7 +330,9 @@ impl Uploader<'_> {
         Ok(Step::Sent)
     }
 
-    fn progress_skip(&self, name: &str) {
+    fn skip(&mut self, name: &str) {
+        self.report.skipped += 1;
+        self.item_clean = false;
         self.sink.emit(json!({ "type": "skip", "path": name }));
     }
 
@@ -345,6 +347,7 @@ impl Uploader<'_> {
         let written = self.copy_chunks(&mut local, &mut out, name, total);
         drop(out);
         let step = match written {
+            Ok(Step::Sent) if self.policy.never_replaces() => place_new(sftp, &part, &remote),
             Ok(Step::Sent) => commit(sftp, &part, &remote).map(|()| Step::Sent),
             other => other,
         };
@@ -397,6 +400,20 @@ impl Uploader<'_> {
         }
         .map_err(|e| e.to_string())
     }
+}
+
+fn place_new(sftp: &ssh2::Sftp, part: &str, remote: &str) -> Result<Step, String> {
+    sftp.rename(
+        Path::new(part),
+        Path::new(remote),
+        Some(RenameFlags::empty()),
+    )
+    .map(|()| Step::Sent)
+    .or_else(|e| {
+        sftp.lstat(Path::new(remote))
+            .map(|_| Step::Skipped)
+            .map_err(|_| e.to_string())
+    })
 }
 
 pub fn commit(sftp: &ssh2::Sftp, part: &str, remote: &str) -> Result<(), String> {

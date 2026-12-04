@@ -25,6 +25,10 @@ impl OverwritePolicy {
         self != OverwritePolicy::Overwrite
     }
 
+    pub fn never_replaces(self) -> bool {
+        matches!(self, OverwritePolicy::Skip | OverwritePolicy::KeepBoth)
+    }
+
     pub fn keeps_path(self, src: &Path, dst: &Path) -> bool {
         let Ok(dst_meta) = fs::symlink_metadata(dst) else {
             return false;
@@ -365,6 +369,16 @@ impl<'a> CopyEngine<'a> {
         Ok(())
     }
 
+    fn place(&self, staged: &Path, dst: &Path) -> std::io::Result<bool> {
+        if !self.policy.never_replaces() {
+            return put_in_place(staged, dst).map(|()| true);
+        }
+        match crate::no_replace::rename_to_free_name(staged, dst) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            placed => placed.map(|()| true),
+        }
+    }
+
     fn keep(&mut self, src: &Path) {
         self.stats.skipped_existing += 1;
         self.kept.push(src.to_path_buf());
@@ -436,11 +450,19 @@ impl<'a> CopyEngine<'a> {
             .and_then(|_| self.verify(src, &staged))
             .and_then(|_| {
                 preserve_metadata(meta, &staged);
-                put_in_place(&staged, dst).map_err(CopyError::from)
+                self.place(&staged, dst).map_err(CopyError::from)
             });
-        if let Err(error) = swapped {
-            remove_staged(&staged);
-            return Err(error);
+        match swapped {
+            Err(error) => {
+                remove_staged(&staged);
+                return Err(error);
+            }
+            Ok(false) => {
+                remove_staged(&staged);
+                self.keep(src);
+                return Ok(());
+            }
+            Ok(true) => {}
         }
         self.stats.copied += 1;
         self.copied.push(Copied::new(src, dst, meta));

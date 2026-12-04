@@ -1116,7 +1116,70 @@ fn upload_edge_cases(root: &Path) {
     );
     assert!(!served.join("cancel-tree/b.txt").exists());
 
+    std::fs::write(local.join("vanish.txt"), "gone").unwrap();
+    let vanish_sink = RemovePartOnFirstChunk {
+        part: served.join(".vanish.txt.oryn-part"),
+        removed: AtomicBool::new(false),
+    };
+    let skip = OverwritePolicy::Skip;
+    let vanished = transfer::upload(
+        &id,
+        &[local.join("vanish.txt")],
+        &dir,
+        skip,
+        &[],
+        &vanish_sink,
+    );
+    assert_eq!(vanished.report.failed.len(), 1, "{:?}", vanished.report);
+    assert!(!served.join("vanish.txt").exists());
+
+    for policy in [OverwritePolicy::Skip, OverwritePolicy::KeepBoth] {
+        std::fs::write(local.join("late.txt"), "upload").unwrap();
+        let _ = std::fs::remove_file(served.join("late.txt"));
+        let meanwhile = WriteOnFirstChunk {
+            path: served.join("late.txt"),
+            written: AtomicBool::new(false),
+        };
+        let late = transfer::upload(
+            &id,
+            &[local.join("late.txt")],
+            &dir,
+            policy,
+            &[],
+            &meanwhile,
+        );
+        assert_eq!(late.report.skipped, 1, "{policy:?}");
+        assert!(late.landed.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(served.join("late.txt")).unwrap(),
+            "other program",
+            "{policy:?} never replaces a file that appears during the upload"
+        );
+        assert!(!std::fs::read_dir(&served).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".oryn-part")));
+    }
+
     mount::unmount(&id);
+}
+
+struct WriteOnFirstChunk {
+    path: PathBuf,
+    written: AtomicBool,
+}
+
+impl ProgressSink for WriteOnFirstChunk {
+    fn emit(&self, payload: serde_json::Value) {
+        if payload["type"] == "file" && !self.written.swap(true, Ordering::SeqCst) {
+            std::fs::write(&self.path, "other program").unwrap();
+        }
+    }
+
+    fn is_aborted(&self) -> bool {
+        false
+    }
 }
 
 struct RemovePartOnFirstChunk {
