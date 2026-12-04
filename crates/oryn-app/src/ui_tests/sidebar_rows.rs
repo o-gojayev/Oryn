@@ -30,6 +30,14 @@ fn two_drives(cx: &mut TestAppContext, ws: &Entity<Workspace>, dir: &Path) {
     cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes.into(), cx)));
 }
 
+fn pin(dir: &Path) {
+    oryn_core::favorites::Favorites {
+        paths: vec![dir.to_path_buf()],
+    }
+    .save_to(&data_dir().join("favorites.json"))
+    .unwrap();
+}
+
 fn resize(cx: &mut TestAppContext, window: AnyWindowHandle, height: f32) {
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1000.0), px(height)));
 }
@@ -48,6 +56,7 @@ fn a_small_window_does_not_squeeze_the_sidebar_rows(cx: &mut TestAppContext) {
     let _serial = serial();
     show_every_section_and_button();
     let (tmp, a, b) = dirs();
+    pin(&a);
     let (window, ws) = open(cx, &a, &b);
     two_drives(cx, &ws, tmp.path());
     resize(cx, window, 1400.0);
