@@ -613,6 +613,7 @@ mod tests {
         builder.append_data(&mut header, path, body).unwrap();
     }
 
+    #[cfg(unix)]
     fn tar_link<W: Write>(
         builder: &mut tar::Builder<W>,
         path: &str,
@@ -626,6 +627,7 @@ mod tests {
         builder.append_link(&mut header, path, to).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn extract_names_every_tar_item_it_could_not_write_and_writes_the_rest() {
         let tmp = tempdir().unwrap();
