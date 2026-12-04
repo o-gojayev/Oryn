@@ -8,18 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.16] - 2026-12-04
+
 ### Added
 - A File types button in the toolbar, next to the view buttons, opens a menu with All and the seven types (Folders, Images, Videos, Audio, Documents, Archives, Code). A check mark shows the chosen ones, and picking a type works like its chip in the row. The button looks active while the pane has a type filter, so a filter stays visible when the row is hidden.
 
 ### Changed
 - The file type row is hidden by default. Turn it on in Settings under Files and folders with Show type filters. A settings file that already has the row keeps its choice.
 - Hiding the file type row in Settings no longer clears a chosen type.
+- Bookmarks, Searches, Remote and Tags in the sidebar, and the Sync browsing, Flat view, Remote servers and Shelf buttons in the toolbar, are hidden until you turn them on in the new Sidebar and Toolbar sections of Settings. A hidden button still shows while its feature is on. Favorites always stays in the sidebar.
+- Settings are now sorted into Appearance, Files and folders, Layout, Sidebar and Toolbar, with an icon and a summary for every section, and rows grouped into cards with a title and a description.
 - The ".." item at the top of each folder is gone. Go up with the Parent folder button, Backspace or Alt+Up.
 
 ### Fixed
 - A damaged tags or favorites file is kept with a `.bad` ending. Before, the next save replaced it and everything in it was lost.
-
-### Fixed
 - The tab stays readable in a small window. The Remote servers and Terminal buttons leave the header there, as both are also in the sidebar and the status bar.
 - The More button no longer looks active while another menu is open.
 - The toolbar moves to a second line in a small window. Before, its last buttons were cut off.
