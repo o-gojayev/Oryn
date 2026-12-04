@@ -27,7 +27,6 @@ ssh2 = "0.9"
 tar = "0.4.45"
 self-replace = "1.5"
 tracing = "0.1"
-trash = "5"
 walkdir = "2"
 same-file = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
@@ -39,6 +38,9 @@ calamine = { version = "0.38.0", features = ["dates"] }
 cfb = "0.16.0"
 encoding_rs = "0.8.44"
 
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+trash = "5"
+
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 md-5 = "0.11"
 
@@ -47,6 +49,10 @@ windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gd
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ssh2 = { version = "0.9", features = ["vendored-openssl"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSError", "NSFileManager", "NSString", "NSURL"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+trash = "5"

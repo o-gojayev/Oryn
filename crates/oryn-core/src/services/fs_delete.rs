@@ -42,10 +42,13 @@ pub fn delete_path(full_path: &str, use_trash: bool, log_path: Option<&Path>) ->
             anyhow::bail!("{}", trash_message(&name, GONE));
         }
         #[cfg(target_os = "macos")]
-        let before = crate::trash_view::trash_names();
+        {
+            let landed = move_to_trash(path)
+                .map_err(|e| anyhow::anyhow!(trash_message(&name, &clean_reason(&e, path))))?;
+            crate::trash_view::note_landed(&landed, path);
+        }
+        #[cfg(not(target_os = "macos"))]
         trash::delete(cleaned).map_err(|e| anyhow::anyhow!(trash_failure(&name, path, &e)))?;
-        #[cfg(target_os = "macos")]
-        crate::trash_view::note_trashed(&before, path);
         ensure_moved(&name, path)?;
     } else {
         if let Err(e) = path.symlink_metadata() {
@@ -80,6 +83,7 @@ fn trash_message(name: &str, reason: &str) -> String {
     format!("Could not move {name} to the Trash: {reason}.")
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn trash_failure(name: &str, path: &Path, error: &trash::Error) -> String {
     let reason = match error {
         trash::Error::Os { description, .. } | trash::Error::Unknown { description } => {
@@ -106,6 +110,20 @@ fn trash_failure(name: &str, path: &Path, error: &trash::Error) -> String {
         _ => NO_REASON.into(),
     };
     trash_message(name, &reason)
+}
+
+#[cfg(target_os = "macos")]
+fn move_to_trash(path: &Path) -> Result<std::path::PathBuf, String> {
+    use objc2_foundation::{NSFileManager, NSString, NSURL};
+    let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+    let mut landed = None;
+    NSFileManager::defaultManager()
+        .trashItemAtURL_resultingItemURL_error(&url, Some(&mut landed))
+        .map_err(|e| e.localizedDescription().to_string())?;
+    Ok(landed
+        .and_then(|url| url.path())
+        .map(|p| std::path::PathBuf::from(p.to_string()))
+        .unwrap_or_default())
 }
 
 fn clean_reason(text: &str, path: &Path) -> String {
@@ -425,6 +443,28 @@ mod tests {
                 "Could not move report.txt to the Trash: the system did not say why."
             );
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_item_the_system_cannot_move_keeps_its_place_and_gives_the_system_reason() {
+        use std::os::unix::fs::PermissionsExt;
+        let _trash = crate::trash_view::tests::lock();
+        let dir = tempdir().unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        let file = locked.join("kept.txt");
+        fs::write(&file, "x").unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+        let res = delete_path(file.to_str().unwrap(), true, None);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        let text = res.unwrap_err().to_string();
+        assert!(
+            text.starts_with("Could not move kept.txt to the Trash: "),
+            "{text}"
+        );
+        assert!(!text.ends_with(": the system did not say why."), "{text}");
+        assert!(file.is_file());
     }
 
     #[test]

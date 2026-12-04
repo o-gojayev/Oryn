@@ -453,3 +453,37 @@ fn empty_trash_deletes_only_what_the_user_confirmed(cx: &mut TestAppContext) {
     assert_eq!(message(cx, &tool).as_deref(), Some("Deleted 1"));
     assert_eq!(names(cx, &tool), ["late.txt"]);
 }
+
+#[gpui_kit::test]
+fn a_file_moved_to_the_system_trash_comes_back_with_put_back(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, a, b) = dirs();
+    unsafe {
+        std::env::remove_var("ORYN_TRASH_DIR");
+    }
+    trash_view::set_scope(Some(tmp.path()));
+    let _bin = Bin {
+        dir: tmp.path().to_path_buf(),
+        #[cfg(target_os = "macos")]
+        _fake: tempfile::tempdir().unwrap(),
+    };
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::DeleteItems);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert!(!a.join("notes.txt").exists());
+    assert_eq!(failed_lines(cx, &ws), None);
+
+    let tool = open_trash(cx, window, &ws);
+    let rows = listed(cx, &tool);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, "notes.txt");
+    assert_eq!(
+        fs::canonicalize(&rows[0].1).unwrap(),
+        fs::canonicalize(&a).unwrap()
+    );
+    click(cx, window, "trash-row-0");
+    click(cx, window, "trash-restore");
+    assert!(listed(cx, &tool).is_empty());
+    assert_eq!(read(a.join("notes.txt")), "hello");
+}
