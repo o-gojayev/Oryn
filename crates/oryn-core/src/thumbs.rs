@@ -1,11 +1,15 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use parking_lot::Mutex;
 use sha2::{Digest, Sha256};
 
 pub const CAP_BYTES: u64 = 64 * 1024 * 1024;
+
+static TOTALS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
@@ -54,13 +58,28 @@ impl Cache {
     pub fn put(&self, key: &Key, png: &[u8]) -> io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         let path = self.path_of(key);
+        let replaced = fs::metadata(&path).map_or(0, |m| m.len());
         let tmp = path.with_extension("tmp");
         fs::write(&tmp, png)?;
         fs::rename(&tmp, &path)?;
-        self.evict()
+        let mut totals = TOTALS.lock();
+        let total = match totals.get(&self.dir) {
+            Some(total) => (total + png.len() as u64).saturating_sub(replaced),
+            None => self.total()?,
+        };
+        let total = match total > self.cap {
+            true => self.evict()?,
+            false => total,
+        };
+        totals.insert(self.dir.clone(), total);
+        Ok(())
     }
 
-    fn evict(&self) -> io::Result<()> {
+    fn total(&self) -> io::Result<u64> {
+        Ok(self.listed()?.iter().map(|f| f.1).sum())
+    }
+
+    fn listed(&self) -> io::Result<Vec<(SystemTime, u64, PathBuf)>> {
         let mut files: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
             let entry = entry?;
@@ -71,6 +90,11 @@ impl Cache {
             let meta = entry.metadata()?;
             files.push((meta.modified()?, meta.len(), path));
         }
+        Ok(files)
+    }
+
+    fn evict(&self) -> io::Result<u64> {
+        let mut files = self.listed()?;
         let mut total: u64 = files.iter().map(|f| f.1).sum();
         files.sort_by_key(|f| f.0);
         for (_, len, path) in files {
@@ -80,7 +104,7 @@ impl Cache {
             fs::remove_file(&path)?;
             total -= len;
         }
-        Ok(())
+        Ok(total)
     }
 }
 
@@ -149,6 +173,50 @@ mod tests {
         assert!(cache.path_of(&k1).exists());
         assert!(!cache.path_of(&k2).exists());
         assert!(cache.path_of(&k3).exists());
+    }
+
+    #[test]
+    fn the_running_total_starts_from_what_is_on_disk_and_counts_a_rewrite_once() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("old.png"), "xxxxxxxx").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(dir.path().join("old.png"))
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1000))
+            .unwrap();
+        let cache = Cache::new(dir.path(), 16);
+        let (k1, k2) = (key("1", 1, 1, 8), key("2", 1, 1, 8));
+        cache.put(&k1, b"aaaa").unwrap();
+        cache.put(&k1, b"bbbb").unwrap();
+        cache.put(&k1, b"cccc").unwrap();
+        assert!(dir.path().join("old.png").exists());
+        assert_eq!(TOTALS.lock().get(dir.path()), Some(&12));
+        cache.put(&k2, b"ddddd").unwrap();
+        assert!(!dir.path().join("old.png").exists());
+        assert_eq!(cache.get(&k1).as_deref(), Some(&b"cccc"[..]));
+        assert_eq!(TOTALS.lock().get(dir.path()), Some(&9));
+    }
+
+    #[test]
+    fn many_writes_keep_the_cache_under_its_cap_and_drop_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path(), 100);
+        for i in 0..60 {
+            let k = key(&i.to_string(), 1, 1, 8);
+            cache.put(&k, b"0123456789").unwrap();
+            fs::File::options()
+                .write(true)
+                .open(cache.path_of(&k))
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1000 + i))
+                .unwrap();
+        }
+        let left: Vec<bool> = (0..60)
+            .map(|i| cache.path_of(&key(&i.to_string(), 1, 1, 8)).exists())
+            .collect();
+        assert_eq!(left.iter().filter(|kept| **kept).count(), 10);
+        assert!(left[50..].iter().all(|kept| *kept));
     }
 
     #[test]

@@ -98,29 +98,30 @@ impl Tags {
         let mut carried = Vec::new();
         for (from, to) in pairs {
             let prefix = key(from);
-            let found: Vec<String> = self
-                .map
-                .keys()
-                .filter(|k| is_within(k, &prefix))
-                .cloned()
-                .collect();
-            for k in found {
+            for k in self.within(&prefix) {
                 let moved = format!("{}{}", key(to), &k[prefix.len()..]);
                 carried.extend(self.map.remove(&k).map(|v| (moved, v)));
             }
         }
         for (_, to) in pairs {
-            let prefix = key(to);
-            self.map.retain(|k, _| !is_within(k, &prefix));
+            for k in self.within(&key(to)) {
+                self.map.remove(&k);
+            }
         }
         self.map.extend(carried);
     }
-}
 
-fn is_within(k: &str, prefix: &str) -> bool {
-    k == prefix
-        || k.strip_prefix(prefix)
-            .is_some_and(|r| r.starts_with(['/', '\\']))
+    fn within(&self, prefix: &str) -> Vec<String> {
+        let exact = self.map.get_key_value(prefix).map(|(k, _)| k.clone());
+        let below = ['/', '\\'].into_iter().flat_map(|sep| {
+            let start = format!("{prefix}{sep}");
+            self.map
+                .range(start.clone()..)
+                .take_while(move |(k, _)| k.starts_with(&start))
+                .map(|(k, _)| k.clone())
+        });
+        exact.into_iter().chain(below).collect()
+    }
 }
 
 #[cfg(test)]
@@ -180,6 +181,68 @@ mod tests {
         t.toggle(std::slice::from_ref(&old_file), "Blue");
         t.moved(&[(tmp.path().join("gone.txt"), old_file.clone())]);
         assert!(t.of(&old_file).is_empty());
+    }
+
+    #[test]
+    fn a_move_carries_only_the_name_and_what_is_below_it_not_names_that_start_alike() {
+        let mut t = Tags::default();
+        for (path, color) in [
+            ("/d/a", "1"),
+            ("/d/a/x", "2"),
+            ("/d/a\\y", "3"),
+            ("/d/a.txt", "4"),
+            ("/d/ab", "5"),
+            ("/d/a-b/z", "6"),
+            ("/e/a", "7"),
+            ("/e/a/old", "8"),
+            ("/e/ab", "9"),
+        ] {
+            t.toggle(&[PathBuf::from(path)], color);
+        }
+        t.moved(&[(PathBuf::from("/d/a"), PathBuf::from("/e/a"))]);
+        let all: Vec<(&str, &str)> = t
+            .map
+            .iter()
+            .map(|(k, v)| (k.as_str(), v[0].as_str()))
+            .collect();
+        assert_eq!(
+            all,
+            [
+                ("/d/a-b/z", "6"),
+                ("/d/a.txt", "4"),
+                ("/d/ab", "5"),
+                ("/e/a", "1"),
+                ("/e/a/x", "2"),
+                ("/e/a\\y", "3"),
+                ("/e/ab", "9"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_move_of_many_files_among_many_tags_carries_each_tag() {
+        let mut t = Tags::default();
+        let olds: Vec<PathBuf> = (0..3000)
+            .map(|i| PathBuf::from(format!("/a/f{i}")))
+            .collect();
+        for (i, old) in olds.iter().enumerate() {
+            t.toggle(std::slice::from_ref(old), &format!("c{}", i % 7));
+        }
+        let pairs: Vec<(PathBuf, PathBuf)> = olds
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| i % 2 == 0)
+            .map(|(i, old)| (old.clone(), PathBuf::from(format!("/b/f{i}"))))
+            .collect();
+        t.moved(&pairs);
+        for (i, old) in olds.iter().enumerate() {
+            let color = format!("c{}", i % 7);
+            let new = PathBuf::from(format!("/b/f{i}"));
+            match i % 2 {
+                0 => assert_eq!((t.of(old), t.of(&new)), (&[][..], &[color][..])),
+                _ => assert_eq!((t.of(old), t.of(&new)), (&[color][..], &[][..])),
+            }
+        }
     }
 
     #[test]

@@ -5483,6 +5483,7 @@ mod layout_keys;
 mod light_controls;
 mod light_rings;
 mod links;
+mod many_files;
 mod many_selected;
 mod media_columns;
 mod menu_focus;
