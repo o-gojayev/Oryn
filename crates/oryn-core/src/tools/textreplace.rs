@@ -211,12 +211,13 @@ fn rescue(dir: &Path, path: &Path, old: &str) -> io::Result<PathBuf> {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    let saved = dir.join(format!("oryn-{}-{stamp}-{name}", std::process::id()));
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&saved)?
-        .write_all(old.as_bytes())?;
+    let short = &name[..name.floor_char_boundary(100)];
+    let saved = dir.join(format!("oryn-{}-{stamp}-{short}", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&saved)?.write_all(old.as_bytes())?;
     Ok(saved)
 }
 
@@ -318,6 +319,15 @@ mod tests {
         assert!(saved.to_string_lossy().ends_with("notes.txt"));
         assert_eq!(fs::read_to_string(&saved).unwrap(), "old");
         assert!(err.contains(&saved.display().to_string()));
+    }
+
+    #[test]
+    fn a_long_name_still_fits_in_the_saved_file_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let long = "\u{1F600}".repeat(62);
+        let saved = rescue(tmp.path(), Path::new(&long), "old").unwrap();
+        assert!(saved.file_name().unwrap().len() < 160);
+        assert_eq!(fs::read_to_string(saved).unwrap(), "old");
     }
 
     #[test]
