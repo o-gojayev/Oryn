@@ -3843,6 +3843,7 @@ mod extra_data;
 mod keep_never_replaces;
 mod tags;
 mod tags_follow;
+mod work_names;
 
 mod file_history;
 
