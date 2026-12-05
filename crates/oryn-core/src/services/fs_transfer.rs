@@ -328,7 +328,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let (src, dst) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
         fs::write(&src, "tagged").unwrap();
-        xattr::set(&src, "user.oryn.tags", b"red").unwrap();
+        match xattr::set(&src, "user.oryn.tags", b"red") {
+            Err(e) if e.kind() == std::io::ErrorKind::Unsupported => return,
+            set => set.unwrap(),
+        }
         let sink = crate::batch::Progress::default();
         sink.set_verify(true);
 
