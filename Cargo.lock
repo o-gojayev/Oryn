@@ -5776,7 +5776,7 @@ dependencies = [
 
 [[package]]
 name = "oryn-app"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "accesskit",
  "alacritty_terminal",
@@ -5800,7 +5800,7 @@ dependencies = [
 
 [[package]]
 name = "oryn-core"
-version = "0.0.17"
+version = "0.0.18"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
