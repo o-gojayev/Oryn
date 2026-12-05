@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.18] - 2026-12-05
+
+### Added
+- Custom keyboard shortcuts. Settings has a new Keyboard page that lists every command with its keys. Click the keys of a command and press new ones. If another command uses them, a prompt offers Replace or Cancel. Each changed command has Reset, and Reset All puts every command back. Changes are saved in keymap.json in the data folder and show in the command palette and menus.
+
+### Changed
+- Clearer header and sidebar. The big folder title is gone and the toolbar icons sit in the header in its place, so the file list is taller. Below 1280 px the icons keep their own row. Toolbar buttons look like the buttons on the right, several icons are redrawn, drives get a coloured tile and section titles are larger. Sections are renamed: Pinned folders, Disks, Saved searches and Servers.
+- On macOS, Move to Trash uses the system directly instead of asking Finder, so there is no wait, no sound and no request to control Finder. Put Back knows the exact name each item got in the Trash.
+- Undo and Redo of a batch rename are much faster (4,000 files: 43 s before, 0.3 s now) and run in the background, so the window stays usable.
+- Batch Rename, Keep Both, measuring selected folders, tags after a move, thumbnails and sorting now grow in step with the number of items, so large folders and selections are much faster.
+
+### Fixed
+- Move to another disk keeps tags and the resource fork. If extra data cannot be written, the copy stops and the source stays. Replace Text writes into the same file, so it keeps its tags, hard links and mode, and a file with two names is changed once. If a write fails, the old text is put back. (#331)
+- Work files get a free name that fits the disk. A file of yours named like a work file, such as `.a.txt.oryn-part`, is no longer replaced or deleted by a copy, upload, extract or Replace Text, and copies of files with very long names work. (#325)
+- Skip and Keep Both never replace a file, even one that another program creates at the target name during a copy, move or upload.
+- Extract writes every item or names what is missing. Names that differ only in case, tar hard links and symlinks, zip symlinks and names like `C:x` are handled, and Compress keeps links inside a folder.
+- An archive inside a folder whose name has a dotted capital I now opens, and a real folder named like `photos.zip` is treated as a folder.
+- A file whose name ends like a system error, such as `a (os error 2)`, keeps its whole name in messages.
+
 ## [0.0.17] - 2026-12-04
 
 ### Fixed
