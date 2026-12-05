@@ -448,6 +448,7 @@ impl<'a> CopyEngine<'a> {
             .copy_file_with_progress(src, &staged)
             .map(|_| self.sink.copied(&staged))
             .and_then(|_| self.verify(src, &staged))
+            .and_then(|_| keep_extra_data(src, &staged).map_err(CopyError::from))
             .and_then(|_| {
                 preserve_metadata(meta, &staged);
                 self.place(&staged, dst).map_err(CopyError::from)
@@ -825,6 +826,34 @@ fn clear_read_only(path: &Path) {
 
 #[cfg(not(windows))]
 fn clear_read_only(_path: &Path) {}
+
+#[cfg(unix)]
+fn keep_extra_data(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let names = match xattr::list(src) {
+        Ok(names) => names,
+        Err(error) => return unstorable(error),
+    };
+    for name in names {
+        if let Some(value) = xattr::get(src, &name)? {
+            xattr::set(dst, &name, &value).or_else(unstorable)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn keep_extra_data(_src: &Path, _dst: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn unstorable(error: std::io::Error) -> std::io::Result<()> {
+    use std::io::ErrorKind::{PermissionDenied, Unsupported};
+    match error.kind() {
+        Unsupported | PermissionDenied => Ok(()),
+        _ => Err(error),
+    }
+}
 
 pub(super) fn preserve_metadata(src_meta: &fs::Metadata, dst: &Path) {
     let _ = fs::set_permissions(dst, src_meta.permissions());
@@ -2342,5 +2371,23 @@ mod tests {
             assert_eq!(mode("private"), 0o700);
             assert_eq!(mode("fresh"), 0o750);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_disk_that_cannot_store_extra_data_lets_a_copy_go_on() {
+        use std::io::{Error, ErrorKind};
+        assert!(unstorable(Error::from(ErrorKind::Unsupported)).is_ok());
+        assert!(unstorable(Error::from(ErrorKind::PermissionDenied)).is_ok());
+        let full = unstorable(Error::from(ErrorKind::StorageFull)).unwrap_err();
+        assert_eq!(full.kind(), ErrorKind::StorageFull);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extra_data_that_cannot_be_read_stops_the_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = keep_extra_data(&tmp.path().join("gone"), tmp.path()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
 }
