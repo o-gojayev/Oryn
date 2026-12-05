@@ -3839,6 +3839,7 @@ mod archive_items;
 mod archive_paths;
 mod batch_safe;
 mod batch_undo;
+mod extra_data;
 mod keep_never_replaces;
 mod tags;
 mod tags_follow;

@@ -1,8 +1,12 @@
+use std::collections::HashSet;
 use std::fs;
+use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use regex::{Regex, RegexBuilder};
+
+use crate::services::fs_rename::{entry_id, EntryId};
 
 const MAX_BYTES: u64 = 25 * 1024 * 1024;
 
@@ -133,7 +137,11 @@ pub fn apply(
     let rep = replacement(q);
     let mut changed = 0;
     let mut failed = Vec::new();
+    let mut written = HashSet::new();
     for path in targets {
+        if !identity(path).is_none_or(|id| written.insert(id)) {
+            continue;
+        }
         let Some(text) = read_text(path) else {
             failed.push((path.display().to_string(), "not a text file".into()));
             continue;
@@ -142,25 +150,75 @@ pub fn apply(
         if next == text {
             continue;
         }
-        let tmp = path.with_file_name(format!(
-            ".{}.oryn-replace",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        let res = fs::write(&tmp, next.as_bytes()).and_then(|_| {
-            if let Ok(meta) = fs::metadata(path) {
-                let _ = fs::set_permissions(&tmp, meta.permissions());
-            }
-            fs::rename(&tmp, path)
-        });
-        match res {
+        match write_in_place(path, &text, &next) {
             Ok(()) => changed += 1,
-            Err(e) => {
-                let _ = fs::remove_file(&tmp);
-                failed.push((path.display().to_string(), e.to_string()));
-            }
+            Err(e) => failed.push((path.display().to_string(), e)),
         }
     }
     Ok((changed, failed))
+}
+
+fn identity(path: &Path) -> Option<EntryId> {
+    entry_id(path, &fs::metadata(path).ok()?)
+}
+
+trait TextFile {
+    fn put(&mut self, text: &str) -> io::Result<()>;
+}
+
+impl TextFile for fs::File {
+    fn put(&mut self, text: &str) -> io::Result<()> {
+        self.seek(io::SeekFrom::Start(0))?;
+        self.write_all(text.as_bytes())?;
+        self.set_len(text.len() as u64)
+    }
+}
+
+fn write_in_place(path: &Path, old: &str, new: &str) -> Result<(), String> {
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    rewrite(&mut file, old, new, || {
+        rescue(&std::env::temp_dir(), path, old)
+    })
+}
+
+fn rewrite(
+    file: &mut impl TextFile,
+    old: &str,
+    new: &str,
+    rescue: impl FnOnce() -> io::Result<PathBuf>,
+) -> Result<(), String> {
+    let Err(error) = file.put(new) else {
+        return Ok(());
+    };
+    if file.put(old).is_ok() {
+        return Err(error.to_string());
+    }
+    match rescue() {
+        Ok(saved) => Err(format!(
+            "{error}. The old text is saved in {}",
+            saved.display()
+        )),
+        Err(lost) => Err(format!("{error}. The old text could not be saved: {lost}")),
+    }
+}
+
+fn rescue(dir: &Path, path: &Path, old: &str) -> io::Result<PathBuf> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let short = &name[..name.floor_char_boundary(100)];
+    let saved = dir.join(format!("oryn-{}-{stamp}-{short}", std::process::id()));
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&saved)?.write_all(old.as_bytes())?;
+    Ok(saved)
 }
 
 #[cfg(test)]
@@ -210,5 +268,107 @@ mod tests {
         assert_eq!(fs::read_to_string(&t[0]).unwrap(), "colour colour\n");
         q.find.clear();
         assert!(preview(&q, &AtomicBool::new(false)).is_err());
+    }
+
+    struct FakeFile {
+        fails: usize,
+        text: String,
+    }
+
+    impl TextFile for FakeFile {
+        fn put(&mut self, text: &str) -> io::Result<()> {
+            if self.fails == 0 {
+                self.text = text.into();
+                return Ok(());
+            }
+            self.fails -= 1;
+            self.text = "half".into();
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        }
+    }
+
+    fn fake(fails: usize) -> FakeFile {
+        FakeFile {
+            fails,
+            text: "old".into(),
+        }
+    }
+
+    #[test]
+    fn a_failed_write_puts_the_old_text_back() {
+        let mut file = fake(1);
+        let err = rewrite(&mut file, "old", "new", || unreachable!()).unwrap_err();
+        assert_eq!(file.text, "old");
+        assert!(!err.contains("saved"));
+    }
+
+    #[test]
+    fn when_the_old_text_cannot_go_back_it_is_saved_and_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut file = fake(2);
+        let err = rewrite(&mut file, "old", "new", || {
+            rescue(tmp.path(), Path::new("/x/notes.txt"), "old")
+        })
+        .unwrap_err();
+        let saved = fs::read_dir(tmp.path())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(saved.to_string_lossy().ends_with("notes.txt"));
+        assert_eq!(fs::read_to_string(&saved).unwrap(), "old");
+        assert!(err.contains(&saved.display().to_string()));
+    }
+
+    #[test]
+    fn a_long_name_still_fits_in_the_saved_file_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let long = "\u{1F600}".repeat(62);
+        let saved = rescue(tmp.path(), Path::new(&long), "old").unwrap();
+        assert!(saved.file_name().unwrap().len() < 160);
+        assert_eq!(fs::read_to_string(saved).unwrap(), "old");
+    }
+
+    #[test]
+    fn when_the_old_text_cannot_be_saved_the_error_says_so() {
+        let mut file = fake(2);
+        let err = rewrite(&mut file, "old", "new", || {
+            rescue(Path::new("/no/such/dir"), Path::new("notes.txt"), "old")
+        })
+        .unwrap_err();
+        assert!(err.contains("could not be saved"));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_opened_is_reported() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(write_in_place(&tmp.path().join("gone"), "a", "b").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_names_of_one_file_are_replaced_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (one, two) = (tmp.path().join("one.txt"), tmp.path().join("two.txt"));
+        fs::write(&one, "x").unwrap();
+        fs::hard_link(&one, &two).unwrap();
+        let q = ReplaceQuery {
+            root: tmp.path().to_path_buf(),
+            find: "x".into(),
+            replace: "xx".into(),
+            ..Default::default()
+        };
+        let hits: Vec<_> = preview(&q, &AtomicBool::new(false))
+            .unwrap()
+            .into_iter()
+            .map(|h| h.path)
+            .collect();
+        assert_eq!(hits.len(), 2);
+
+        assert_eq!(apply(&q, &hits).unwrap(), (1, vec![]));
+
+        assert_eq!(fs::read_to_string(&one).unwrap(), "xx");
+        assert_eq!(fs::read_to_string(&two).unwrap(), "xx");
     }
 }
