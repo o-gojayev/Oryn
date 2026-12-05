@@ -30,7 +30,7 @@ fn same(a: &Path, b: &Path) -> bool {
 
 impl Favorites {
     pub fn defaults(home: &Path) -> Self {
-        let mut paths = vec![home.to_path_buf()];
+        let mut paths = Vec::new();
         for sub in ["Desktop", "Documents", "Downloads"] {
             let p = home.join(sub);
             if p.is_dir() {
@@ -97,14 +97,11 @@ mod tests {
     use std::fs;
 
     #[test]
-    fn defaults_list_home_and_existing_folders() {
+    fn defaults_list_existing_folders_but_not_home_which_has_its_own_row() {
         let tmp = tempfile::tempdir().unwrap();
         fs::create_dir(tmp.path().join("Documents")).unwrap();
         let favs = Favorites::defaults(tmp.path());
-        assert_eq!(
-            favs.paths,
-            vec![tmp.path().to_path_buf(), tmp.path().join("Documents")]
-        );
+        assert_eq!(favs.paths, vec![tmp.path().join("Documents")]);
     }
 
     #[test]

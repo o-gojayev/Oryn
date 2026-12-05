@@ -30,6 +30,14 @@ fn two_drives(cx: &mut TestAppContext, ws: &Entity<Workspace>, dir: &Path) {
     cx.update(|cx| ws.update(cx, |w, cx| w.set_volumes_for_test(volumes.into(), cx)));
 }
 
+fn pin(dir: &Path) {
+    oryn_core::favorites::Favorites {
+        paths: vec![dir.to_path_buf()],
+    }
+    .save_to(&data_dir().join("favorites.json"))
+    .unwrap();
+}
+
 fn resize(cx: &mut TestAppContext, window: AnyWindowHandle, height: f32) {
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1000.0), px(height)));
 }
@@ -48,14 +56,15 @@ fn a_small_window_does_not_squeeze_the_sidebar_rows(cx: &mut TestAppContext) {
     let _serial = serial();
     show_every_section_and_button();
     let (tmp, a, b) = dirs();
+    pin(&a);
     let (window, ws) = open(cx, &a, &b);
     two_drives(cx, &ws, tmp.path());
     resize(cx, window, 1400.0);
     let tall = layout(cx, window);
     assert_eq!(tall[0], (0.0, 30.0));
     assert_eq!(tall[1], (30.0, 30.0));
-    assert_eq!(tall[2], (70.0, 28.0));
-    assert_eq!(tall[3], (98.0, 30.0));
+    assert_eq!(tall[2], (74.0, 30.0));
+    assert_eq!(tall[3], (104.0, 30.0));
     resize(cx, window, 420.0);
     assert_eq!(layout(cx, window), tall);
 }

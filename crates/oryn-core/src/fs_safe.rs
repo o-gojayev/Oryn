@@ -129,6 +129,13 @@ impl SafeRoot {
         safe.with_file_name(free_work_name(&name.to_string_lossy(), "oryn-part", taken))
     }
 
+    pub fn hard_link(&self, target: &Path, rel: &Path) -> Result<()> {
+        let (target, rel) = (sanitize_rel(target)?, sanitize_rel(rel)?);
+        self.dir
+            .hard_link(&target, &self.dir, &rel)
+            .with_context(|| format!("Failed to link {} to {}", rel.display(), target.display()))
+    }
+
     pub fn create_file(&self, rel: &Path, unix_mode: Option<u32>) -> Result<File> {
         let rel = sanitize_rel(rel)?;
         if rel.as_os_str().is_empty() {

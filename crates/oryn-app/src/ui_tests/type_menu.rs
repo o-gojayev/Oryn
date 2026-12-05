@@ -24,7 +24,7 @@ fn button_looks_active(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool
     let row = bounds_of(cx, window, "tool-file-types");
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
-        let color = gpui_kit::Background::from(crate::theme::palette(cx).ink(0.1));
+        let color = gpui_kit::Background::from(crate::theme::palette(cx).accent_soft);
         let scale = window.scale_factor();
         window.painted_quads().iter().any(|q| {
             q.background == color

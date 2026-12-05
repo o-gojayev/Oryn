@@ -102,7 +102,7 @@ fn more_looks_active(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
     let button = bounds_of(cx, window, "tool-more");
     cx.update_window(window, |_, w, cx| {
         w.render_frame(cx);
-        let color = gpui_kit::Background::from(crate::theme::palette(cx).ink(0.1));
+        let color = gpui_kit::Background::from(crate::theme::palette(cx).accent_soft);
         let scale = w.scale_factor();
         w.painted_quads().iter().any(|q| {
             q.background == color
@@ -135,4 +135,44 @@ fn the_terminal_button_in_the_header_opens_and_hides_the_terminal(cx: &mut TestA
     assert!(overlays(cx, &ws).contains(&"terminal"));
     click(cx, window, "btn-terminal");
     assert!(!overlays(cx, &ws).contains(&"terminal"));
+}
+
+#[gpui_kit::test]
+fn the_toolbar_takes_the_title_spot_in_a_wide_window_and_its_own_row_in_a_small_one(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, _ws) = open(cx, &a, &b);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(900.0)));
+    cx.run_until_parked();
+    let up = bounds_of(cx, window, "tool-up");
+    let settings = bounds_of(cx, window, "btn-settings");
+    assert_eq!(up.center().y, settings.center().y);
+    assert!(
+        VisualTestContext::from_window(window, cx)
+            .debug_bounds("folder-title")
+            .is_none()
+    );
+
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(560.0)));
+    cx.run_until_parked();
+    let up = bounds_of(cx, window, "tool-up");
+    let settings = bounds_of(cx, window, "btn-settings");
+    assert!(up.top() > settings.bottom(), "{up:?} {settings:?}");
+}
+
+#[gpui_kit::test]
+fn every_header_control_stays_inside_a_1280_window_with_the_sidebar_and_all_buttons(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    show_every_section_and_button();
+    let (_tmp, window, _ws, _chrome) = with_chrome(cx);
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1280.0), px(800.0)));
+    cx.run_until_parked();
+    let close = bounds_of(cx, window, "win-close");
+    assert!(close.right() <= px(1280.0), "{close:?}");
+    let up = bounds_of(cx, window, "tool-up");
+    assert!(up.top() > close.bottom(), "{up:?} {close:?}");
 }
