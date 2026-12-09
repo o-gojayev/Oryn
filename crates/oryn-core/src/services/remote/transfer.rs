@@ -1,7 +1,6 @@
 use anyhow::{anyhow, Result};
 use parking_lot::Mutex;
 use serde_json::json;
-use ssh2::RenameFlags;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
@@ -11,7 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use super::mount;
 use super::ops;
-use super::session::RemoteSession;
+use super::session::{RemoteFile, RemoteSession};
 use crate::batch::BatchReport;
 use crate::clash::{compare, facts_of, whole_secs, Clash, Facts};
 use crate::services::fs_size::path_size;
@@ -199,10 +198,10 @@ pub fn remove(id: &str, paths: &[String]) -> Vec<(String, String)> {
     let mut failed = Vec::new();
     for path in paths {
         let guard = session.lock();
-        let result = match guard.sftp().lstat(Path::new(path)) {
-            Ok(stat) if stat.is_dir() => ops::delete_dir_recursive(&guard, path),
+        let result = match guard.lstat(Path::new(path)) {
+            Ok(stat) if stat.is_dir => ops::delete_dir_recursive(&guard, path),
             Ok(_) => ops::delete_file(&guard, path),
-            Err(err) => Err(err.into()),
+            Err(err) => Err(err),
         };
         if let Err(err) = result {
             failed.push((path.clone(), err.to_string()));
@@ -290,7 +289,7 @@ impl Uploader<'_> {
             }
             step
         } else {
-            let step = self.stream(src, dir, &target)?;
+            let step = self.stream(src, dir, &target, names)?;
             names.insert(target, (false, None));
             match step {
                 Step::Sent => self.sent.files.push(src.to_path_buf()),
@@ -336,27 +335,26 @@ impl Uploader<'_> {
         self.sink.emit(json!({ "type": "skip", "path": name }));
     }
 
-    fn stream(&self, src: &Path, dir: &str, name: &str) -> Result<Step, String> {
+    fn stream(&self, src: &Path, dir: &str, name: &str, names: &Names) -> Result<Step, String> {
         let remote = join(dir, name);
         let mut local = File::open(src).map_err(|e| e.to_string())?;
         let total = local.metadata().map(|m| m.len()).unwrap_or(0);
         let session = self.session.lock();
-        let sftp = session.sftp();
-        let taken = |work: &str| sftp.lstat(Path::new(&join(dir, work))).is_ok();
         let part = join(
             dir,
-            &crate::fs_safe::free_work_name(name, "oryn-part", taken),
+            &crate::fs_safe::free_work_name(name, "oryn-part", |work| names.contains_key(work)),
         );
-        let mut out = sftp.create(Path::new(&part)).map_err(|e| e.to_string())?;
+        let created = session.create(Path::new(&part));
+        let mut out = created.map_err(|e| e.to_string())?;
         let written = self.copy_chunks(&mut local, &mut out, name, total);
-        drop(out);
-        let step = match written {
-            Ok(Step::Sent) if self.policy.never_replaces() => place_new(sftp, &part, &remote),
-            Ok(Step::Sent) => commit(sftp, &part, &remote).map(|()| Step::Sent),
+        let finished = out.finish().map_err(|e| e.to_string());
+        let step = match written.and_then(|step| finished.map(|()| step)) {
+            Ok(Step::Sent) if self.policy.never_replaces() => place_new(&session, &part, &remote),
+            Ok(Step::Sent) => commit(&session, &part, &remote).map(|()| Step::Sent),
             other => other,
         };
         if !matches!(step, Ok(Step::Sent)) {
-            let _ = sftp.unlink(Path::new(&part));
+            let _ = session.unlink(Path::new(&part));
         }
         if matches!(step, Ok(Step::Sent)) {
             self.sink.emit(json!({ "type": "done", "path": name }));
@@ -367,7 +365,7 @@ impl Uploader<'_> {
     fn copy_chunks(
         &self,
         local: &mut File,
-        out: &mut ssh2::File,
+        out: &mut RemoteFile,
         name: &str,
         total: u64,
     ) -> Result<Step, String> {
@@ -406,45 +404,43 @@ impl Uploader<'_> {
     }
 }
 
-fn place_new(sftp: &ssh2::Sftp, part: &str, remote: &str) -> Result<Step, String> {
-    sftp.rename(
-        Path::new(part),
-        Path::new(remote),
-        Some(RenameFlags::empty()),
-    )
-    .map(|()| Step::Sent)
-    .or_else(|e| {
-        sftp.lstat(Path::new(remote))
-            .map(|_| Step::Skipped)
-            .map_err(|_| e.to_string())
-    })
+fn place_new(session: &RemoteSession, part: &str, remote: &str) -> Result<Step, String> {
+    session
+        .rename(Path::new(part), Path::new(remote), false)
+        .map(|()| Step::Sent)
+        .or_else(|e| {
+            session
+                .lstat(Path::new(remote))
+                .map(|_| Step::Skipped)
+                .map_err(|_| e.to_string())
+        })
 }
 
-pub fn commit(sftp: &ssh2::Sftp, part: &str, remote: &str) -> Result<(), String> {
-    let atomic = RenameFlags::OVERWRITE | RenameFlags::ATOMIC | RenameFlags::NATIVE;
-    if sftp
-        .rename(Path::new(part), Path::new(remote), Some(atomic))
+pub fn commit(session: &RemoteSession, part: &str, remote: &str) -> Result<(), String> {
+    if session
+        .rename(Path::new(part), Path::new(remote), true)
         .is_ok()
     {
         return Ok(());
     }
     let backup = format!("{remote}.oryn-old");
-    let had_target = sftp.stat(Path::new(remote)).is_ok();
+    let had_target = session.stat(Path::new(remote)).is_ok();
     if had_target {
-        sftp.rename(Path::new(remote), Path::new(&backup), None)
+        session
+            .rename(Path::new(remote), Path::new(&backup), true)
             .map_err(|e| e.to_string())?;
     }
-    let placed = sftp
-        .rename(Path::new(part), Path::new(remote), None)
+    let placed = session
+        .rename(Path::new(part), Path::new(remote), true)
         .map_err(|e| e.to_string());
     settle(
         had_target,
         placed,
         || {
-            let _ = sftp.unlink(Path::new(&backup));
+            let _ = session.unlink(Path::new(&backup));
         },
         || {
-            let _ = sftp.rename(Path::new(&backup), Path::new(remote), None);
+            let _ = session.rename(Path::new(&backup), Path::new(remote), true);
         },
     )
 }
