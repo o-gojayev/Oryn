@@ -68,6 +68,8 @@ actions!(
         ShowLinkTarget,
         CompressZip,
         ExtractHere,
+        SplitFile,
+        JoinFiles,
         NewFolder,
         NewFolderWithSelection,
         NewFile,

@@ -163,7 +163,7 @@ pub struct Target {
     cut: Option<Vec<PathBuf>>,
 }
 
-fn target_of(dest: Option<&std::path::Path>, sources: &[PathBuf]) -> Target {
+pub(super) fn target_of(dest: Option<&std::path::Path>, sources: &[PathBuf]) -> Target {
     Target {
         cut: None,
         key: job_drive(dest, sources),
@@ -622,7 +622,7 @@ impl Workspace {
         self.notify_active(text, cx);
     }
 
-    fn run_job(
+    pub(super) fn run_job(
         &mut self,
         label: String,
         kind: BatchKind,

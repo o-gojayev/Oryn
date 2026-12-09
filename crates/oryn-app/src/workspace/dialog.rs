@@ -15,6 +15,7 @@ use oryn_core::saved_searches::SavedSearch;
 use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::{mount, transfer};
 use oryn_core::set_date;
+use oryn_core::split_join;
 use oryn_core::tools::launch::{Os, open_with_command, remember, split_command};
 use oryn_core::tools::repo::{DiffLine, LineKind, parse_diff};
 use oryn_core::ui::rename::{numbered_name, validate_name};
@@ -86,6 +87,11 @@ pub enum Dialog {
     },
     SetDate {
         sources: Vec<PathBuf>,
+    },
+    Split {
+        source: PathBuf,
+        dest: PathBuf,
+        len: u64,
     },
     SaveSearch {
         search: SavedSearch,
@@ -250,6 +256,12 @@ impl Dialog {
             Dialog::Mask { selecting: true } => "Select by mask".into(),
             Dialog::Mask { selecting: false } => "Deselect by mask".into(),
             Dialog::SetDate { .. } => "Set Modified Date".into(),
+            Dialog::Split { source, .. } => {
+                format!(
+                    "Split \u{201c}{}\u{201d}",
+                    names(std::slice::from_ref(source))
+                )
+            }
             Dialog::NewFolder { .. } => "New folder".into(),
             Dialog::NewFile { .. } => "New file".into(),
             Dialog::Rename { old, .. } => format!("Rename \u{201c}{old}\u{201d}"),
@@ -324,6 +336,7 @@ impl Dialog {
         match self {
             Dialog::Mask { .. } => "mask",
             Dialog::SetDate { .. } => "set-date",
+            Dialog::Split { .. } => "split",
             Dialog::NewFolder { .. } => "new-folder",
             Dialog::NewFile { .. } => "new-file",
             Dialog::Rename { .. } => "rename",
@@ -356,6 +369,11 @@ impl Dialog {
                 set_date::FORMATS
             ),
             Dialog::SetDate { .. } => format!("Type the date as {}.", set_date::FORMATS),
+            Dialog::Split { dest, len, .. } => format!(
+                "It is {}. The parts and a checksum file go to {}.",
+                fmt_size(Some(*len)),
+                dest.display()
+            ),
             Dialog::NewFolder { .. }
             | Dialog::NewFile { .. }
             | Dialog::Rename { .. }
@@ -475,6 +493,7 @@ impl Dialog {
     fn buttons(&self) -> Vec<(SharedString, Choice, Tone)> {
         match self {
             Dialog::SetDate { .. } => vec![("Set".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::Split { .. } => vec![("Split".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Mask { selecting } => vec![(
                 if *selecting { "Select" } else { "Deselect" }.into(),
                 Choice::Confirm,
@@ -741,6 +760,16 @@ impl Workspace {
                 Ok(time) => self.set_dates(sources, time, window, cx),
                 Err(e) => {
                     self.dialog = Some(Dialog::SetDate { sources });
+                    self.fail(e, cx);
+                }
+            },
+            Dialog::Split { source, dest, len } => match split_join::plan(&source, &dest, &value) {
+                Ok(size) => {
+                    self.close_prompt(window, cx);
+                    self.start_split(source, dest, size, cx);
+                }
+                Err(e) => {
+                    self.dialog = Some(Dialog::Split { source, dest, len });
                     self.fail(e, cx);
                 }
             },
@@ -1346,6 +1375,9 @@ impl Workspace {
                                                     .text_color(p.text_strong),
                                             ),
                                     )
+                                })
+                                .when(matches!(dialog, Dialog::Split { .. }), |d| {
+                                    d.child(self.size_presets(p, cx))
                                 })
                                 .children(self.goto.iter().enumerate().map(|(i, path)| {
                                     let on = self.goto_sel == Some(i);
