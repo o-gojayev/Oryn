@@ -642,3 +642,28 @@ fn a_locked_zip_opened_behind_a_dialog_leaves_that_dialog_alone(cx: &mut TestApp
     navigate_pane(cx, &ws, 1, zip);
     assert_eq!(dialog_kind_of(cx, &ws), Some("unlock"));
 }
+
+#[gpui_kit::test]
+fn a_wrong_password_checked_behind_a_new_dialog_leaves_that_dialog_alone(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = b.join("vault.zip");
+    let password = made_up();
+    locked_zip(&zip, true, &password);
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 1, zip.clone());
+    assert_eq!(dialog_kind_of(cx, &ws), Some("unlock"));
+    type_into_dialog(cx, window, &ws, &format!("{password}x"));
+    cx.update_window(window, |_, w, cx| {
+        w.dispatch_action(Box::new(crate::actions::ConfirmPrompt), cx);
+    })
+    .unwrap();
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+
+    cursor_to(cx, &ws, "notes.txt");
+    cursor_in(cx, &ws, 1, "vault.zip");
+    send(cx, window, crate::actions::RenameItem);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("rename"));
+    assert_eq!(dialog_error(cx, &ws), None);
+    assert_eq!(pane_path(cx, &ws, 1), b);
+}

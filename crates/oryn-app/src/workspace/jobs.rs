@@ -1236,7 +1236,7 @@ impl Workspace {
                         archive,
                         entry: None,
                     };
-                    ws.ask_password(locked, Unlocked::Extract(archives, dir), window, cx)
+                    ws.ask_password(locked, Unlocked::Extract(archives, dir), window, cx);
                 }
                 None => ws.start_batch(
                     BatchKind::Extract,

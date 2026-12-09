@@ -790,10 +790,12 @@ impl Workspace {
         then: Unlocked,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.dialog.is_none() {
+    ) -> bool {
+        let free = self.dialog.is_none();
+        if free {
             self.open_dialog(Dialog::Unlock { locked, then }, "", window, cx);
         }
+        free
     }
 
     fn unlock(
@@ -823,8 +825,9 @@ impl Workspace {
                     Ok(false) => "Wrong password. Try again.".to_string(),
                     Err(e) => e.to_string(),
                 };
-                ws.ask_password(locked, then, window, cx);
-                ws.fail(error, cx);
+                if ws.ask_password(locked, then, window, cx) {
+                    ws.fail(error, cx);
+                }
             });
         })
         .detach();
