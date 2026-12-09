@@ -13,6 +13,7 @@ use oryn_core::recent::{Reason, RecentKind};
 use oryn_core::tools::launch::Os;
 
 use super::Workspace;
+use super::dialog::Unlocked;
 use crate::actions::*;
 use crate::icons::icon;
 use crate::pane::{FilePane, PaneEvent, ViewMode};
@@ -214,6 +215,12 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                     NewFolderWithSelection,
                 ),
                 item("file-archive", "Compress to ZIP", "", CompressZip),
+                item(
+                    "file-lock",
+                    "Compress with Password\u{2026}",
+                    "",
+                    CompressZipWithPassword,
+                ),
             ]);
             if m.archive {
                 v.push(item("package-open", "Extract Here", "", ExtractHere));
@@ -493,6 +500,7 @@ impl Workspace {
         }
         match event {
             PaneEvent::Opened(path) => {
+                self.forget_closed_archives(cx);
                 self.remember_path(path, RecentKind::Folder, Reason::Opened);
                 self.count_open(path.clone());
                 self.visit_folder(path);
@@ -504,6 +512,13 @@ impl Workspace {
                 self.remember_path(path, RecentKind::File, Reason::Opened)
             }
             PaneEvent::OpenTab(path) => self.open_background_tab(path.clone(), window, cx),
+            PaneEvent::Locked(locked, path) => {
+                let then = match locked.entry {
+                    None => Unlocked::Browse(pane.clone(), path.clone()),
+                    Some(_) => Unlocked::Open(pane.clone(), path.clone()),
+                };
+                self.ask_password(locked.clone(), then, window, cx);
+            }
             PaneEvent::Back => self.navigate_history(false, window, cx),
             PaneEvent::Forward => self.navigate_history(true, window, cx),
             PaneEvent::ContextMenu(position, on_item) => {

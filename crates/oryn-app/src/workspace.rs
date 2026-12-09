@@ -103,6 +103,7 @@ pub struct Workspace {
     show_shelf: bool,
     search: Entity<InputState>,
     dialog_input: Entity<InputState>,
+    dialog_repeat: Entity<InputState>,
     dialog: Option<Dialog>,
     dialog_error: Option<SharedString>,
     dialog_focus: FocusHandle,
@@ -117,6 +118,7 @@ pub struct Workspace {
     settings: Settings,
     settings_open: Option<FocusHandle>,
     pub(crate) theme_focus: [FocusHandle; 3],
+    pub(crate) cipher_focus: [FocusHandle; 2],
     pub(crate) row_height_focus: [FocusHandle; 3],
     settings_scroll: crate::scrollbar::Scroll,
     settings_section: oryn_core::settings_sections::Section,
@@ -145,6 +147,7 @@ pub struct Workspace {
     drag_armed: bool,
     hold: Option<Task<()>>,
     quitting: bool,
+    window_handle: AnyWindowHandle,
     #[cfg(test)]
     quit_asked: bool,
 }
@@ -350,6 +353,17 @@ impl Workspace {
             },
         )
         .detach();
+        let dialog_repeat = cx.new(|cx| InputState::new(window, cx).masked(true));
+        cx.subscribe_in(
+            &dialog_repeat,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.confirm_prompt(&ConfirmPrompt, window, cx);
+                }
+            },
+        )
+        .detach();
         let focus = l.read(cx).focus.clone();
         window.focus(&focus, cx);
         let check = settings.check_updates;
@@ -369,9 +383,12 @@ impl Workspace {
         .detach();
         cx.on_app_quit(|this, _| {
             this.flush_window_place();
+            crate::opener::drop_copies(&oryn_core::services::zip_lock::keep_only(&[]));
             async {}
         })
         .detach();
+        cx.background_spawn(async { crate::opener::drop_stale() })
+            .detach();
         cx.on_release(|this, _| this.flush_window_place()).detach();
         let mut this = Self {
             favorites: oryn_core::favorites::Favorites::load(&home_dir()),
@@ -401,6 +418,7 @@ impl Workspace {
             show_shelf: false,
             search,
             dialog_input,
+            dialog_repeat,
             dialog: None,
             dialog_error: None,
             dialog_focus: cx.focus_handle(),
@@ -415,6 +433,7 @@ impl Workspace {
             settings,
             settings_open: None,
             theme_focus: [(); 3].map(|_| cx.focus_handle().tab_stop(true)),
+            cipher_focus: [(); 2].map(|_| cx.focus_handle().tab_stop(true)),
             row_height_focus: [(); 3].map(|_| cx.focus_handle().tab_stop(true)),
             settings_scroll: Default::default(),
             settings_section: oryn_core::settings_sections::Section::Look,
@@ -443,6 +462,7 @@ impl Workspace {
             drag_armed: false,
             hold: None,
             quitting: false,
+            window_handle: window.window_handle(),
             #[cfg(test)]
             quit_asked: false,
         };
@@ -696,6 +716,7 @@ impl Workspace {
             return;
         }
         let pane = self.tabs[side].remove(ix);
+        self.forget_closed_archives(cx);
         let closed = pane.read(cx).closed_snapshot(side as u8, ix);
         self.closed.push(closed);
         self.closed.save();
@@ -2470,6 +2491,7 @@ impl Workspace {
             .on_action(cx.listener(Self::set_date))
             .on_action(cx.listener(Self::show_link_target))
             .on_action(cx.listener(Self::compress_zip))
+            .on_action(cx.listener(Self::compress_zip_with_password))
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::split_file))
             .on_action(cx.listener(Self::join_files))

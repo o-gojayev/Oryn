@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use zeroize::Zeroizing;
+
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -10,10 +12,12 @@ use oryn_core::batch::{self, BatchKind};
 use oryn_core::clash::{self, Clash, Facts, Preview, Side};
 use oryn_core::compare::{CompareFilesIn, compare_files};
 use oryn_core::format::{fmt_size, time_text};
+use oryn_core::job_queue::JobId;
 use oryn_core::plain_error::plain_error;
 use oryn_core::saved_searches::SavedSearch;
 use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::{mount, transfer};
+use oryn_core::services::zip_lock::{self, Cipher, Locked, ZipLock};
 use oryn_core::set_date;
 use oryn_core::split_join;
 use oryn_core::tools::launch::{Os, open_with_command, remember, split_command};
@@ -26,6 +30,7 @@ use oryn_core::undo::Change;
 
 use super::Workspace;
 use crate::actions::*;
+use crate::pane::FilePane;
 use crate::theme::{DANGER, DANGER_HOVER, Palette, black_alpha, hex, with_alpha};
 
 pub enum Dialog {
@@ -119,6 +124,23 @@ pub enum Dialog {
     Quit {
         jobs: usize,
     },
+    ZipPassword {
+        sources: Vec<PathBuf>,
+        dir: PathBuf,
+        cipher: Cipher,
+    },
+    Unlock {
+        locked: Locked,
+        then: Unlocked,
+    },
+}
+
+pub enum Unlocked {
+    Browse(Entity<FilePane>, PathBuf),
+    Open(Entity<FilePane>, PathBuf),
+    Preview(PathBuf),
+    Extract(Vec<PathBuf>, PathBuf),
+    Retry(JobId),
 }
 
 pub struct Conflicts {
@@ -197,6 +219,7 @@ pub enum Choice {
     Browse,
     Recent(usize),
     QuitNow,
+    Lock(Cipher),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -333,6 +356,14 @@ impl Dialog {
                 "Quit with {jobs} unfinished job{}?",
                 if *jobs == 1 { "" } else { "s" }
             ),
+            Dialog::ZipPassword { .. } => "Compress with password".into(),
+            Dialog::Unlock { locked, .. } => format!(
+                "Password for \u{201c}{}\u{201d}",
+                locked
+                    .entry
+                    .clone()
+                    .unwrap_or_else(|| names(std::slice::from_ref(&locked.archive)))
+            ),
         }
     }
 
@@ -363,6 +394,8 @@ impl Dialog {
             Dialog::KeyClash { .. } => "key-clash",
             Dialog::TrashPurge { .. } => "trash-purge",
             Dialog::Quit { .. } => "quit",
+            Dialog::ZipPassword { .. } => "zip-password",
+            Dialog::Unlock { .. } => "unlock",
         }
     }
 
@@ -437,6 +470,10 @@ impl Dialog {
                 split_join::joined_name(first).to_string_lossy(),
                 dest.display()
             ),
+            Dialog::ZipPassword { .. } => "Type the password twice and pick a lock.".into(),
+            Dialog::Unlock { .. } => {
+                "Oryn keeps the password in memory only until you close the archive.".into()
+            }
             Dialog::TrashClash { names, .. } => format!(
                 "{} already exists in the original folder. Your choice applies to all {}.",
                 names_text(names),
@@ -481,6 +518,10 @@ impl Dialog {
             _ if self.buttons().is_empty() => "Close",
             _ => "Cancel",
         }
+    }
+
+    fn secret(&self) -> bool {
+        matches!(self, Dialog::ZipPassword { .. } | Dialog::Unlock { .. })
     }
 
     pub fn has_input(&self) -> bool {
@@ -620,6 +661,10 @@ impl Dialog {
                 .collect(),
             Dialog::SetEditor => vec![("Save".into(), Choice::Confirm, Tone::Primary)],
             Dialog::KeyClash { .. } => vec![("Replace".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::ZipPassword { .. } => {
+                vec![("Compress".into(), Choice::Confirm, Tone::Primary)]
+            }
+            Dialog::Unlock { .. } => vec![("Unlock".into(), Choice::Confirm, Tone::Primary)],
         }
     }
 }
@@ -633,9 +678,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let has_input = dialog.has_input();
+        let secret = dialog.secret();
         self.dialog = Some(dialog);
         self.dialog_error = None;
+        self.dialog_repeat
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.dialog_input.update(cx, |s, cx| {
+            s.set_masked(secret, window, cx);
             s.set_value(value.to_string(), window, cx);
             s.select_all(window, cx);
             if has_input {
@@ -709,16 +758,17 @@ impl Workspace {
     }
 
     pub(super) fn refresh_goto(&mut self, cx: &App) {
+        self.goto_sel = None;
+        if !matches!(self.dialog, Some(Dialog::GoTo)) {
+            return self.goto.clear();
+        }
         let text = self.dialog_input.read(cx).value().to_string();
-        let typing = matches!(self.dialog, Some(Dialog::GoTo))
-            && !super::palette::expand(&text).is_some_and(|p| p.is_dir());
-        self.goto = if typing {
+        self.goto = if super::palette::expand(&text).is_some_and(|p| p.is_dir()) {
+            Vec::new()
+        } else {
             self.frecency
                 .query(&text, oryn_core::recent::now_ms(), GOTO_ROWS)
-        } else {
-            Vec::new()
         };
-        self.goto_sel = None;
     }
 
     fn step_goto(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -729,6 +779,9 @@ impl Workspace {
     }
 
     pub(super) fn close_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.as_ref().is_some_and(Dialog::secret) {
+            self.forget_typed_password(window, cx);
+        }
         self.dialog = None;
         self.goto.clear();
         self.goto_sel = None;
@@ -760,6 +813,73 @@ impl Workspace {
         self.close_prompt(window, cx);
     }
 
+    fn forget_typed_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [&self.dialog_input, &self.dialog_repeat] {
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+    }
+
+    pub(super) fn ask_password(
+        &mut self,
+        locked: Locked,
+        then: Unlocked,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let free = self.dialog.is_none();
+        if free {
+            self.open_dialog(Dialog::Unlock { locked, then }, "", window, cx);
+        }
+        free
+    }
+
+    fn unlock(
+        &mut self,
+        locked: Locked,
+        then: Unlocked,
+        password: Zeroizing<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_prompt(window, cx);
+        let task = cx.background_spawn({
+            let locked = locked.clone();
+            async move {
+                let unlocked = zip_lock::unlocks(&locked, &password);
+                (unlocked, password)
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let (unlocked, password) = task.await;
+            let _ = this.update_in(cx, |ws, window, cx| {
+                let error = match unlocked {
+                    Ok(true) => {
+                        zip_lock::remember(&locked.archive, &password);
+                        return ws.unlocked(then, window, cx);
+                    }
+                    Ok(false) => "Wrong password. Try again.".to_string(),
+                    Err(e) => e.to_string(),
+                };
+                if ws.ask_password(locked, then, window, cx) {
+                    ws.fail(error, cx);
+                } else {
+                    ws.notify_active(error, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn unlocked(&mut self, then: Unlocked, window: &mut Window, cx: &mut Context<Self>) {
+        match then {
+            Unlocked::Browse(pane, path) => pane.update(cx, |p, cx| p.navigate(path, cx)),
+            Unlocked::Open(pane, path) => pane.update(cx, |p, cx| p.open_file(path, cx)),
+            Unlocked::Preview(path) => self.preview(path, window, cx),
+            Unlocked::Extract(archives, dir) => self.extract_archives(archives, dir, window, cx),
+            Unlocked::Retry(id) => self.retry_failed(id, cx),
+        }
+    }
+
     fn fail(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text: SharedString = text.into();
         self.dialog_error = Some(plain_error(&text).into());
@@ -770,8 +890,58 @@ impl Workspace {
         let Some(dialog) = self.dialog.take() else {
             return;
         };
-        let value = self.dialog_input.read(cx).value().trim().to_string();
+        let typed = Zeroizing::new(self.dialog_input.read(cx).value().to_string());
+        let value = if dialog.secret() {
+            String::new()
+        } else {
+            typed.trim().to_string()
+        };
         match dialog {
+            Dialog::Unlock { locked, then } if typed.is_empty() => {
+                self.dialog = Some(Dialog::Unlock { locked, then });
+                self.fail("Type the password.", cx);
+            }
+            Dialog::Unlock { locked, then } => {
+                self.forget_typed_password(window, cx);
+                self.unlock(locked, then, typed, window, cx);
+            }
+            Dialog::ZipPassword {
+                sources,
+                dir,
+                cipher,
+            } => {
+                if let Choice::Lock(cipher) = choice {
+                    self.dialog = Some(Dialog::ZipPassword {
+                        sources,
+                        dir,
+                        cipher,
+                    });
+                    return cx.notify();
+                }
+                let repeat = self.dialog_repeat.read(cx).value();
+                let refusal = if typed.is_empty() {
+                    Some("Type a password.")
+                } else if typed.as_str() != repeat.as_ref() {
+                    Some("The passwords don't match.")
+                } else {
+                    None
+                };
+                if let Some(refusal) = refusal {
+                    self.dialog = Some(Dialog::ZipPassword {
+                        sources,
+                        dir,
+                        cipher,
+                    });
+                    return self.fail(refusal, cx);
+                }
+                self.forget_typed_password(window, cx);
+                self.close_prompt(window, cx);
+                let lock = ZipLock {
+                    cipher,
+                    password: typed,
+                };
+                self.compress_locked(sources, dir, lock, cx);
+            }
             Dialog::SetDate { sources } => match set_date::parse_local(&value) {
                 Ok(time) => self.set_dates(sources, time, window, cx),
                 Err(e) => {
@@ -963,7 +1133,11 @@ impl Workspace {
                         }
                         return;
                     }
-                    Choice::Confirm | Choice::Browse | Choice::Recent(_) | Choice::QuitNow => {
+                    Choice::Confirm
+                    | Choice::Browse
+                    | Choice::Recent(_)
+                    | Choice::QuitNow
+                    | Choice::Lock(_) => {
                         let clashes = match mount::parse(&dest) {
                             Some((id, remote)) => match transfer::clashes(&id, &remote, &sources) {
                                 Ok(clashes) => clashes,
@@ -1375,34 +1549,26 @@ impl Workspace {
                                 )
                                 .when_some(found, |d, found| d.child(clash_body(found, p)))
                                 .when(dialog.has_input(), |d| {
-                                    d.child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .h(px(34.0))
-                                            .px(px(12.0))
-                                            .rounded(px(8.0))
-                                            .bg(p.ink(0.1))
-                                            .border_1()
-                                            .border_color(p.accent)
-                                            .shadow(vec![BoxShadow {
-                                                color: with_alpha(p.accent, 0.28),
-                                                offset: point(px(0.0), px(0.0)),
-                                                blur_radius: px(0.0),
-                                                spread_radius: px(3.0),
-                                                inset: false,
-                                            }])
-                                            .child(
-                                                Input::new(&self.dialog_input)
-                                                    .appearance(false)
-                                                    .text_size(px(13.0))
-                                                    .text_color(p.text_strong),
-                                            ),
-                                    )
+                                    let input = Input::new(&self.dialog_input);
+                                    d.child(input_box(
+                                        if dialog.secret() {
+                                            input.aria_label("Password")
+                                        } else {
+                                            input
+                                        },
+                                        p,
+                                    ))
                                 })
                                 .when(matches!(dialog, Dialog::Split { .. }), |d| {
                                     d.child(self.size_presets(p, cx))
                                 })
+                                .when_some(
+                                    match dialog {
+                                        Dialog::ZipPassword { cipher, .. } => Some(*cipher),
+                                        _ => None,
+                                    },
+                                    |d, cipher| d.child(self.lock_fields(cipher, p, cx)),
+                                )
                                 .children(self.goto.iter().enumerate().map(|(i, path)| {
                                     let on = self.goto_sel == Some(i);
                                     let name = path
@@ -1491,6 +1657,112 @@ impl Workspace {
                 .into_any_element(),
         )
     }
+}
+
+impl Workspace {
+    fn pick_cipher(&mut self, cipher: Cipher, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.cipher_focus[cipher as usize], cx);
+        self.choose(Choice::Lock(cipher), window, cx);
+    }
+
+    fn lock_fields(&self, cipher: Cipher, p: &Palette, cx: &mut Context<Self>) -> Div {
+        let choice = |id: &'static str, label: &'static str, value: Cipher| {
+            let on = cipher == value;
+            let focus = self.cipher_focus[value as usize].clone().tab_stop(on);
+            div()
+                .id(id)
+                .debug_selector(move || id.to_string())
+                .role(Role::RadioButton)
+                .aria_label(label)
+                .aria_selected(on)
+                .track_focus(&focus)
+                .flex_1()
+                .flex()
+                .justify_center()
+                .py(px(5.0))
+                .rounded(px(6.0))
+                .text_size(px(12.5))
+                .cursor_pointer()
+                .text_color(if on { p.on_accent } else { p.text })
+                .when(on, |d| d.bg(p.accent))
+                .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
+                .on_click(cx.listener(move |this, _, w, cx| this.pick_cipher(value, w, cx)))
+                .child(label)
+        };
+        let aes = choice("cipher-aes", "AES-256", Cipher::Aes256);
+        let weak = choice("cipher-zipcrypto", "ZipCrypto", Cipher::ZipCrypto);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .mt(px(10.0))
+            .child(input_box(
+                Input::new(&self.dialog_repeat).aria_label("Repeat password"),
+                p,
+            ))
+            .child(
+                div()
+                    .id("zip-cipher")
+                    .key_context("CipherGroup")
+                    .on_action(cx.listener(|this, _: &PickCipherBefore, w, cx| {
+                        this.pick_cipher(Cipher::Aes256, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PickCipherAfter, w, cx| {
+                        this.pick_cipher(Cipher::ZipCrypto, w, cx)
+                    }))
+                    .role(Role::RadioGroup)
+                    .aria_label("Lock")
+                    .flex()
+                    .gap(px(4.0))
+                    .p(px(3.0))
+                    .rounded(px(8.0))
+                    .bg(p.ink(0.05))
+                    .child(aes)
+                    .child(weak),
+            )
+            .child(
+                div()
+                    .debug_selector(|| "cipher-hint".to_string())
+                    .text_size(px(12.0))
+                    .line_height(px(17.0))
+                    .text_color(p.text_muted)
+                    .child(cipher_hint(cipher)),
+            )
+    }
+}
+
+pub(super) fn cipher_hint(cipher: Cipher) -> &'static str {
+    match cipher {
+        Cipher::Aes256 => {
+            "Strong. Windows and macOS can't open it with their built-in tools, so use 7-Zip, Oryn or a similar app. File names stay visible without the password."
+        }
+        Cipher::ZipCrypto => "Weak: it opens almost anywhere, but it is easy to break.",
+    }
+}
+
+fn input_box(input: Input, p: &Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(px(34.0))
+        .px(px(12.0))
+        .rounded(px(8.0))
+        .bg(p.ink(0.1))
+        .border_1()
+        .border_color(p.accent)
+        .shadow(vec![BoxShadow {
+            color: with_alpha(p.accent, 0.28),
+            offset: point(px(0.0), px(0.0)),
+            blur_radius: px(0.0),
+            spread_radius: px(3.0),
+            inset: false,
+        }])
+        .child(
+            input
+                .appearance(false)
+                .text_size(px(13.0))
+                .text_color(p.text_strong),
+        )
 }
 
 pub(super) fn virtual_dir(path: &std::path::Path) -> bool {
