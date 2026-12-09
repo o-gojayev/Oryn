@@ -92,10 +92,11 @@ fn drop_older(root: &Path, before: std::time::SystemTime) {
 
 #[cfg(unix)]
 fn private_root(path: &Path) -> Option<()> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let _ = private_dir(path);
     let meta = std::fs::symlink_metadata(path).ok()?;
-    (meta.is_dir() && meta.permissions().mode() & 0o077 == 0).then_some(())
+    let mine = meta.uid() == unsafe { libc::geteuid() };
+    (mine && meta.is_dir() && meta.permissions().mode() & 0o077 == 0).then_some(())
 }
 
 #[cfg(unix)]

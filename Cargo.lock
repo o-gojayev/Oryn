@@ -5861,6 +5861,7 @@ dependencies = [
  "futures",
  "gpui-kit",
  "image",
+ "libc",
  "open",
  "oryn-core",
  "parking_lot",
