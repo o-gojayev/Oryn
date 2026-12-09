@@ -865,7 +865,8 @@ mod tests {
             &Progress::default(),
         );
         assert_eq!(text(&report), "Couldn't join \u{201c}data.bin\u{201d}.");
-        assert_eq!(sizes(&back), "data.bin=64");
+        assert!(back.join("data.bin").is_dir());
+        assert_eq!(fs::read_dir(&back).unwrap().count(), 1);
     }
 
     #[test]
@@ -881,6 +882,7 @@ mod tests {
         assert_eq!(sizes(&back), "");
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_name_with_a_line_break_gets_an_escaped_checksum_line_and_joins() {
         let tmp = tempfile::tempdir().unwrap();
