@@ -1,6 +1,6 @@
 use super::*;
 use crate::tools::checksum::ChecksumTool;
-use oryn_core::tools::checksum::Status;
+use oryn_core::tools::checksum::{Algo, Status};
 
 const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
 
@@ -108,7 +108,7 @@ fn a_checksum_list_marks_missing_files_folders_and_paths_that_leave_its_folder(
 }
 
 #[gpui_kit::test]
-fn a_list_without_checksums_says_so(cx: &mut TestAppContext) {
+fn a_file_that_only_looks_like_a_list_is_hashed_instead(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("CHECKSUMS"), "hello\n").unwrap();
@@ -116,8 +116,88 @@ fn a_list_without_checksums_says_so(cx: &mut TestAppContext) {
     cursor_to(cx, &ws, "CHECKSUMS");
     let tool = checksums(cx, window, &ws);
     assert!(statuses(cx, &tool).is_empty());
+    assert_eq!(
+        cx.update(|cx| tool.read(cx).list_error()),
+        Some("CHECKSUMS lists no checksums".to_string())
+    );
     assert!(shown(cx, window, "checksum-list-error"));
+    let outcomes = cx.update(|cx| tool.read(cx).outcomes());
+    assert!(matches!(outcomes[0].1, Some(Ok(_))));
     assert!(!shown(cx, window, "checksum-summary"));
+}
+
+#[gpui_kit::test]
+fn a_name_that_ends_in_sums_is_just_hashed(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("possums.jpg"), "abc").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "possums.jpg");
+    let tool = checksums(cx, window, &ws);
+    let outcomes = cx.update(|cx| tool.read(cx).outcomes());
+    assert_eq!(outcomes[0].1, Some(Ok(ABC.to_string())));
+    assert!(cx.update(|cx| tool.read(cx).list_error()).is_none());
+    assert!(shown(cx, window, "checksum-create"));
+}
+
+#[gpui_kit::test]
+fn md5_and_sha1_are_hashed_only_when_picked_or_pasted(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    let tool = checksums(cx, window, &ws);
+    let hashed = |cx: &mut TestAppContext| cx.update(|cx| tool.read(cx).hashed());
+    assert_eq!(hashed(cx), [Algo::Sha256, Algo::Sha512, Algo::Blake3]);
+    click(cx, window, "checksum-algo-md5");
+    settle(cx, &tool);
+    assert_eq!(
+        hashed(cx),
+        [Algo::Sha256, Algo::Sha512, Algo::Blake3, Algo::Md5]
+    );
+    click(cx, window, "checksum-algo-sha256");
+    click(cx, window, "checksum-field");
+    VisualTestContext::from_window(window, cx)
+        .simulate_input("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d");
+    settle(cx, &tool);
+    assert_eq!(
+        hashed(cx),
+        [Algo::Sha256, Algo::Sha512, Algo::Blake3, Algo::Sha1]
+    );
+    assert!(shown(cx, window, "checksum-verdict"));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn links_out_of_the_folder_and_pipes_are_flagged_without_hanging(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(b.join("secret"), "abc").unwrap();
+    std::os::unix::fs::symlink(b.join("secret"), a.join("secret")).unwrap();
+    std::os::unix::fs::symlink("/dev/zero", a.join("zero")).unwrap();
+    let made = std::process::Command::new("mkfifo")
+        .arg(a.join("pipe"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    std::fs::write(
+        a.join("SHA256SUMS"),
+        format!("{ABC}  secret\n{ABC}  zero\n{ABC}  pipe\n"),
+    )
+    .unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "SHA256SUMS");
+    let tool = checksums(cx, window, &ws);
+    let got: Vec<Status> = statuses(cx, &tool).into_iter().map(|(_, s)| s).collect();
+    assert_eq!(
+        got,
+        [
+            Status::Invalid,
+            Status::Invalid,
+            Status::Unreadable("Not a file".into())
+        ]
+    );
+    assert!(shown(cx, window, "checksum-check-2"));
 }
 
 #[gpui_kit::test]
