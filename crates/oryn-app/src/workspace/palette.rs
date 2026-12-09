@@ -807,6 +807,14 @@ impl Workspace {
     }
 }
 
+pub(super) fn label_of(key: &str) -> String {
+    COMMANDS
+        .iter()
+        .find(|c| (c.3)().name() == key)
+        .map_or(key, |c| c.1)
+        .to_string()
+}
+
 fn command_keys(ix: usize, cx: &App) -> String {
     let (_, _, keys, make) = COMMANDS[ix];
     crate::keys::hint(

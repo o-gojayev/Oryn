@@ -124,7 +124,7 @@ pub struct Workspace {
     settings_section: oryn_core::settings_sections::Section,
     settings_search: Option<Entity<InputState>>,
     settings_rows: Vec<FocusHandle>,
-    key_recording: Option<usize>,
+    key_recording: Option<String>,
     key_intercept: Option<Subscription>,
     tool: Option<tool_sheet::ToolHost>,
     quick: Option<(Entity<crate::quick_view::QuickView>, Subscription)>,

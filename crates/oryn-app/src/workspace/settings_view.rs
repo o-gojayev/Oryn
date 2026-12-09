@@ -235,7 +235,7 @@ fn selector(section: Section) -> &'static str {
 
 struct Control {
     section: Section,
-    title: &'static str,
+    title: SharedString,
     words: &'static str,
     el: AnyElement,
 }
@@ -567,7 +567,7 @@ fn visible_body(
     let mut cards: Vec<(Section, Vec<AnyElement>)> = Vec::new();
     for control in controls {
         let visible = if searching {
-            matches(query, &[control.title, control.words])
+            matches(query, &[&control.title, control.words])
         } else {
             control.section == section
         };

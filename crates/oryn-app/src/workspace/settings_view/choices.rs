@@ -79,7 +79,7 @@ pub(super) fn theme_control(ws: &Workspace, p: &Palette, cx: &mut Context<Worksp
     });
     Control {
         section: Section::Look,
-        title: "Theme",
+        title: "Theme".into(),
         words: "Light Dark System colour theme follows the computer",
         el: div()
             .flex()
@@ -157,7 +157,7 @@ pub(super) fn accent_control(p: &Palette, cx: &mut Context<Workspace>) -> Contro
     });
     Control {
         section: Section::Look,
-        title: "Accent color",
+        title: "Accent color".into(),
         words: "Selection, folders and buttons. Pick a colour theme tray.",
         el: div()
             .flex()
@@ -205,7 +205,7 @@ pub(super) fn row_height_control(
     });
     Control {
         section: Section::Look,
-        title: "Row height",
+        title: "Row height".into(),
         words: "How close the rows of a list are. Compact Normal Roomy",
         el: div()
             .flex()
@@ -256,7 +256,7 @@ pub(super) fn view_control(ws: &Workspace, p: &Palette, cx: &mut Context<Workspa
     });
     Control {
         section: Section::Files,
-        title: "View",
+        title: "View".into(),
         words: "List Grid Columns how a folder opens",
         el: div()
             .flex()
@@ -296,7 +296,7 @@ pub(super) fn scale_control(ws: &Workspace, p: &Palette, cx: &mut Context<Worksp
     });
     Control {
         section: Section::Look,
-        title: "Interface scale",
+        title: "Interface scale".into(),
         words: "Zoom the whole interface from 80% to 150%",
         el: div()
             .flex()
@@ -336,7 +336,7 @@ pub(super) fn folders_control(ws: &Workspace, p: &Palette, cx: &mut Context<Work
     });
     Control {
         section: Section::Files,
-        title: "Folders on top",
+        title: "Folders on top".into(),
         words: "Keep folders above files when sorting. Except by date mixes them when sorting by date modified.",
         el: div()
             .flex()
@@ -411,7 +411,7 @@ pub(super) fn spring_delay_control(
         );
     Control {
         section: Section::Files,
-        title: DELAY_TITLE,
+        title: DELAY_TITLE.into(),
         words: "Short Normal Long 0.4 0.7 1.2 seconds",
         el: group.into_any_element(),
     }
