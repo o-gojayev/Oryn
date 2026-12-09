@@ -41,7 +41,7 @@ enum Link {
     Ftp(Mutex<RustlsFtpStream>),
 }
 
-type FtpTransfer = TransferStream<<RustlsConnector as TlsConnector>::Stream>;
+type FtpTransfer = ftp::Paced<TransferStream<<RustlsConnector as TlsConnector>::Stream>>;
 
 /// An FTP file reads the server's transfer reply at end of file, so a transfer the server failed
 /// errors before the caller treats the bytes as complete. Finish it before the next session call.
@@ -55,7 +55,7 @@ impl RemoteFile {
         self.flush()?;
         match self {
             RemoteFile::Sftp(_) => Ok(()),
-            RemoteFile::Ftp(slot) => Ok(slot.map_or(Ok(()), FtpTransfer::finish)?),
+            RemoteFile::Ftp(slot) => Ok(slot.map_or(Ok(()), |s| s.into_inner().finish())?),
         }
     }
 }
@@ -67,7 +67,7 @@ impl Read for RemoteFile {
             RemoteFile::Ftp(slot) => {
                 let n = slot.as_mut().map_or(Ok(0), |stream| stream.read(buf))?;
                 if n == 0 && !buf.is_empty() {
-                    let done = slot.take().map_or(Ok(()), FtpTransfer::finish);
+                    let done = slot.take().map_or(Ok(()), |s| s.into_inner().finish());
                     done.map_err(std::io::Error::other)?;
                 }
                 Ok(n)
@@ -251,18 +251,18 @@ impl RemoteSession {
     pub fn open(&self, path: &Path) -> Result<RemoteFile> {
         match &self.link {
             Link::Sftp { sftp, .. } => Ok(RemoteFile::Sftp(sftp.open(path)?)),
-            Link::Ftp(ftp) => Ok(RemoteFile::Ftp(Some(
+            Link::Ftp(ftp) => Ok(RemoteFile::Ftp(Some(ftp::Paced::new(
                 ftp.lock().retr_as_stream(ftp::text(path))?,
-            ))),
+            )))),
         }
     }
 
     pub fn create(&self, path: &Path) -> Result<RemoteFile> {
         match &self.link {
             Link::Sftp { sftp, .. } => Ok(RemoteFile::Sftp(sftp.create(path)?)),
-            Link::Ftp(ftp) => Ok(RemoteFile::Ftp(Some(
+            Link::Ftp(ftp) => Ok(RemoteFile::Ftp(Some(ftp::Paced::new(
                 ftp.lock().put_with_stream(ftp::text(path))?,
-            ))),
+            )))),
         }
     }
 

@@ -287,6 +287,10 @@ fn list_err(session: &RemoteSession) -> String {
 }
 
 fn scripted_ftp(listing: &'static str) -> u16 {
+    scripted_ftp_dripping(listing, std::time::Duration::ZERO)
+}
+
+fn scripted_ftp_dripping(payload: &'static str, gap: std::time::Duration) -> u16 {
     use std::io::{BufRead, BufReader, Write};
     let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = control.local_addr().unwrap().port();
@@ -297,7 +301,7 @@ fn scripted_ftp(listing: &'static str) -> u16 {
         let data_port = data.local_addr().unwrap().port();
         out.write_all(b"220 ready\r\n").unwrap();
         for line in BufReader::new(socket).lines() {
-            let line = line.unwrap();
+            let Ok(line) = line else { break };
             let reply = match line.split(' ').next().unwrap() {
                 "USER" => "331 password please\r\n".to_string(),
                 "PASS" => "230 logged in\r\n".into(),
@@ -307,16 +311,27 @@ fn scripted_ftp(listing: &'static str) -> u16 {
                     data_port >> 8,
                     data_port & 255
                 ),
-                "LIST" => {
+                "LIST" | "RETR" => {
                     out.write_all(b"150 here it comes\r\n").unwrap();
                     let (mut sent, _) = data.accept().unwrap();
-                    sent.write_all(listing.as_bytes()).unwrap();
+                    let whole = if gap.is_zero() { payload.len() } else { 1 };
+                    let delivered = payload.as_bytes().chunks(whole).all(|part| {
+                        std::thread::sleep(gap);
+                        sent.write_all(part).is_ok()
+                    });
                     drop(sent);
-                    "226 done\r\n".into()
+                    if delivered {
+                        "226 done\r\n"
+                    } else {
+                        "426 broken off\r\n"
+                    }
+                    .into()
                 }
                 _ => "502 not here\r\n".into(),
             };
-            out.write_all(reply.as_bytes()).unwrap();
+            if out.write_all(reply.as_bytes()).is_err() {
+                break;
+            }
         }
     });
     port
@@ -497,4 +512,67 @@ fn a_backslash_in_an_uploaded_name_keeps_the_file_in_its_folder() {
         b"mine"
     );
     assert!(!server.served.join("victim.txt").exists());
+}
+
+#[test]
+fn a_server_that_trickles_bytes_is_stopped() {
+    let slow = "-rw-r--r-- 1 owner group 12 Nov 22 2025 hello.txt\r\n";
+    let gap = std::time::Duration::from_millis(40);
+    test_support::set_timeout(std::time::Duration::from_millis(300));
+    let session =
+        RemoteSession::connect(&scripted_profile(scripted_ftp_dripping(slow, gap))).unwrap();
+    let started = std::time::Instant::now();
+    let err = list_err(&session);
+    assert!(err.contains("stopped the transfer"), "{err}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+
+    let root = tempfile::tempdir().unwrap();
+    let session =
+        RemoteSession::connect(&scripted_profile(scripted_ftp_dripping(slow, gap))).unwrap();
+    let local = root.path().join("hello.txt");
+    std::fs::write(&local, b"old copy").unwrap();
+    let err = format!(
+        "{:#}",
+        ops::download_file(&session, "/hello.txt", &local).unwrap_err()
+    );
+    assert!(err.contains("stopped the transfer"), "{err}");
+    assert_eq!(std::fs::read(&local).unwrap(), b"old copy");
+    assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_transfer_dropped_early_leaves_the_session_working() {
+    use std::io::{Read, Write};
+    let root = tempfile::tempdir().unwrap();
+    let server = test_support::start(root.path(), false);
+    fixture(&server.served);
+    std::fs::write(server.served.join("big.bin"), vec![7u8; 8 << 20]).unwrap();
+    let session = RemoteSession::connect(&server.profile).unwrap();
+
+    let mut download = session.open(Path::new("/big.bin")).unwrap();
+    let mut head = [0u8; 16];
+    download.read_exact(&mut head).unwrap();
+    drop(download);
+    assert_eq!(names(&session, "/nested"), vec!["deep"]);
+
+    let mut upload = session.create(Path::new("/half.bin")).unwrap();
+    upload.write_all(b"half").unwrap();
+    drop(upload);
+    assert_eq!(names(&session, "/nested"), vec!["deep"]);
+    assert_eq!(session.stat(Path::new("/hello.txt")).unwrap().size, Some(9));
+}
+
+#[cfg(unix)]
+#[test]
+fn probing_a_link_keeps_the_working_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let server = test_support::start(root.path(), false);
+    fixture(&server.served);
+    std::os::unix::fs::symlink("nested/deep", server.served.join("deep-link")).unwrap();
+    std::os::unix::fs::symlink("hello.txt", server.served.join("file-link")).unwrap();
+    let session = RemoteSession::connect(&server.profile).unwrap();
+    assert!(session.stat(Path::new("/deep-link")).unwrap().is_dir);
+    assert_eq!(names(&session, "nested"), vec!["deep"]);
+    assert!(!session.stat(Path::new("/file-link")).unwrap().is_dir);
+    assert_eq!(names(&session, "nested"), vec!["deep"]);
 }

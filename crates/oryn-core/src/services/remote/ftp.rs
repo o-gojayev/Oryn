@@ -1,9 +1,9 @@
 use anyhow::{anyhow, bail, Context, Result};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use suppaftp::list::{File, ListParser};
 use suppaftp::rustls::{ClientConfig, RootCertStore};
 use suppaftp::types::FileType;
@@ -18,6 +18,7 @@ pub mod test_support;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LIST_LINES: usize = 200_000;
 const MAX_LIST_BYTES: u64 = 64 << 20;
+const MIN_BYTES_PER_WINDOW: u64 = 4096;
 
 fn io_timeout() -> Duration {
     #[cfg(feature = "test-support")]
@@ -44,6 +45,66 @@ fn socket(addr: SocketAddr, timeout: Duration) -> std::io::Result<TcpStream> {
 
 fn data_socket(addr: SocketAddr, timeout: Duration) -> FtpResult<TcpStream> {
     socket(addr, timeout).map_err(FtpError::ConnectionError)
+}
+
+/// The socket timeout only bounds one read or write, so a server that sends a byte now and then
+/// would hold a transfer forever. Each timeout window must move some bytes, or the transfer stops.
+pub struct Paced<S> {
+    inner: S,
+    window: Duration,
+    started: Instant,
+    moved: u64,
+}
+
+impl<S> Paced<S> {
+    pub fn new(inner: S) -> Self {
+        Self {
+            inner,
+            window: io_timeout(),
+            started: Instant::now(),
+            moved: 0,
+        }
+    }
+
+    pub fn into_inner(self) -> S {
+        self.inner
+    }
+
+    fn count(&mut self, n: usize) -> std::io::Result<usize> {
+        self.moved += n as u64;
+        if n > 0 && self.started.elapsed() >= self.window {
+            if self.moved < MIN_BYTES_PER_WINDOW {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!(
+                        "The server moved under {MIN_BYTES_PER_WINDOW} bytes in {} s, so Oryn stopped the transfer",
+                        self.window.as_secs_f32()
+                    ),
+                ));
+            }
+            self.started = Instant::now();
+            self.moved = 0;
+        }
+        Ok(n)
+    }
+}
+
+impl<S: Read> Read for Paced<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.count(n)
+    }
+}
+
+impl<S: Write> Write for Paced<S> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.count(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 pub fn connect(profile: &RemoteProfile) -> Result<RustlsFtpStream> {
@@ -136,7 +197,9 @@ fn list_lines(stream: &mut RustlsFtpStream, dir: &Path) -> Result<Vec<String>> {
     let (_, mut data) =
         stream.custom_data_command(command, &[Status::AboutToSend, Status::AlreadyOpen])?;
     let mut raw = Vec::new();
-    (&mut data).take(max_bytes + 1).read_to_end(&mut raw)?;
+    Paced::new(&mut data)
+        .take(max_bytes + 1)
+        .read_to_end(&mut raw)?;
     if raw.len() as u64 > max_bytes {
         bail!(
             "The server sent a listing of {} over {} MiB, so Oryn stopped reading it",
@@ -185,13 +248,23 @@ pub fn stat(stream: &mut RustlsFtpStream, path: &Path, follow: bool) -> Result<R
         .map(|(_, stat)| stat)
         .ok_or_else(|| anyhow!("No such file on the server: {}", text(path)))?;
     if follow && found.link {
-        let is_dir = stream.cwd(text(path)).is_ok();
         return Ok(RemoteStat {
-            is_dir,
+            is_dir: opens_as_folder(stream, path)?,
             ..RemoteStat::default()
         });
     }
     Ok(found)
+}
+
+/// FTP cannot ask where a link points, so this enters it and goes back to the folder it was in,
+/// which later relative paths depend on.
+fn opens_as_folder(stream: &mut RustlsFtpStream, path: &Path) -> Result<bool> {
+    let back = stream.pwd()?;
+    let entered = stream.cwd(text(path)).is_ok();
+    if entered {
+        stream.cwd(back)?;
+    }
+    Ok(entered)
 }
 
 /// FTP has no rename that refuses to replace, so the target is checked first. A file created
@@ -263,6 +336,29 @@ mod tests {
         assert!(entry(dir, "lrwxrwxrwx 1 owner group 1 Nov 22 2025 a -> b -> c").is_none());
         let (path, _) = entry(dir, "-rw-r--r-- 1 owner group 1 Nov 22 2025 a -> b").unwrap();
         assert_eq!(path.file_name().unwrap(), "a -> b");
+    }
+
+    fn paced<S>(inner: S) -> Paced<S> {
+        Paced {
+            window: Duration::ZERO,
+            ..Paced::new(inner)
+        }
+    }
+
+    #[test]
+    fn a_window_that_moves_enough_bytes_starts_the_next_one() {
+        let mut reader = paced(&[1u8; 8192][..]);
+        let mut buf = [0u8; 8192];
+        assert_eq!(reader.read(&mut buf).unwrap(), 8192);
+        assert_eq!(reader.moved, 0);
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
+
+        let mut writer = paced(Vec::new());
+        writer.write_all(&[2u8; 4096]).unwrap();
+        writer.flush().unwrap();
+        let err = writer.write(b"x").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert_eq!(writer.into_inner().len(), 4097);
     }
 
     #[cfg(windows)]
