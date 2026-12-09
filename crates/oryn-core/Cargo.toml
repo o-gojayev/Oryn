@@ -8,7 +8,7 @@ repository.workspace = true
 [dependencies]
 anyhow.workspace = true
 base64 = "0.23"
-blake3 = { version = "1", features = ["rayon"] }
+blake3 = "1"
 cap-std = "4.0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 diffy = "0.5"

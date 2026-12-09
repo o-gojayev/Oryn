@@ -1429,6 +1429,19 @@ mod tests {
     }
 
     #[test]
+    fn the_largest_limit_and_the_largest_chunk_neither_overflow_nor_stall() {
+        let p = Progress::default();
+        p.set_limit(u32::MAX);
+        let quick = Instant::now();
+        p.throttle(64 << 20);
+        assert!(quick.elapsed() < Duration::from_millis(50));
+        let start = Instant::now();
+        let mut bucket = Bucket::new(1 << 20, start);
+        let wait = bucket.take(u64::MAX, start);
+        assert!(wait > Duration::from_secs(1 << 40));
+    }
+
+    #[test]
     fn cancel_cuts_a_speed_limit_wait_short() {
         let p = Arc::new(Progress::default());
         p.set_limit(1);
@@ -1817,14 +1830,12 @@ mod tests {
         );
     }
 
-    fn flip_a_byte_after_copy(p: &Progress, name: &'static str) {
-        p.on_copied(move |dst| {
-            if name_of(dst).contains(name) {
-                let mut bytes = fs::read(dst).unwrap();
-                let middle = bytes.len() / 2;
-                bytes[middle] ^= 1;
-                fs::write(dst, bytes).unwrap();
-            }
+    fn flip_a_byte_after_copy(p: &Progress) {
+        p.on_copied(|dst| {
+            let mut bytes = fs::read(dst).unwrap();
+            let middle = bytes.len() / 2;
+            bytes[middle] ^= 1;
+            fs::write(dst, bytes).unwrap();
         });
     }
 
@@ -1840,7 +1851,7 @@ mod tests {
         let (_tmp, src, dst, _) = one_big_file();
         let p = Progress::default();
         p.set_verify(true);
-        flip_a_byte_after_copy(&p, "big.bin");
+        flip_a_byte_after_copy(&p);
         let report = run(
             BatchKind::Copy,
             &[src.join("folder")],
@@ -1854,12 +1865,31 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_verify_leaves_the_old_target_in_place() {
+        let (_tmp, src, dst, _) = one_big_file();
+        fs::write(dst.join("folder/big.bin"), "old").unwrap();
+        let p = Progress::default();
+        p.set_verify(true);
+        flip_a_byte_after_copy(&p);
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &p,
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(fs::read(dst.join("folder/big.bin")).unwrap(), b"old");
+        assert_eq!(fs::read_dir(dst.join("folder")).unwrap().count(), 1);
+    }
+
+    #[test]
     fn a_move_with_one_flipped_byte_keeps_the_source() {
         let (_tmp, src, dst, body) = one_big_file();
         fs::write(dst.join("folder/keep.txt"), "keep").unwrap();
         let p = Progress::default();
         p.set_verify(true);
-        flip_a_byte_after_copy(&p, "big.bin");
+        flip_a_byte_after_copy(&p);
         let report = run(
             BatchKind::Move,
             &[src.join("folder")],
