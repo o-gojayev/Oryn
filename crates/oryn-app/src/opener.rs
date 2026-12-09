@@ -49,13 +49,15 @@ pub fn is_temp_copy(path: &Path) -> bool {
 
 pub fn temp_copy(source: &Path) -> Option<PathBuf> {
     let name = source.file_name()?;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = temp_root();
-    private_dir(&dir)?;
+    private_root(&dir)?;
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or_default();
-    let sub = dir.join(stamp.to_string());
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let sub = dir.join(format!("{stamp}-{next}"));
     private_dir(&sub)?;
     COPIES.lock().push((source.to_path_buf(), sub.clone()));
     Some(sub.join(name))
@@ -89,18 +91,27 @@ fn drop_older(root: &Path, before: std::time::SystemTime) {
 }
 
 #[cfg(unix)]
+fn private_root(path: &Path) -> Option<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = private_dir(path);
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    (meta.is_dir() && meta.permissions().mode() & 0o077 == 0).then_some(())
+}
+
+#[cfg(unix)]
 fn private_dir(path: &Path) -> Option<()> {
     use std::os::unix::fs::DirBuilderExt;
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)
-        .ok()
+    std::fs::DirBuilder::new().mode(0o700).create(path).ok()
+}
+
+#[cfg(not(unix))]
+fn private_root(path: &Path) -> Option<()> {
+    std::fs::create_dir_all(path).ok()
 }
 
 #[cfg(not(unix))]
 fn private_dir(path: &Path) -> Option<()> {
-    std::fs::create_dir_all(path).ok()
+    std::fs::create_dir(path).ok()
 }
 
 #[cfg(test)]
@@ -119,5 +130,25 @@ mod tests {
         super::drop_older(tmp.path(), SystemTime::now() + Duration::from_secs(60));
         assert!(!tmp.path().join("1").exists());
         super::drop_older(&tmp.path().join("gone"), SystemTime::now());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copies_land_only_in_a_folder_no_one_else_can_reach() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("root");
+        assert!(super::private_root(&root).is_some());
+        let mode = std::fs::metadata(&root).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(super::private_dir(&root.join("one")).is_some());
+        assert!(super::private_dir(&root.join("one")).is_none());
+
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(super::private_root(&root).is_none());
+        let link = tmp.path().join("link");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        assert!(super::private_root(&link).is_none());
     }
 }
