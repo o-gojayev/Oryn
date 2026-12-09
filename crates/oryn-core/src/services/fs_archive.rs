@@ -1771,11 +1771,11 @@ mod tests {
         let file = tmp.path().join("a.txt");
         fs::write(&file, b"a").unwrap();
         let zip_path = tmp.path().join("a.zip");
-        let made = compress_zip_locked(
-            &[file],
-            &zip_path,
-            Some(&lock(Cipher::ZipCrypto, &String::new())),
-        );
+        let empty = ZipLock {
+            cipher: Cipher::ZipCrypto,
+            password: String::new().into(),
+        };
+        let made = compress_zip_locked(&[file], &zip_path, Some(&empty));
         assert!(made.is_err());
         assert!(!zip_path.exists());
     }
