@@ -45,12 +45,14 @@ pub enum Dialog {
         kind: BatchKind,
         sources: Vec<PathBuf>,
         conflicts: Option<Conflicts>,
+        verify: bool,
     },
     TransferRename {
         kind: BatchKind,
         sources: Vec<PathBuf>,
         dest: PathBuf,
         source: PathBuf,
+        verify: bool,
     },
     Download {
         kind: BatchKind,
@@ -178,6 +180,7 @@ pub enum UpdateStage {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Confirm,
+    Verify,
     Overwrite,
     KeepBoth,
     Rename,
@@ -526,16 +529,23 @@ impl Dialog {
                 Choice::Confirm,
                 Tone::Primary,
             )],
-            Dialog::Transfer { kind, .. } => vec![(
-                if *kind == BatchKind::Copy {
+            Dialog::Transfer { kind, verify, .. } => {
+                let verb = if *kind == BatchKind::Copy {
                     "Copy"
                 } else {
                     "Move"
+                };
+                let mut buttons = Vec::new();
+                if !*verify {
+                    buttons.push((
+                        format!("{verb} and verify").into(),
+                        Choice::Verify,
+                        Tone::Plain,
+                    ));
                 }
-                .into(),
-                Choice::Confirm,
-                Tone::Primary,
-            )],
+                buttons.push((verb.into(), Choice::Confirm, Tone::Primary));
+                buttons
+            }
             Dialog::Download { .. } => vec![("Download".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Delete {
                 permanent: false, ..
@@ -657,6 +667,7 @@ impl Workspace {
             kind,
             sources,
             conflicts: None,
+            verify: self.settings.verify_copies,
         };
         self.open_dialog(dialog, &dest, window, cx);
         if dropped {
@@ -841,7 +852,9 @@ impl Workspace {
                 kind,
                 sources,
                 conflicts,
+                verify,
             } => {
+                let verify = verify || choice == Choice::Verify;
                 let rename_source =
                     conflicts
                         .as_ref()
@@ -864,6 +877,7 @@ impl Workspace {
                         kind,
                         sources,
                         conflicts: None,
+                        verify,
                     });
                     return self.fail("That folder doesn't exist.", cx);
                 }
@@ -872,6 +886,7 @@ impl Workspace {
                         kind,
                         sources,
                         conflicts: None,
+                        verify,
                     });
                     return self.fail("Pick a different folder, or use Duplicate.", cx);
                 }
@@ -892,6 +907,7 @@ impl Workspace {
                             kind,
                             sources,
                             conflicts,
+                            verify,
                         });
                         cx.notify();
                         return;
@@ -908,6 +924,7 @@ impl Workspace {
                                 sources,
                                 dest,
                                 source,
+                                verify,
                             },
                             &suggestion,
                             window,
@@ -918,7 +935,11 @@ impl Workspace {
                         }
                         return;
                     }
-                    Choice::Confirm | Choice::Browse | Choice::Recent(_) | Choice::QuitNow => {
+                    Choice::Confirm
+                    | Choice::Verify
+                    | Choice::Browse
+                    | Choice::Recent(_)
+                    | Choice::QuitNow => {
                         let clashes = match mount::parse(&dest) {
                             Some((id, remote)) => match transfer::clashes(&id, &remote, &sources) {
                                 Ok(clashes) => clashes,
@@ -927,6 +948,7 @@ impl Workspace {
                                         kind,
                                         sources,
                                         conflicts: None,
+                                        verify,
                                     });
                                     return self.fail(e.to_string(), cx);
                                 }
@@ -939,6 +961,7 @@ impl Workspace {
                                 kind,
                                 sources,
                                 conflicts: Some(found),
+                                verify,
                             });
                             window.focus(&self.dialog_focus, cx);
                             cx.notify();
@@ -948,13 +971,14 @@ impl Workspace {
                     }
                 };
                 self.close_prompt(window, cx);
-                self.start_batch(kind, sources, Some(dest), policy, cx);
+                self.start_batch_renamed(kind, sources, Some(dest), policy, Vec::new(), verify, cx);
             }
             Dialog::TransferRename {
                 kind,
                 sources,
                 dest,
                 source,
+                verify,
             } => match validate_name(&value) {
                 Err(e) => {
                     self.dialog = Some(Dialog::TransferRename {
@@ -962,6 +986,7 @@ impl Workspace {
                         sources,
                         dest,
                         source,
+                        verify,
                     });
                     self.fail(e, cx);
                 }
@@ -972,6 +997,7 @@ impl Workspace {
                         sources,
                         dest,
                         source,
+                        verify,
                     });
                     self.fail(taken, cx);
                 }
@@ -984,6 +1010,7 @@ impl Workspace {
                         Some(dest),
                         OverwritePolicy::Skip,
                         renames,
+                        verify,
                         cx,
                     );
                 }

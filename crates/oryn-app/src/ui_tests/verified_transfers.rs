@@ -7,6 +7,119 @@ fn open_copy_move_settings(cx: &mut TestAppContext, window: AnyWindowHandle) {
     click(cx, window, "section-copy-move");
 }
 
+fn mismatch_only(cx: &mut TestAppContext, ws: &Entity<Workspace>) {
+    let lines = failed_lines(cx, ws).expect("the mismatch is reported");
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].ends_with("the copy does not match the original"),
+        "{lines:?}"
+    );
+}
+
+#[gpui_kit::test]
+fn copy_and_verify_in_the_dialog_checks_that_job_and_its_retry_only(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    tree_of(&a, "tree", &["x.txt", "y.txt"]);
+    let (window, ws) = open(cx, &a, &b);
+
+    let release = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "tree");
+    send(cx, window, crate::actions::CopyToOther);
+    click(cx, window, "dialog-Copy and verify");
+    corrupt_next_copy(cx, &ws, "y.txt");
+    release.send(()).unwrap();
+    cx.run_until_parked();
+
+    mismatch_only(cx, &ws);
+    assert_eq!(
+        std::fs::read_to_string(b.join("tree/x.txt")).unwrap(),
+        "contents of x.txt"
+    );
+    assert!(!b.join("tree/y.txt").exists());
+
+    let release = crate::workspace::hold_next_job();
+    click(cx, window, "job-retry");
+    corrupt_next_copy(cx, &ws, "y.txt");
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    mismatch_only(cx, &ws);
+    click(cx, window, "job-retry");
+    cx.run_until_parked();
+    assert_eq!(failed_lines(cx, &ws), None);
+    assert_eq!(
+        std::fs::read_to_string(b.join("tree/y.txt")).unwrap(),
+        "contents of y.txt"
+    );
+
+    let release = crate::workspace::hold_next_job();
+    click(cx, window, "row-notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    click(cx, window, "dialog-Copy");
+    corrupt_next_copy(cx, &ws, "notes.txt");
+    release.send(()).unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(failed_lines(cx, &ws), None);
+    assert_eq!(
+        std::fs::read_to_string(b.join("notes.txt")).unwrap(),
+        "corrupted"
+    );
+}
+
+#[gpui_kit::test]
+fn the_verify_button_is_left_out_when_every_copy_is_verified(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::MoveToOther);
+    bounds_of(cx, window, "dialog-Move and verify");
+    send(cx, window, crate::actions::CancelPrompt);
+
+    open_copy_move_settings(cx, window);
+    click(cx, window, "settings-verify");
+    click(cx, window, "btn-settings-done");
+    send(cx, window, crate::actions::MoveToOther);
+    bounds_of(cx, window, "dialog-Move");
+    let mut v = VisualTestContext::from_window(window, cx);
+    assert!(v.debug_bounds("dialog-Move and verify").is_none());
+}
+
+#[gpui_kit::test]
+fn a_verified_move_keeps_the_source_of_a_bad_copy_after_the_replace_choice(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    tree_of(&a, "tree", &["x.txt", "y.txt"]);
+    tree_of(&b, "tree", &["old.txt"]);
+    let (window, ws) = open(cx, &a, &b);
+
+    let release = crate::workspace::hold_next_job();
+    cursor_to(cx, &ws, "tree");
+    send(cx, window, crate::actions::MoveToOther);
+    click(cx, window, "dialog-Move and verify");
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_kind()), Some("transfer"));
+    click(cx, window, "dialog-Replace");
+    corrupt_next_copy(cx, &ws, "y.txt");
+    release.send(()).unwrap();
+    cx.run_until_parked();
+
+    mismatch_only(cx, &ws);
+    assert_eq!(
+        std::fs::read_to_string(a.join("tree/y.txt")).unwrap(),
+        "contents of y.txt"
+    );
+    assert!(!a.join("tree/x.txt").exists());
+    assert_eq!(
+        std::fs::read_to_string(b.join("tree/x.txt")).unwrap(),
+        "contents of x.txt"
+    );
+    assert!(!b.join("tree/y.txt").exists());
+    assert!(b.join("tree/old.txt").exists());
+}
+
 #[gpui_kit::test]
 fn a_speed_limit_from_settings_slows_the_next_job(cx: &mut TestAppContext) {
     let _serial = serial();
