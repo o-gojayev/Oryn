@@ -5549,6 +5549,7 @@ mod zip_junk;
 mod zip_modes;
 
 mod batch_flat;
+mod checksum_files;
 mod default_view;
 mod failed_open_history;
 mod palette_path;
