@@ -2,6 +2,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc};
 
 use md5::Md5;
 use sha1::Sha1;
@@ -69,11 +70,8 @@ impl Algo {
 }
 
 pub fn is_list(name: &str) -> bool {
-    let stem = Path::new(name)
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    Algo::from_name(name).is_some() || stem.ends_with("sums")
+    let lower = name.to_ascii_lowercase();
+    Algo::from_name(name).is_some() || lower == "checksums" || lower == "checksums.txt"
 }
 
 enum State {
@@ -127,28 +125,41 @@ pub fn hash_file(
     cancel: &AtomicBool,
 ) -> io::Result<Option<Sums>> {
     let mut file = File::open(path)?;
-    let mut states: Vec<State> = algos.iter().map(|a| State::new(*a)).collect();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Ok(None);
+    std::thread::scope(|scope| {
+        let mut senders = Vec::new();
+        let mut workers = Vec::new();
+        for &algo in algos {
+            let (tx, rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(4);
+            senders.push(tx);
+            workers.push(scope.spawn(move || {
+                let mut state = State::new(algo);
+                for chunk in rx {
+                    state.update(&chunk);
+                }
+                (algo, state.finish())
+            }));
         }
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            let mut buf = vec![0u8; 1 << 20];
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            buf.truncate(n);
+            let chunk = Arc::new(buf);
+            for tx in &senders {
+                let _ = tx.send(chunk.clone());
+            }
+            done.fetch_add(n as u64, Ordering::Relaxed);
         }
-        for state in &mut states {
-            state.update(&buf[..n]);
-        }
-        done.fetch_add(n as u64, Ordering::Relaxed);
-    }
-    Ok(Some(
-        algos
-            .iter()
-            .copied()
-            .zip(states.into_iter().map(State::finish))
-            .collect(),
-    ))
+        drop(senders);
+        let sums: Option<Sums> = workers.into_iter().map(|w| w.join().ok()).collect();
+        let stopped = io::Error::other("Hashing stopped unexpectedly");
+        sums.map(Some).ok_or(stopped)
+    })
 }
 
 pub fn matches(sums: &[(Algo, String)], expected: &str) -> Option<&'static str> {
@@ -163,7 +174,7 @@ pub fn matches(sums: &[(Algo, String)], expected: &str) -> Option<&'static str> 
     )
 }
 
-fn not_downloaded(path: &Path) -> bool {
+pub fn not_downloaded(path: &Path) -> bool {
     listing_state(path) == CloudState::Placeholder
 }
 
@@ -241,7 +252,9 @@ pub fn create_list(
         .create_new(true)
         .open(out)
         .map_err(exists)?;
-    file.write_all(text.as_bytes())?;
+    let written = file.write_all(text.as_bytes());
+    let _ = written.is_err().then(|| std::fs::remove_file(out));
+    written?;
     Ok(files.len())
 }
 
@@ -292,29 +305,48 @@ fn parse_line(line: &str) -> Listed {
     })
 }
 
-pub fn parse_list(file_name: &str, text: &str) -> (Option<Algo>, Vec<Listed>) {
+pub fn parse_list(file_name: &str, text: &str) -> (Vec<Algo>, Vec<Listed>) {
     let lines: Vec<Listed> = text
         .lines()
         .filter(|l| !l.trim().is_empty())
         .map(parse_line)
         .collect();
-    let by_len = || {
-        let len = lines.iter().find_map(|l| l.hex.as_ref())?.len();
-        Algo::ALL.into_iter().find(|a| a.hex_len() == len)
+    let algos = match Algo::from_name(file_name) {
+        Some(algo) => vec![algo],
+        None => {
+            let len = lines
+                .iter()
+                .find_map(|l| l.hex.as_ref())
+                .map_or(0, String::len);
+            Algo::ALL
+                .into_iter()
+                .filter(|a| a.hex_len() == len)
+                .collect()
+        }
     };
-    let algo = Algo::from_name(file_name).or_else(by_len);
-    (algo, lines)
+    (algos, lines)
 }
 
-pub fn read_list(path: &Path) -> io::Result<(Algo, Vec<Listed>)> {
-    let text = std::fs::read_to_string(path)?;
+pub const LIST_CAP: u64 = 64 << 20;
+
+pub fn read_list(path: &Path) -> io::Result<(Vec<Algo>, Vec<Listed>)> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut text = String::new();
+    File::open(path)?
+        .take(LIST_CAP + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > LIST_CAP {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("{name} is too large for a checksum list"),
+        ));
+    }
     match parse_list(&name, &text) {
-        (Some(algo), lines) => Ok((algo, lines)),
-        (None, _) => Err(io::Error::new(
+        (algos, _) if algos.is_empty() => Err(io::Error::new(
             ErrorKind::InvalidData,
             format!("{name} lists no checksums"),
         )),
+        read => Ok(read),
     }
 }
 
@@ -350,12 +382,52 @@ pub fn check(
     if not_downloaded(&path) {
         return Some(Status::Unreadable("Not downloaded".to_string()));
     }
-    match hash_file(&path, &[algo], done, cancel) {
+    let real = match path.canonicalize() {
+        Ok(real) => real,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Some(Status::Missing),
+        Err(e) => return Some(Status::Unreadable(e.to_string())),
+    };
+    if !base.canonicalize().is_ok_and(|root| real.starts_with(root)) {
+        return Some(Status::Invalid);
+    }
+    if !real.is_file() {
+        return Some(Status::Unreadable("Not a file".to_string()));
+    }
+    match hash_file(&real, &[algo], done, cancel) {
         Ok(Some(sums)) if sums[0].1 == *hex => Some(Status::Ok),
         Ok(Some(_)) => Some(Status::Failed),
         Ok(None) => None,
-        Err(e) if e.kind() == ErrorKind::NotFound => Some(Status::Missing),
         Err(e) => Some(Status::Unreadable(e.to_string())),
+    }
+}
+
+pub fn check_list(
+    base: &Path,
+    algos: &[Algo],
+    lines: &[Listed],
+    done: &AtomicU64,
+    cancel: &AtomicBool,
+    mut each: impl FnMut(Algo, Status),
+) {
+    let Some((&first, mut others)) = algos.split_first() else {
+        return;
+    };
+    let mut algo = first;
+    for line in lines {
+        let Some(mut status) = check(base, line, algo, done, cancel) else {
+            break;
+        };
+        if status == Status::Failed {
+            let ok = |a: &&Algo| check(base, line, **a, done, cancel) == Some(Status::Ok);
+            if let Some(&other) = others.iter().find(ok) {
+                algo = other;
+                status = Status::Ok;
+            }
+        }
+        if matches!(status, Status::Ok | Status::Failed) {
+            others = &[];
+        }
+        each(algo, status);
     }
 }
 
@@ -468,7 +540,16 @@ mod tests {
         assert!(is_list("photos.sha1"));
         assert!(is_list("CHECKSUMS"));
         assert!(is_list("checksums.txt"));
-        assert!(!is_list("notes.txt"));
+        assert!(is_list("B3SUMS") && is_list("md5sums"));
+        for not_a_list in [
+            "notes.txt",
+            "possums.jpg",
+            "checksums.zip",
+            "Sums.xlsx",
+            "SUMS",
+        ] {
+            assert!(!is_list(not_a_list), "{not_a_list}");
+        }
         assert!(Algo::Md5.not_secure() && Algo::Sha1.not_secure());
         assert!(!Algo::Sha256.not_secure() && !Algo::Blake3.not_secure());
     }
@@ -502,16 +583,27 @@ mod tests {
         )
     }
 
+    fn verify_with(list: &Path) -> (Vec<Algo>, Vec<(String, Option<Status>)>) {
+        let (algos, lines) = read_list(list).unwrap();
+        let mut got = Vec::new();
+        check_list(
+            list.parent().unwrap(),
+            &algos,
+            &lines,
+            &AtomicU64::new(0),
+            &AtomicBool::new(false),
+            |a, s| got.push((a, s)),
+        );
+        let used = got.iter().map(|(a, _)| *a).collect();
+        let names = lines.iter().map(|l| l.name.clone());
+        (
+            used,
+            names.zip(got.into_iter().map(|(_, s)| Some(s))).collect(),
+        )
+    }
+
     fn verify(list: &Path) -> Vec<(String, Option<Status>)> {
-        let (algo, lines) = read_list(list).unwrap();
-        let base = list.parent().unwrap();
-        lines
-            .iter()
-            .map(|l| {
-                let status = check(base, l, algo, &AtomicU64::new(0), &AtomicBool::new(false));
-                (l.name.clone(), status)
-            })
-            .collect()
+        verify_with(list).1
     }
 
     #[test]
@@ -602,15 +694,15 @@ mod tests {
     #[test]
     fn the_algorithm_comes_from_the_name_or_the_hash_length() {
         let md5 = "900150983cd24fb0d6963f7d28e17f72  a\n";
-        assert_eq!(parse_list("CHECKSUMS", md5).0, Some(Algo::Md5));
-        assert_eq!(parse_list("x.sha1", md5).0, Some(Algo::Sha1));
+        assert_eq!(parse_list("CHECKSUMS", md5).0, [Algo::Md5]);
+        assert_eq!(parse_list("x.sha1", md5).0, [Algo::Sha1]);
         let sha256 = format!("junk\n\n{}  a\r\n", "0".repeat(64));
-        let (algo, lines) = parse_list("CHECKSUMS", &sha256);
-        assert_eq!(algo, Some(Algo::Sha256));
+        let (algos, lines) = parse_list("CHECKSUMS", &sha256);
+        assert_eq!(algos, [Algo::Sha256, Algo::Blake3]);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1].name, "a");
-        assert_eq!(parse_list("CHECKSUMS", "abc  a\n").0, None);
-        assert_eq!(parse_list("CHECKSUMS", "").0, None);
+        assert!(parse_list("CHECKSUMS", "abc  a\n").0.is_empty());
+        assert!(parse_list("CHECKSUMS", "").0.is_empty());
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("CHECKSUMS"), "junk\n").unwrap();
         let err = read_list(&tmp.path().join("CHECKSUMS")).unwrap_err();
@@ -645,7 +737,7 @@ mod tests {
                 Some(Status::Missing)
             ]
         );
-        assert!(matches!(got[3], Some(Status::Unreadable(_))));
+        assert_eq!(got[3], Some(Status::Unreadable("Not a file".into())));
         assert!(
             got[4..].iter().all(|s| *s == Some(Status::Invalid)),
             "{got:?}"
@@ -724,5 +816,142 @@ mod tests {
         let err = create(&shut, &[shut.join("a")], Algo::Sha256).unwrap_err();
         std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    fn write_list(dir: &Path, name: &str, lines: &[(&str, &str)]) -> PathBuf {
+        let text: String = lines.iter().map(|(h, n)| list_line(h, n)).collect();
+        std::fs::write(dir.join(name), text).unwrap();
+        dir.join(name)
+    }
+
+    const ABC_SHA256: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const ABC_B3: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
+
+    #[test]
+    fn a_neutral_list_of_blake3_sums_is_checked_with_blake3() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a"), "abc").unwrap();
+        std::fs::write(tmp.path().join("b"), "abd").unwrap();
+        let list = write_list(
+            tmp.path(),
+            "CHECKSUMS",
+            &[(ABC_B3, "gone"), (ABC_B3, "a"), (ABC_B3, "b")],
+        );
+        let (used, got) = verify_with(&list);
+        assert_eq!(used, [Algo::Sha256, Algo::Blake3, Algo::Blake3]);
+        let got: Vec<_> = got.into_iter().map(|(_, s)| s.unwrap()).collect();
+        assert_eq!(got, [Status::Missing, Status::Ok, Status::Failed]);
+    }
+
+    #[test]
+    fn a_changed_first_file_keeps_a_sha256_list_on_sha256() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a"), "abd").unwrap();
+        std::fs::write(tmp.path().join("b"), "abc").unwrap();
+        let list = write_list(
+            tmp.path(),
+            "checksums.txt",
+            &[(ABC_SHA256, "a"), (ABC_B3, "b")],
+        );
+        let (used, got) = verify_with(&list);
+        assert_eq!(used, [Algo::Sha256, Algo::Sha256]);
+        let got: Vec<_> = got.into_iter().map(|(_, s)| s.unwrap()).collect();
+        assert_eq!(got, [Status::Failed, Status::Failed]);
+    }
+
+    #[test]
+    fn checking_a_list_stops_on_cancel_and_needs_an_algorithm() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a"), "abc").unwrap();
+        let lines = [parse_line(&format!("{ABC_SHA256}  a"))];
+        let mut seen = 0;
+        let mut count = |_, _| seen += 1;
+        let done = AtomicU64::new(0);
+        let (go, stop) = (AtomicBool::new(false), AtomicBool::new(true));
+        check_list(tmp.path(), &[Algo::Sha256], &lines, &done, &go, &mut count);
+        check_list(
+            tmp.path(),
+            &[Algo::Sha256],
+            &lines,
+            &done,
+            &stop,
+            &mut count,
+        );
+        check_list(tmp.path(), &[], &lines, &done, &go, &mut count);
+        assert_eq!(seen, 1);
+    }
+
+    #[test]
+    fn a_huge_list_is_not_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("big.sha256");
+        File::create(&p).unwrap().set_len(LIST_CAP + 1).unwrap();
+        let err = read_list(&p).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "big.sha256 is too large for a checksum list"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_that_leave_the_folder_are_invalid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("set");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a"), "abc").unwrap();
+        std::fs::write(tmp.path().join("outside"), "abc").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("outside"), dir.join("out")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", dir.join("zero")).unwrap();
+        std::os::unix::fs::symlink("a", dir.join("in")).unwrap();
+        let list = write_list(
+            &dir,
+            "SHA256SUMS",
+            &[
+                (ABC_SHA256, "out"),
+                (ABC_SHA256, "zero"),
+                (ABC_SHA256, "in"),
+            ],
+        );
+        let got: Vec<_> = verify(&list).into_iter().map(|(_, s)| s.unwrap()).collect();
+        assert_eq!(got, [Status::Invalid, Status::Invalid, Status::Ok]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_and_locked_entries_are_unreadable_without_waiting() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = std::ffi::CString::new(tmp.path().join("pipe").to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        std::fs::create_dir(tmp.path().join("shut")).unwrap();
+        std::fs::write(tmp.path().join("shut/a"), "abc").unwrap();
+        std::fs::write(tmp.path().join("locked"), "abc").unwrap();
+        let mode = |p: &str, m: u32| {
+            let perms = std::fs::Permissions::from_mode(m);
+            std::fs::set_permissions(tmp.path().join(p), perms).unwrap();
+        };
+        mode("shut", 0o000);
+        mode("locked", 0o000);
+        let list = write_list(
+            tmp.path(),
+            "SHA256SUMS",
+            &[
+                (ABC_SHA256, "pipe"),
+                (ABC_SHA256, "shut/a"),
+                (ABC_SHA256, "locked"),
+            ],
+        );
+        let got: Vec<_> = verify(&list).into_iter().map(|(_, s)| s.unwrap()).collect();
+        mode("shut", 0o755);
+        assert_eq!(got[0], Status::Unreadable("Not a file".into()));
+        assert!(
+            matches!(&got[1], Status::Unreadable(e) if e.contains("ermission")),
+            "{got:?}"
+        );
+        assert!(
+            matches!(&got[2], Status::Unreadable(e) if e.contains("ermission")),
+            "{got:?}"
+        );
     }
 }
