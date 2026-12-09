@@ -541,13 +541,16 @@ fn settings_controls(ws: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -
         choices::scale_control(ws, p, cx),
         choices::folders_control(ws, p, cx),
     ];
-    let mut group = Some(choices::spring_delay_control(ws, p, cx));
+    let mut spring = Some(choices::spring_delay_control(ws, p, cx));
+    let mut speed = Some(choices::speed_limit_control(ws, p, cx));
     for entry in TOGGLES {
-        let spring = matches!(entry.0, Toggle::Spring);
+        let after = match entry.0 {
+            Toggle::Spring => spring.take(),
+            Toggle::VerifyCopies => speed.take(),
+            _ => None,
+        };
         controls.push(toggles::toggle_control(ws, p, cx, entry));
-        if spring {
-            controls.extend(group.take());
-        }
+        controls.extend(after);
     }
     controls.push(toggles::editor_control(ws, p, cx));
     controls.extend(shortcuts::shortcut_controls(ws, p, cx));

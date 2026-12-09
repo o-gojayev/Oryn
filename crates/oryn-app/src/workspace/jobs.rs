@@ -684,6 +684,7 @@ impl Workspace {
         }
         let progress = Arc::new(Progress::default());
         progress.set_verify(self.settings.verify_copies);
+        progress.set_limit(self.settings.speed_limit);
         self.jobs.push(Job {
             id,
             text: job_text(&label, &target),

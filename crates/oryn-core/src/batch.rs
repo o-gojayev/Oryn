@@ -74,6 +74,29 @@ pub fn time_left(remaining: u64, speed: u64) -> Option<Duration> {
     Some(Duration::from_secs(remaining.div_ceil(speed)))
 }
 
+struct Bucket {
+    rate: f64,
+    tokens: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    fn new(bytes_per_sec: u64, now: Instant) -> Self {
+        Self {
+            rate: bytes_per_sec as f64,
+            tokens: 0.0,
+            last: now,
+        }
+    }
+
+    fn take(&mut self, bytes: u64, now: Instant) -> Duration {
+        let refill = now.saturating_duration_since(self.last).as_secs_f64() * self.rate;
+        self.tokens = (self.tokens + refill).min(self.rate) - bytes as f64;
+        self.last = now;
+        Duration::from_secs_f64((-self.tokens).max(0.0) / self.rate)
+    }
+}
+
 struct Gate {
     started: Instant,
     paused_at: Option<Instant>,
@@ -105,6 +128,7 @@ pub struct Progress {
     gate: Mutex<Gate>,
     resumed: Condvar,
     copied_hook: Mutex<Option<CopiedHook>>,
+    bucket: Mutex<Option<Bucket>>,
 }
 
 impl Default for Progress {
@@ -127,6 +151,7 @@ impl Default for Progress {
             }),
             resumed: Condvar::new(),
             copied_hook: Mutex::new(None),
+            bucket: Mutex::new(None),
         }
     }
 }
@@ -184,6 +209,11 @@ impl Progress {
 
     pub fn set_verify(&self, on: bool) {
         self.verify.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_limit(&self, mb_per_sec: u32) {
+        *self.bucket.lock() = (mb_per_sec > 0)
+            .then(|| Bucket::new(u64::from(mb_per_sec) * 1024 * 1024, Instant::now()));
     }
 
     pub fn is_verifying(&self) -> bool {
@@ -257,6 +287,21 @@ impl ProgressSink for Progress {
     fn copied(&self, dst: &Path) {
         if let Some(hook) = &*self.copied_hook.lock() {
             hook(dst);
+        }
+    }
+
+    fn throttle(&self, bytes: u64) {
+        let Some(wait) = self
+            .bucket
+            .lock()
+            .as_mut()
+            .map(|b| b.take(bytes, Instant::now()))
+        else {
+            return;
+        };
+        let mut gate = self.gate.lock();
+        if !wait.is_zero() && !self.is_cancelled() {
+            self.resumed.wait_for(&mut gate, wait);
         }
     }
 }
@@ -1348,6 +1393,56 @@ mod tests {
         assert!(left >= Duration::from_secs(3_000_000 / speed));
         p.emit(serde_json::json!({"type": "file", "path": "x", "bytes": 9_000_000, "total": 4_000_000}));
         assert_eq!(p.time_left(), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn a_bucket_starts_empty_refills_at_its_rate_and_holds_at_most_one_second() {
+        let start = Instant::now();
+        let mut bucket = Bucket::new(1_000, start);
+        assert_eq!(bucket.take(500, start), Duration::from_millis(500));
+        assert_eq!(
+            bucket.take(0, start + Duration::from_millis(500)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            bucket.take(2_000, start + Duration::from_secs(60)),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn a_speed_limit_slows_the_copy_and_none_leaves_it_alone() {
+        let p = Progress::default();
+        let quick = Instant::now();
+        p.throttle(1 << 30);
+        assert!(quick.elapsed() < Duration::from_millis(50));
+
+        p.set_limit(1);
+        let slow = Instant::now();
+        p.throttle(100 * 1024);
+        assert!(slow.elapsed() >= Duration::from_millis(80));
+
+        p.set_limit(0);
+        let off = Instant::now();
+        p.throttle(1 << 30);
+        assert!(off.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn cancel_cuts_a_speed_limit_wait_short() {
+        let p = Arc::new(Progress::default());
+        p.set_limit(1);
+        let waiter = {
+            let p = p.clone();
+            std::thread::spawn(move || p.throttle(100 << 20))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!waiter.is_finished());
+        p.cancel();
+        waiter.join().unwrap();
+        let after = Instant::now();
+        p.throttle(100 << 20);
+        assert!(after.elapsed() < Duration::from_millis(50));
     }
 
     #[test]

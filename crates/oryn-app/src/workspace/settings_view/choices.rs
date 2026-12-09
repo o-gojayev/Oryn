@@ -416,3 +416,56 @@ pub(super) fn spring_delay_control(
         el: group.into_any_element(),
     }
 }
+
+pub(super) const SPEED_LIMITS: [u32; 4] = [0, 10, 50, 100];
+
+pub(super) fn speed_limit_control(
+    ws: &Workspace,
+    p: &Palette,
+    cx: &mut Context<Workspace>,
+) -> Control {
+    let limits = SPEED_LIMITS.into_iter().map(|limit| {
+        let on = ws.settings.speed_limit == limit;
+        let label = if limit == 0 {
+            "Off".to_string()
+        } else {
+            format!("{limit} MB/s")
+        };
+        choice_button(p, ("speed-limit", limit as usize), label, on)
+            .debug_selector(move || format!("speed-limit-{limit}"))
+            .tab_stop(true)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.settings.speed_limit = limit;
+                this.persist(cx);
+                cx.notify();
+            }))
+    });
+    Control {
+        section: Section::CopyMove,
+        title: "Speed limit",
+        words: "Copy and move no faster than this, so other programs keep using the disk or network. Off 10 50 100 MB/s",
+        el: div()
+            .flex()
+            .flex_col()
+            .child(section_label(
+                p,
+                "Speed limit",
+                "Copy and move no faster than this, so other programs can keep using the disk. Applies to jobs that start after the change.",
+            ))
+            .child(
+                div()
+                    .id("settings-speed-limit")
+                    .debug_selector(|| "settings-speed-limit".into())
+                    .role(Role::RadioGroup)
+                    .aria_label("Speed limit")
+                    .flex()
+                    .p(px(2.0))
+                    .gap(px(2.0))
+                    .rounded(px(8.0))
+                    .bg(p.ink(0.06))
+                    .children(limits),
+            )
+            .into_any_element(),
+    }
+}

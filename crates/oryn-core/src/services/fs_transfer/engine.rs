@@ -610,8 +610,11 @@ impl<'a> CopyEngine<'a> {
         #[cfg(windows)]
         {
             let mut last_emit = std::time::Instant::now();
+            let mut sent = 0;
             let mut on_bytes = |done: u64| {
                 let done = done.min(total);
+                self.sink.throttle(done.saturating_sub(sent));
+                sent = done;
                 if self.check_abort().is_err() {
                     return false;
                 }
@@ -714,6 +717,7 @@ impl<'a> CopyEngine<'a> {
                     let _ = chunks.send(buf[..read].to_vec());
                 }
                 done += read as u64;
+                self.sink.throttle(read as u64);
 
                 let should_emit = done == total || last_emit.elapsed() >= PROGRESS_INTERVAL;
                 if should_emit {
@@ -1783,6 +1787,7 @@ mod tests {
     #[derive(Default)]
     struct Streamed {
         verify: bool,
+        throttled: std::sync::atomic::AtomicU64,
     }
 
     impl ProgressSink for Streamed {
@@ -1792,6 +1797,9 @@ mod tests {
         }
         fn verify_copies(&self) -> bool {
             self.verify
+        }
+        fn throttle(&self, bytes: u64) {
+            self.throttled.fetch_add(bytes, Ordering::SeqCst);
         }
     }
 
@@ -1809,10 +1817,53 @@ mod tests {
 
     #[test]
     fn a_streamed_copy_hashes_the_source_on_the_way_only_when_verify_is_on() {
-        let verified = Streamed { verify: true };
+        let verified = Streamed {
+            verify: true,
+            ..Default::default()
+        };
         let (sum, data) = stream_copy(&verified);
         assert_eq!(sum, Some(blake3::hash(&data)));
         assert_eq!(stream_copy(&Streamed::default()).0, None);
+    }
+
+    #[test]
+    fn the_copy_loop_hands_every_byte_to_the_speed_limit() {
+        let sink = Streamed::default();
+        let (_, data) = stream_copy(&sink);
+        assert_eq!(sink.throttled.load(Ordering::SeqCst), data.len() as u64);
+    }
+
+    #[test]
+    fn a_limited_copy_paused_mid_file_stops_growing_and_cancel_removes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("big.bin"), tmp.path().join("out.bin"));
+        fs::write(&src, vec![3u8; 4 << 20]).unwrap();
+        let p = crate::batch::Progress::default();
+        p.set_limit(1);
+        std::thread::scope(|scope| {
+            let copying = scope.spawn(|| {
+                CopyEngine::new(&p, OverwritePolicy::Overwrite, tmp.path()).copy_file_buffered(
+                    &src,
+                    &dst,
+                    tmp.path(),
+                    "big.bin",
+                    "big.bin",
+                    4 << 20,
+                )
+            });
+            while p.bytes_done() == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            p.pause();
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let held = fs::metadata(&dst).unwrap().len();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert_eq!(fs::metadata(&dst).unwrap().len(), held);
+            assert!(held < 4 << 20);
+            p.cancel();
+            assert!(matches!(copying.join().unwrap(), Err(CopyError::Aborted)));
+        });
+        assert!(!dst.exists());
     }
 
     #[test]
