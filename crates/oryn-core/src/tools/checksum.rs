@@ -74,7 +74,7 @@ pub fn is_list(name: &str) -> bool {
     Algo::from_name(name).is_some() || lower == "checksums" || lower == "checksums.txt"
 }
 
-enum State {
+pub enum Hasher {
     Sha256(Sha256),
     Sha512(Sha512),
     Blake3(Box<blake3::Hasher>),
@@ -82,36 +82,36 @@ enum State {
     Md5(Md5),
 }
 
-impl State {
-    fn new(algo: Algo) -> Self {
+impl Hasher {
+    pub fn new(algo: Algo) -> Self {
         match algo {
-            Algo::Sha256 => State::Sha256(Sha256::new()),
-            Algo::Sha512 => State::Sha512(Sha512::new()),
-            Algo::Blake3 => State::Blake3(Box::default()),
-            Algo::Sha1 => State::Sha1(Sha1::new()),
-            Algo::Md5 => State::Md5(Md5::new()),
+            Algo::Sha256 => Hasher::Sha256(Sha256::new()),
+            Algo::Sha512 => Hasher::Sha512(Sha512::new()),
+            Algo::Blake3 => Hasher::Blake3(Box::default()),
+            Algo::Sha1 => Hasher::Sha1(Sha1::new()),
+            Algo::Md5 => Hasher::Md5(Md5::new()),
         }
     }
 
-    fn update(&mut self, data: &[u8]) {
+    pub fn update(&mut self, data: &[u8]) {
         match self {
-            State::Sha256(h) => h.update(data),
-            State::Sha512(h) => h.update(data),
-            State::Blake3(h) => {
+            Hasher::Sha256(h) => h.update(data),
+            Hasher::Sha512(h) => h.update(data),
+            Hasher::Blake3(h) => {
                 h.update(data);
             }
-            State::Sha1(h) => h.update(data),
-            State::Md5(h) => h.update(data),
+            Hasher::Sha1(h) => h.update(data),
+            Hasher::Md5(h) => h.update(data),
         }
     }
 
-    fn finish(self) -> String {
+    pub fn finish(self) -> String {
         match self {
-            State::Sha256(h) => hex::encode(h.finalize()),
-            State::Sha512(h) => hex::encode(h.finalize()),
-            State::Blake3(h) => h.finalize().to_hex().to_string(),
-            State::Sha1(h) => hex::encode(h.finalize()),
-            State::Md5(h) => hex::encode(h.finalize()),
+            Hasher::Sha256(h) => hex::encode(h.finalize()),
+            Hasher::Sha512(h) => hex::encode(h.finalize()),
+            Hasher::Blake3(h) => h.finalize().to_hex().to_string(),
+            Hasher::Sha1(h) => hex::encode(h.finalize()),
+            Hasher::Md5(h) => hex::encode(h.finalize()),
         }
     }
 }
@@ -132,7 +132,7 @@ pub fn hash_file(
             let (tx, rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(4);
             senders.push(tx);
             workers.push(scope.spawn(move || {
-                let mut state = State::new(algo);
+                let mut state = Hasher::new(algo);
                 for chunk in rx {
                     state.update(&chunk);
                 }
