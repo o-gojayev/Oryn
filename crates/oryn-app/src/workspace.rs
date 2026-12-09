@@ -52,6 +52,7 @@ mod title_bar;
 mod tool_sheet;
 mod trash_bin;
 mod updates;
+mod user_commands;
 mod watch;
 
 #[cfg(test)]
@@ -126,6 +127,7 @@ pub struct Workspace {
     settings_rows: Vec<FocusHandle>,
     key_recording: Option<String>,
     key_intercept: Option<Subscription>,
+    commands: oryn_core::user_commands::UserCommands,
     tool: Option<tool_sheet::ToolHost>,
     quick: Option<(Entity<crate::quick_view::QuickView>, Subscription)>,
     placeholder_for: SharedString,
@@ -323,6 +325,10 @@ impl Workspace {
                 }
             });
         }
+        let commands = oryn_core::user_commands::UserCommands::load().unwrap_or_else(|text| {
+            l.update(cx, |p, _| p.report_after_load(text));
+            Default::default()
+        });
         let search = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(
             &search,
@@ -441,6 +447,7 @@ impl Workspace {
             settings_rows: Vec::new(),
             key_recording: None,
             key_intercept: None,
+            commands,
             tool: None,
             quick: None,
             placeholder_for: SharedString::default(),
@@ -2597,6 +2604,7 @@ impl Workspace {
             .on_action(cx.listener(Self::go_back_to))
             .on_action(cx.listener(Self::go_forward_to))
             .on_action(cx.listener(Self::clear_folder_history))
+            .on_action(cx.listener(Self::run_command))
             .flex()
             .size_full()
             .bg(p.bg)

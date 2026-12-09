@@ -12,6 +12,7 @@ use oryn_core::ui::arrange::fuzzy_score;
 use super::Workspace;
 use super::dialog::virtual_dir;
 use super::history_list::HistoryList;
+use super::user_commands::{RUN_ICON, run_label};
 use crate::actions::*;
 use crate::icons::icon;
 use crate::theme::{Palette, black_alpha};
@@ -398,10 +399,18 @@ impl Workspace {
             return Vec::new();
         };
         let query = p.input.read(cx).value().to_string();
+        let user: Vec<String> = self
+            .commands
+            .list
+            .iter()
+            .map(|c| run_label(&c.name))
+            .collect();
         let mut hits: Vec<(i64, usize)> = COMMANDS
             .iter()
+            .map(|c| c.1)
+            .chain(user.iter().map(String::as_str))
             .enumerate()
-            .map(|(i, c)| (fuzzy_score(c.1, &query), i))
+            .map(|(i, label)| (fuzzy_score(label, &query), i))
             .filter(|(s, _)| query.is_empty() || *s > 0)
             .collect();
         hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -434,11 +443,26 @@ impl Workspace {
         self.goto.clone()
     }
 
+    fn palette_row(&self, ix: usize, cx: &App) -> (&'static str, String, String, bool) {
+        let Some(&(icon, label, ..)) = COMMANDS.get(ix) else {
+            let name = &self.commands.list[ix - COMMANDS.len()].name;
+            let keys = crate::keys::hint(&crate::keys::run_key(name), String::new(), cx);
+            let blocked = self.command_blocked(cx);
+            return (
+                RUN_ICON,
+                run_label(name),
+                blocked.map_or(keys, String::from),
+                blocked.is_some(),
+            );
+        };
+        (icon, label.to_string(), command_keys(ix, cx), false)
+    }
+
     #[cfg(test)]
     pub fn palette_matches(&self, cx: &App) -> Vec<String> {
         self.matches(cx)
             .into_iter()
-            .map(|i| COMMANDS[i].1.to_string())
+            .map(|i| self.palette_row(i, cx).1)
             .collect()
     }
 
@@ -446,7 +470,10 @@ impl Workspace {
     pub fn palette_keys(&self, cx: &App) -> Vec<(String, String)> {
         self.matches(cx)
             .into_iter()
-            .map(|i| (COMMANDS[i].1.to_string(), command_keys(i, cx)))
+            .map(|i| {
+                let (_, label, keys, _) = self.palette_row(i, cx);
+                (label, keys)
+            })
             .collect()
     }
 
@@ -500,7 +527,14 @@ impl Workspace {
             return;
         };
         self.close_palette(window, cx);
-        window.dispatch_action((COMMANDS[ix].3)(), cx);
+        let action = match COMMANDS.get(ix) {
+            Some(command) => (command.3)(),
+            None => {
+                let name = self.commands.list[ix - COMMANDS.len()].name.clone();
+                Box::new(RunCommand(name))
+            }
+        };
+        window.dispatch_action(action, cx);
     }
 
     fn step_palette(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -673,15 +707,15 @@ impl Workspace {
                 .take(12)
                 .enumerate()
                 .map(|(row, &ix)| {
-                    let (name, label, ..) = COMMANDS[ix];
-                    let label = self.command_label(label);
-                    let keys = command_keys(ix, cx);
+                    let (name, label, keys, blocked) = self.palette_row(ix, cx);
+                    let label = self.command_label(&label);
                     let on = row == pal.selected;
                     div()
                         .id(("cmd", ix))
                         .role(Role::ListBoxOption)
                         .aria_label(label.clone())
                         .aria_selected(on)
+                        .when(blocked, |d| d.opacity(0.4).aria_description(keys.clone()))
                         .flex()
                         .items_center()
                         .gap(px(10.0))
@@ -808,11 +842,14 @@ impl Workspace {
 }
 
 pub(super) fn label_of(key: &str) -> String {
-    COMMANDS
-        .iter()
-        .find(|c| (c.3)().name() == key)
-        .map_or(key, |c| c.1)
-        .to_string()
+    match crate::keys::user_command(key) {
+        Some(name) => run_label(name),
+        None => COMMANDS
+            .iter()
+            .find(|c| (c.3)().name() == key)
+            .map_or(key, |c| c.1)
+            .to_string(),
+    }
 }
 
 fn command_keys(ix: usize, cx: &App) -> String {

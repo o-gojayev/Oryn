@@ -179,6 +179,10 @@ actions!(
     ]
 );
 
+#[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
+#[action(namespace = oryn, no_json)]
+pub struct RunCommand(pub String);
+
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", MoveUp, Some("FilePane")),

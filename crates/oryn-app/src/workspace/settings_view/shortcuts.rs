@@ -4,6 +4,7 @@ use gpui_kit::*;
 use super::super::Workspace;
 use super::super::dialog::Dialog;
 use super::super::palette::COMMANDS;
+use super::super::user_commands::{RUN_ICON, run_label};
 use super::Control;
 use crate::icons::icon;
 use crate::keys;
@@ -23,9 +24,14 @@ impl Workspace {
     }
 
     fn shortcut_targets(&self) -> Vec<(&'static str, String, String)> {
+        let user = self.commands.list.iter().map(|c| {
+            let key = keys::run_key(&c.name);
+            (RUN_ICON, run_label(&c.name), key)
+        });
         COMMANDS
             .iter()
             .map(|&(icon, label, _, make)| (icon, label.to_string(), make().name().to_string()))
+            .chain(user)
             .collect()
     }
 
