@@ -767,6 +767,14 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn cipher_hint(&self) -> Option<&'static str> {
+        match &self.dialog {
+            Some(Dialog::ZipPassword { cipher, .. }) => Some(super::dialog::cipher_hint(*cipher)),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
     pub fn set_dialog_repeat(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog_repeat.update(cx, |s, cx| {
             s.set_value(text.to_string(), window, cx);

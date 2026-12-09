@@ -121,6 +121,30 @@ fn last_opened(name: &str) -> PathBuf {
         .expect("the file was opened")
 }
 
+fn keys(cx: &mut TestAppContext, window: AnyWindowHandle, keystrokes: &str) {
+    VisualTestContext::from_window(window, cx).simulate_keystrokes(keystrokes);
+    cx.run_until_parked();
+}
+
+fn focused_cipher(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+) -> Option<usize> {
+    cx.update_window(window, |_, w, cx| {
+        ws.read(cx)
+            .cipher_focus
+            .iter()
+            .position(|f| f.is_focused(w))
+    })
+    .unwrap()
+}
+
+fn cipher_hint(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> &'static str {
+    cx.update(|cx| ws.read(cx).cipher_hint())
+        .expect("the compress dialog is open")
+}
+
 fn no_saved_copy(password: &str) {
     for entry in fs::read_dir(data_dir()).unwrap() {
         let path = entry.unwrap().path();
@@ -146,6 +170,7 @@ fn compress_with_password_makes_an_aes_zip_and_refuses_an_empty_or_mismatched_pa
     send(cx, window, crate::actions::CompressZipWithPassword);
     assert_eq!(dialog_kind_of(cx, &ws), Some("zip-password"));
     assert!(hint(cx, window));
+    assert!(cipher_hint(cx, &ws).ends_with("File names stay visible without the password."));
 
     send(cx, window, crate::actions::ConfirmPrompt);
     assert_eq!(dialog_error(cx, &ws).as_deref(), Some("Type a password."));
@@ -244,7 +269,7 @@ fn a_wrong_password_says_so_and_asks_again(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let zip = a.join("old.zip");
-    let password = made_up();
+    let password = format!(" {} ", made_up());
     locked_zip(&zip, false, &password);
     let (window, ws) = open(cx, &a, &b);
     double_click(cx, window, "row-old.zip");
@@ -332,6 +357,37 @@ fn compress_with_password_needs_a_selection_outside_an_archive(cx: &mut TestAppC
     send(cx, window, crate::actions::CompressZipWithPassword);
     assert_eq!(dialog_kind_of(cx, &ws), None);
     assert_eq!(pane_path(cx, &ws, 0), zip);
+}
+
+#[gpui_kit::test]
+fn the_lock_is_picked_with_the_arrow_keys_after_tab(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CompressZipWithPassword);
+    let password = made_up();
+    type_twice(cx, window, &ws, &password, &password);
+    assert_eq!(focused_cipher(cx, window, &ws), None);
+
+    keys(cx, window, "tab");
+    assert_eq!(focused_cipher(cx, window, &ws), Some(0));
+    assert!(cipher_hint(cx, &ws).starts_with("Strong."));
+    keys(cx, window, "right");
+    assert_eq!(focused_cipher(cx, window, &ws), Some(1));
+    assert!(cipher_hint(cx, &ws).starts_with("Weak:"));
+    keys(cx, window, "left");
+    assert_eq!(focused_cipher(cx, window, &ws), Some(0));
+    assert!(cipher_hint(cx, &ws).starts_with("Strong."));
+    keys(cx, window, "right");
+    click(cx, window, "cipher-aes");
+    assert_eq!(focused_cipher(cx, window, &ws), Some(0));
+    keys(cx, window, "right");
+    send(cx, window, crate::actions::ConfirmPrompt);
+
+    let zip = a.join("notes.zip");
+    assert_eq!(read_locked(&zip, "notes.txt", &password), "hello");
+    assert!(!fs::read(&zip).unwrap().windows(2).any(|w| w == AES_FIELD));
 }
 
 #[gpui_kit::test]

@@ -723,16 +723,17 @@ impl Workspace {
     }
 
     pub(super) fn refresh_goto(&mut self, cx: &App) {
+        self.goto_sel = None;
+        if !matches!(self.dialog, Some(Dialog::GoTo)) {
+            return self.goto.clear();
+        }
         let text = self.dialog_input.read(cx).value().to_string();
-        let typing = matches!(self.dialog, Some(Dialog::GoTo))
-            && !super::palette::expand(&text).is_some_and(|p| p.is_dir());
-        self.goto = if typing {
+        self.goto = if super::palette::expand(&text).is_some_and(|p| p.is_dir()) {
+            Vec::new()
+        } else {
             self.frecency
                 .query(&text, oryn_core::recent::now_ms(), GOTO_ROWS)
-        } else {
-            Vec::new()
         };
-        self.goto_sel = None;
     }
 
     fn step_goto(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -850,7 +851,11 @@ impl Workspace {
             return;
         };
         let typed = Zeroizing::new(self.dialog_input.read(cx).value().to_string());
-        let value = typed.trim().to_string();
+        let value = if dialog.secret() {
+            String::new()
+        } else {
+            typed.trim().to_string()
+        };
         match dialog {
             Dialog::Unlock { locked, then } if typed.is_empty() => {
                 self.dialog = Some(Dialog::Unlock { locked, then });
@@ -1594,15 +1599,22 @@ impl Workspace {
 }
 
 impl Workspace {
+    fn pick_cipher(&mut self, cipher: Cipher, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.cipher_focus[cipher as usize], cx);
+        self.choose(Choice::Lock(cipher), window, cx);
+    }
+
     fn lock_fields(&self, cipher: Cipher, p: &Palette, cx: &mut Context<Self>) -> Div {
         let choice = |id: &'static str, label: &'static str, value: Cipher| {
             let on = cipher == value;
+            let focus = self.cipher_focus[value as usize].clone().tab_stop(on);
             div()
                 .id(id)
                 .debug_selector(move || id.to_string())
                 .role(Role::RadioButton)
                 .aria_label(label)
                 .aria_selected(on)
+                .track_focus(&focus)
                 .flex_1()
                 .flex()
                 .justify_center()
@@ -1613,19 +1625,11 @@ impl Workspace {
                 .text_color(if on { p.on_accent } else { p.text })
                 .when(on, |d| d.bg(p.accent))
                 .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
-                .on_click(
-                    cx.listener(move |this, _, w, cx| this.choose(Choice::Lock(value), w, cx)),
-                )
+                .on_click(cx.listener(move |this, _, w, cx| this.pick_cipher(value, w, cx)))
                 .child(label)
         };
         let aes = choice("cipher-aes", "AES-256", Cipher::Aes256);
         let weak = choice("cipher-zipcrypto", "ZipCrypto", Cipher::ZipCrypto);
-        let hint = match cipher {
-            Cipher::Aes256 => {
-                "Strong. Windows and macOS can't open it with their built-in tools, so use 7-Zip, Oryn or a similar app."
-            }
-            Cipher::ZipCrypto => "Weak: it opens almost anywhere, but it is easy to break.",
-        };
         div()
             .flex()
             .flex_col()
@@ -1638,6 +1642,13 @@ impl Workspace {
             .child(
                 div()
                     .id("zip-cipher")
+                    .key_context("CipherGroup")
+                    .on_action(cx.listener(|this, _: &PickCipherBefore, w, cx| {
+                        this.pick_cipher(Cipher::Aes256, w, cx)
+                    }))
+                    .on_action(cx.listener(|this, _: &PickCipherAfter, w, cx| {
+                        this.pick_cipher(Cipher::ZipCrypto, w, cx)
+                    }))
                     .role(Role::RadioGroup)
                     .aria_label("Lock")
                     .flex()
@@ -1654,8 +1665,17 @@ impl Workspace {
                     .text_size(px(12.0))
                     .line_height(px(17.0))
                     .text_color(p.text_muted)
-                    .child(hint),
+                    .child(cipher_hint(cipher)),
             )
+    }
+}
+
+pub(super) fn cipher_hint(cipher: Cipher) -> &'static str {
+    match cipher {
+        Cipher::Aes256 => {
+            "Strong. Windows and macOS can't open it with their built-in tools, so use 7-Zip, Oryn or a similar app. File names stay visible without the password."
+        }
+        Cipher::ZipCrypto => "Weak: it opens almost anywhere, but it is easy to break.",
     }
 }
 
