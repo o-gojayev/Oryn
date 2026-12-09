@@ -190,6 +190,7 @@ fn compress_with_password_makes_an_aes_zip_and_refuses_an_empty_or_mismatched_pa
 
     let zip = a.join("docs.zip");
     assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(cx.update(|cx| ws.read(cx).cipher_hint()), None);
     assert_eq!(read_locked(&zip, "docs/plan.txt", &spaced), "the plan");
     let bytes = fs::read(&zip).unwrap();
     assert!(bytes.windows(2).any(|w| w == AES_FIELD));

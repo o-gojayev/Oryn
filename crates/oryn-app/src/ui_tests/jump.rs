@@ -257,13 +257,15 @@ fn go_to_folder_does_not_suggest_for_a_folder_that_exists(cx: &mut TestAppContex
     let f = habits(cx, &ws, &a);
 
     send(cx, window, crate::actions::GoToPath);
+    let big = f.big.to_str().unwrap();
     cx.update_window(window, |_, w, cx| {
         ws.update(cx, |ws, cx| {
-            ws.set_dialog_value(f.big.to_str().unwrap(), w, cx)
+            ws.set_dialog_value(&big[..big.len() - 1], w, cx)
         })
     })
     .unwrap();
-    cx.run_until_parked();
+    keys(cx, window, "g");
+    assert_eq!(dialog_text(cx, &ws), big);
     assert!(goto_list(cx, &ws).is_empty());
 }
 

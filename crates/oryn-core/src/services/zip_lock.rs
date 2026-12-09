@@ -132,12 +132,10 @@ pub(crate) fn entry<'a, R: Read + Seek>(
         _ => keys.iter().find(|key| reads(zip, index, key)),
     };
     match key {
-        Some(key) => zip
-            .by_index_decrypt(index, key.as_bytes())
-            .map_err(|err| match err {
-                ZipError::InvalidPassword => locked.into(),
-                err => err.into(),
-            }),
+        Some(key) => match zip.by_index_decrypt(index, key.as_bytes()) {
+            Err(ZipError::InvalidPassword) => Err(locked.into()),
+            file => Ok(file?),
+        },
         None => Err(locked.into()),
     }
 }

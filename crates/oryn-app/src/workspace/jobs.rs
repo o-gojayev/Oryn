@@ -1733,6 +1733,28 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_entry_copied_out_fails_without_asking_for_a_password() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("plain.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        writer
+            .start_file("a.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.finish().unwrap();
+        let report = copy_out_job(
+            BatchKind::Copy,
+            &[zip.join("gone.txt")],
+            tmp.path(),
+            OverwritePolicy::Skip,
+            &[],
+            &Progress::default(),
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.locked, None);
+        assert!(report.retry.is_empty());
+    }
+
+    #[test]
     fn a_folder_copied_out_with_skip_counts_the_file_it_kept() {
         let tmp = tempfile::tempdir().unwrap();
         let zip = tmp.path().join("bundle.zip");
