@@ -42,6 +42,7 @@ impl VirtualFileSystem for ZipProvider {
         let mut archive = ZipArchive::new(File::open(host_path)?)?;
         let host = std::path::Path::new(host_path);
         let keys = zip_lock::keys(host);
+        zip_lock::opens_under(&mut archive, host, &prefix, &keys)?;
         for index in 0..archive.len() {
             if cancelled() {
                 break;

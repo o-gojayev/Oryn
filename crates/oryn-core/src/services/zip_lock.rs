@@ -99,9 +99,20 @@ pub fn unlocks(locked: &Locked, password: &str) -> Result<bool> {
     Ok(index.is_none_or(|index| reads(&mut zip, index, password)))
 }
 
+const CHECK_BYTES: u64 = 64 * 1024 * 1024;
+
 fn reads<R: Read + Seek>(zip: &mut ZipArchive<R>, index: usize, password: &str) -> bool {
+    reads_within(zip, index, password, CHECK_BYTES)
+}
+
+fn reads_within<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    index: usize,
+    password: &str,
+    budget: u64,
+) -> bool {
     zip.by_index_decrypt(index, password.as_bytes())
-        .is_ok_and(|mut file| io::copy(&mut file, &mut io::sink()).is_ok())
+        .is_ok_and(|file| io::copy(&mut file.take(budget), &mut io::sink()).is_ok())
 }
 
 fn locked_entry<R: Read + Seek>(zip: &ZipArchive<R>) -> Option<usize> {
@@ -112,6 +123,31 @@ fn locked_entry<R: Read + Seek>(zip: &ZipArchive<R>) -> Option<usize> {
         })
         .min()
         .map(|(_, index)| index)
+}
+
+pub(crate) fn opens_under<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    archive: &Path,
+    prefix: &str,
+    keys: &[Zeroizing<String>],
+) -> Result<()> {
+    for index in 0..zip.len() {
+        let data = zip.by_index_data(index)?;
+        let name = data.name()?.into_owned();
+        let locked = data.encrypted() && !data.is_dir();
+        if !locked || !name.replace('\\', "/").starts_with(prefix) {
+            continue;
+        }
+        if !keys
+            .iter()
+            .any(|key| zip.by_index_decrypt(index, key.as_bytes()).is_ok())
+        {
+            let entry = Some(name);
+            let archive = archive.to_path_buf();
+            return Err(Locked { archive, entry }.into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn entry<'a, R: Read + Seek>(
@@ -127,8 +163,9 @@ pub(crate) fn entry<'a, R: Read + Seek>(
         archive: archive.to_path_buf(),
         entry: Some(zip.by_index_data(index)?.name()?.into_owned()),
     };
+    let aes = zip.get_aes_verification_key_and_salt(index)?.is_some();
     let key = match keys {
-        [one] => Some(one),
+        [one] if aes => Some(one),
         _ => keys.iter().find(|key| reads(zip, index, key)),
     };
     match key {
@@ -347,6 +384,53 @@ pub(crate) mod tests {
         };
         assert!(unlocks(&gone, &big).is_err());
         keep_only(&[]);
+    }
+
+    #[test]
+    fn a_sole_zipcrypto_key_that_only_passes_the_header_check_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("weak.zip");
+        locked_zip(&path, Cipher::ZipCrypto, &made_up());
+        let mut zip = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        let index = zip.index_for_name("big.txt").unwrap();
+        let wrong = std::iter::repeat_with(made_up)
+            .take(100_000)
+            .find(|key| zip.by_index_decrypt(index, key.as_bytes()).is_ok())
+            .unwrap();
+        assert!(!reads(&mut zip, index, &wrong));
+
+        let error = entry(&mut zip, &path, index, &[Zeroizing::new(wrong)])
+            .err()
+            .unwrap();
+        assert_eq!(locked_by(error).entry.as_deref(), Some("big.txt"));
+    }
+
+    #[test]
+    fn a_password_check_reads_no_more_than_its_budget() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("big.zip");
+        let password = made_up();
+        locked_zip(&path, Cipher::Aes256, &password);
+        let mut zip = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        let index = zip.index_for_name("big.txt").unwrap();
+        assert!(reads_within(&mut zip, index, &password, 16));
+        assert!(!reads_within(&mut zip, index, &made_up(), 16));
+    }
+
+    #[test]
+    fn a_folder_with_a_file_under_an_unknown_password_is_refused_before_any_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("two.zip");
+        let (small, big) = (made_up(), made_up());
+        two_lock_zip(&path, &small, &big);
+        let mut zip = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        let small_key = [Zeroizing::new(small)];
+
+        let error = opens_under(&mut zip, &path, "", &small_key).unwrap_err();
+        assert_eq!(locked_by(error).entry.as_deref(), Some("big.txt"));
+        opens_under(&mut zip, &path, "small", &small_key).unwrap();
+        let both = [small_key[0].clone(), Zeroizing::new(big)];
+        opens_under(&mut zip, &path, "", &both).unwrap();
     }
 
     #[test]
