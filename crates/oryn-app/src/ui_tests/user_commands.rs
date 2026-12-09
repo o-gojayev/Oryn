@@ -1,5 +1,5 @@
 use super::*;
-use crate::actions::{OpenPalette, OpenSettings, sec};
+use crate::actions::{MarkAll, OpenPalette, OpenSettings, RunCommand, sec};
 use oryn_core::user_commands::{UserCommand, UserCommands};
 
 const MARKER: &str = "oryn-test-args";
@@ -43,6 +43,20 @@ fn save(list: Vec<UserCommand>) {
         .unwrap();
 }
 
+fn saved() -> Vec<UserCommand> {
+    UserCommands::load_from(&data_dir().join("commands.json"))
+        .unwrap()
+        .list
+}
+
+fn seen(out: &Path) -> Vec<String> {
+    serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap()
+}
+
+fn same_folder(a: &str, b: &Path) -> bool {
+    std::fs::canonicalize(a).unwrap() == std::fs::canonicalize(b).unwrap()
+}
+
 fn keymap() -> Vec<(String, Vec<String>)> {
     oryn_core::keymap::load_from(&data_dir().join("keymap.json"))
         .into_iter()
@@ -58,6 +72,13 @@ fn press(cx: &mut TestAppContext, window: AnyWindowHandle, keys: &str) {
     cx.run_until_parked();
 }
 
+fn type_into(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str, text: &str) {
+    click(cx, window, sel);
+    let mut v = VisualTestContext::from_window(window, cx);
+    v.simulate_input(text);
+    v.run_until_parked();
+}
+
 fn palette(cx: &mut TestAppContext, window: AnyWindowHandle, query: &str) {
     send(cx, window, OpenPalette);
     let mut v = VisualTestContext::from_window(window, cx);
@@ -69,12 +90,93 @@ fn status(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
     cx.update(|cx| ws.read(cx).status_text(cx))
 }
 
+fn notice(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Option<String> {
+    cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(0);
+        pane.read(cx).notice.as_ref().map(|n| n.to_string())
+    })
+}
+
 fn keys_row(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
     send(cx, window, OpenSettings);
     click(cx, window, "settings-search");
     let mut v = VisualTestContext::from_window(window, cx);
     v.simulate_input(label);
     v.run_until_parked();
+}
+
+fn commands_page(cx: &mut TestAppContext, window: AnyWindowHandle) {
+    send(cx, window, OpenSettings);
+    click(cx, window, "section-commands");
+}
+
+fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) -> bool {
+    frame(cx, window);
+    VisualTestContext::from_window(window, cx)
+        .debug_bounds(sel)
+        .is_some()
+}
+
+fn hostile_names() -> Vec<&'static str> {
+    let mut names = vec![
+        "two words.txt",
+        "it's.txt",
+        "semi;colon.txt",
+        "$(touch pwned).txt",
+        "`id`.txt",
+        "a & b.txt",
+        "100%d %s.txt",
+        "-rf",
+    ];
+    if cfg!(unix) {
+        names.push("say \"hi\".txt");
+    }
+    names
+}
+
+#[gpui_kit::test]
+fn a_command_added_in_settings_gets_each_selected_name_as_one_argument(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, a, b) = dirs();
+    for name in hostile_names() {
+        std::fs::write(a.join(name), "").unwrap();
+    }
+    let out = tmp.path().join("args.json");
+    let command = args_command("Show args", &out, &["%s"]);
+    let (window, ws) = open(cx, &a, &b);
+    commands_page(cx, window);
+    click(cx, window, "commands-add");
+    type_into(cx, window, "command-name", "Show args");
+    type_into(cx, window, "command-line", &command.line());
+    click(cx, window, "command-save");
+    assert_eq!(saved(), [command]);
+    assert!(!shown(cx, window, "command-name"));
+    assert!(shown(cx, window, "command-edit-Show args"));
+    press(cx, window, "escape");
+    assert!(overlays(cx, &ws).is_empty());
+
+    send(cx, window, MarkAll);
+    palette(cx, window, "Run: Show args");
+    let keys = cx.update(|cx| ws.read(cx).palette_keys(cx));
+    assert_eq!(keys[0], ("Run: Show args".to_string(), String::new()));
+    press(cx, window, "enter");
+
+    let mut got = seen(&out);
+    assert!(same_folder(&got.remove(0), &a));
+    got.sort();
+    let dir = pane_path(cx, &ws, 0);
+    let mut want: Vec<String> = std::fs::read_dir(&a)
+        .unwrap()
+        .map(|e| {
+            dir.join(e.unwrap().file_name())
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    want.sort();
+    assert_eq!(got, want);
+    assert!(!a.join("pwned").exists());
+    assert_eq!(notice(cx, &ws), None);
 }
 
 #[cfg(unix)]
@@ -148,6 +250,58 @@ fn commands_are_disabled_inside_an_archive_and_say_why(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn a_command_shortcut_follows_a_rename_and_goes_with_a_removal(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, a, b) = dirs();
+    let out = tmp.path().join("args.json");
+    save(vec![args_command("Args", &out, &["%f", "%o"])]);
+    let (window, ws) = open(cx, &a, &b);
+    keys_row(cx, window, "Run: Args");
+    click(cx, window, "keys-run:Args");
+    press(cx, window, "f12");
+    assert_eq!(keymap(), [bound("run:Args", &["f12"])]);
+    press(cx, window, "escape");
+
+    cursor_to(cx, &ws, "notes.txt");
+    press(cx, window, "f12");
+    let got = seen(&out);
+    assert!(same_folder(&got[0], &a));
+    let dir = pane_path(cx, &ws, 0);
+    let other = pane_path(cx, &ws, 1);
+    assert_eq!(
+        got[1..],
+        [
+            dir.join("notes.txt").to_string_lossy().into_owned(),
+            other.to_string_lossy().into_owned()
+        ]
+    );
+
+    commands_page(cx, window);
+    click(cx, window, "command-edit-Args");
+    type_into(cx, window, "command-name", " two");
+    press(cx, window, "enter");
+    assert_eq!(saved()[0].name, "Args two");
+    assert_eq!(keymap(), [bound("run:Args two", &["f12"])]);
+    press(cx, window, "escape");
+    assert!(overlays(cx, &ws).is_empty());
+    std::fs::remove_file(&out).unwrap();
+    press(cx, window, "f12");
+    assert!(out.exists());
+
+    commands_page(cx, window);
+    click(cx, window, "command-remove-Args two");
+    assert_eq!(saved(), []);
+    assert_eq!(keymap(), []);
+    press(cx, window, "escape");
+    assert!(overlays(cx, &ws).is_empty());
+    std::fs::remove_file(&out).unwrap();
+    press(cx, window, "f12");
+    send(cx, window, RunCommand("Args two".into()));
+    assert!(!out.exists());
+    assert_eq!(notice(cx, &ws), None);
+}
+
+#[gpui_kit::test]
 fn keys_that_a_command_takes_from_another_ask_first_and_name_both(cx: &mut TestAppContext) {
     let _serial = serial();
     let (tmp, a, b) = dirs();
@@ -174,6 +328,29 @@ fn keys_that_a_command_takes_from_another_ask_first_and_name_both(cx: &mut TestA
             bound("run:Args", &[sec("r")])
         ]
     );
+}
+
+#[gpui_kit::test]
+fn the_editor_refuses_an_unknown_placeholder_and_cancel_keeps_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    commands_page(cx, window);
+    click(cx, window, "commands-add");
+    type_into(cx, window, "command-name", "Bad");
+    type_into(cx, window, "command-line", "echo %x");
+    click(cx, window, "command-save");
+    assert!(shown(cx, window, "command-error"));
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).command_error()),
+        Some("\u{201c}%x\u{201d} is not a placeholder. Use %f, %s, %d, %o, or %% for a percent sign.".into())
+    );
+    assert!(!data_dir().join("commands.json").exists());
+    click(cx, window, "command-cancel");
+    assert!(!shown(cx, window, "command-name"));
+    assert!(!data_dir().join("commands.json").exists());
+    press(cx, window, "escape");
+    assert!(overlays(cx, &ws).is_empty());
 }
 
 #[gpui_kit::test]

@@ -83,7 +83,12 @@ impl Workspace {
     }
 }
 
-fn button(p: &Palette, id: impl Into<ElementId>, sel: String, label: String) -> Stateful<Div> {
+pub(super) fn button(
+    p: &Palette,
+    id: impl Into<ElementId>,
+    sel: String,
+    label: String,
+) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || sel)
