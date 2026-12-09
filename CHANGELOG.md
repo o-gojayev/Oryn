@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Checksums has BLAKE3 next to SHA-256 and SHA-512, and the three are hashed side by side, so a large file is done sooner than before. SHA-1 and MD5 are added when you pick them or paste a value of their length, and are marked as not secure, for matching old checksums only.
+- Create checksum file writes a `.sha256`, `.sha512`, `.b3`, `.sha1` or `.md5` file for the selected files and folders, in the format `sha256sum -c` reads. Open Checksums on such a file, or on a `SHA256SUMS`-style file, to check every listed file. Each shows OK, FAILED or MISSING with a summary. Paths that leave the folder, including links that point outside, are marked invalid instead of read, and pipes and devices are never opened.
 - The copy dialog has Copy and verify (Move and verify for a move). It verifies that one job, and its Retry, when Verify after copy is off in Settings. (#413)
 - A speed limit for copies and moves in Settings, Copy and move: Off, 10, 50 or 100 MB/s. It applies to jobs that start after the change. (#413)
 
