@@ -471,7 +471,7 @@ impl Workspace {
             self.open_dialog(Dialog::OpenWith { path, recent }, &prefill, window, cx);
             return;
         }
-        let task = cx.background_spawn(async move { crate::pane::materialize(&path) });
+        let task = cx.background_spawn(async move { crate::pane::materialize(&path).ok() });
         cx.spawn_in(window, async move |this, cx| {
             let local = task.await;
             let _ = this.update_in(cx, |ws, window, cx| match local {
@@ -529,7 +529,7 @@ impl Workspace {
             for file in files {
                 let source = file.clone();
                 let local = cx
-                    .background_spawn(async move { crate::pane::materialize(&source) })
+                    .background_spawn(async move { crate::pane::materialize(&source).ok() })
                     .await;
                 let Some(local) = local else {
                     let _ = this.update(cx, |ws, cx| ws.report(SAVE_FIRST.into(), cx));

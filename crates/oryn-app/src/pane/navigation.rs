@@ -96,7 +96,7 @@ impl FilePane {
         &mut self,
         path: PathBuf,
         focus_name: Option<&str>,
-        outcome: Result<Vec<Row>, String>,
+        outcome: anyhow::Result<Vec<Row>>,
         started: Instant,
         cx: &mut Context<Self>,
     ) {
@@ -143,8 +143,8 @@ impl FilePane {
                     self.back = back;
                     self.forward = forward;
                 }
-                if err == oryn_core::services::zip_lock::LOCKED {
-                    cx.emit(PaneEvent::Locked(path));
+                if let Some(locked) = err.downcast_ref::<Locked>() {
+                    cx.emit(PaneEvent::Locked(locked.clone(), path));
                 }
                 self.error = Some(plain_error(&format!("Can't open this folder: {err}")).into());
             }
@@ -179,10 +179,19 @@ impl FilePane {
             return self.finish_open(Some(target), &name, cx);
         }
         self.report(format!("Extracting \u{201c}{name}\u{201d}\u{2026}"), cx);
-        let task = cx.background_spawn(async move { materialize(&target) });
+        let task = cx.background_spawn({
+            let target = target.clone();
+            async move { materialize(&target) }
+        });
         cx.spawn(async move |this, cx| {
-            let path = task.await;
-            let _ = this.update(cx, |p, cx| p.finish_open(path, &name, cx));
+            let opened = task.await;
+            let _ = this.update(cx, |p, cx| match opened {
+                Ok(path) => p.finish_open(Some(path), &name, cx),
+                Err(err) => match err.downcast::<Locked>() {
+                    Ok(locked) => cx.emit(PaneEvent::Locked(locked, target)),
+                    Err(_) => p.finish_open(None, &name, cx),
+                },
+            });
         })
         .detach();
     }
@@ -219,7 +228,7 @@ impl FilePane {
     fn finish_refresh(
         &mut self,
         focus: Option<&str>,
-        outcome: Result<Vec<Row>, String>,
+        outcome: anyhow::Result<Vec<Row>>,
         cx: &mut Context<Self>,
     ) {
         match outcome {

@@ -2,7 +2,7 @@ use anyhow::{anyhow, Result};
 use std::fs::{self, File};
 use zip::ZipArchive;
 
-use crate::services::zip_lock::{self, LOCKED};
+use crate::services::zip_lock::{self, Locked};
 use crate::vfs::split_archive;
 use crate::vfs::types::{ArchiveEntry, FileItem, VirtualFileSystem};
 
@@ -40,23 +40,25 @@ impl VirtualFileSystem for ZipProvider {
             split_archive(src_path).ok_or_else(|| anyhow!("Not a zip path"))?;
         let prefix = format!("{}/", inner_path.trim_matches('/'));
         let mut archive = ZipArchive::new(File::open(host_path)?)?;
-        let key = zip_lock::key(std::path::Path::new(host_path));
+        let host = std::path::Path::new(host_path);
+        let keys = zip_lock::keys(host);
         for index in 0..archive.len() {
             if cancelled() {
                 break;
             }
-            let mut file = zip_lock::entry(&mut archive, index, key.as_ref())?;
-            let name = file.name()?.replace('\\', "/");
+            let entry = archive.by_index_data(index)?;
+            let name = entry.name()?.replace('\\', "/");
             let Some(rel) = name.strip_prefix(&prefix) else {
                 continue;
             };
             let rel = rel.trim_end_matches('/').to_string();
-            if rel.is_empty() || file.is_symlink() {
+            if rel.is_empty() || entry.is_symlink() {
                 continue;
             }
-            if file.is_dir() {
+            if entry.is_dir() {
                 visit(&rel, ArchiveEntry::Dir)?;
             } else {
+                let mut file = zip_lock::entry(&mut archive, host, index, &keys)?;
                 visit(&rel, ArchiveEntry::File(&mut file))?;
             }
         }
@@ -78,7 +80,11 @@ impl VirtualFileSystem for ZipProvider {
         let file = File::open(host_path)?;
         let mut archive = ZipArchive::new(file)?;
         if zip_lock::still_locked(&archive, std::path::Path::new(host_path)) {
-            return Err(anyhow!(LOCKED));
+            return Err(Locked {
+                archive: host_path.into(),
+                entry: None,
+            }
+            .into());
         }
 
         let mut dirs: Vec<FileItem> = Vec::new();
@@ -159,11 +165,12 @@ impl VirtualFileSystem for ZipProvider {
 
         let file = File::open(host_path)?;
         let mut archive = ZipArchive::new(file)?;
-        let key = zip_lock::key(std::path::Path::new(host_path));
+        let host = std::path::Path::new(host_path);
+        let keys = zip_lock::keys(host);
         let index = archive
             .index_for_name(&inner_path)
             .ok_or(zip::result::ZipError::FileNotFound)?;
-        let mut zip_file = zip_lock::entry(&mut archive, index, key.as_ref())?;
+        let mut zip_file = zip_lock::entry(&mut archive, host, index, &keys)?;
         if zip_file.is_dir() {
             return Err(anyhow!(
                 "Cannot extract a directory using extract_to directly"
@@ -323,9 +330,17 @@ mod tests {
             let secret = format!("{root}/docs/secret.txt");
             let dst = tmp.path().join(format!("{cipher:?}.txt"));
 
-            let error = ZipProvider.read_dir(root).unwrap_err().to_string();
-            assert_eq!(error, LOCKED);
-            assert!(ZipProvider.extract_to(&secret, &dst).is_err());
+            let error = ZipProvider.read_dir(root).unwrap_err();
+            assert_eq!(error.to_string(), "This archive needs a password.");
+            assert_eq!(
+                error.downcast_ref::<Locked>(),
+                Some(&zip_lock::tests::whole(&zip_path))
+            );
+            let error = ZipProvider.extract_to(&secret, &dst).unwrap_err();
+            assert_eq!(
+                error.downcast::<Locked>().unwrap().entry.as_deref(),
+                Some("docs/secret.txt")
+            );
 
             zip_lock::remember(&zip_path, &password);
             let items = ZipProvider.read_dir(root).unwrap();

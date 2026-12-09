@@ -190,7 +190,7 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
     if path_str.ends_with(".zip") {
         let file = File::open(archive_path)?;
         let mut archive = zip::ZipArchive::new(file)?;
-        let key = zip_lock::key(archive_path);
+        let keys = zip_lock::keys(archive_path);
 
         if archive.len() > MAX_EXTRACT_ENTRIES {
             return Err(anyhow!(
@@ -203,7 +203,7 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
         let mut dates = HashMap::new();
         let mut opened: Option<(PathBuf, SafeRoot)> = None;
         for i in 0..archive.len() {
-            let mut file = zip_lock::entry(&mut archive, i, key.as_ref())?;
+            let mut file = zip_lock::entry(&mut archive, archive_path, i, &keys)?;
             let name = file.name()?.replace('\\', "/");
             let Some(rel) = out.plain(&name) else {
                 continue;
@@ -1740,10 +1740,12 @@ mod tests {
                 .unwrap();
             assert_eq!(found, "the plan");
             assert!(zip_lock::needs_password(&zip_path));
-            assert!(!zip_lock::unlocks(&zip_path, &format!("{password}x")).unwrap());
+            let whole = zip_lock::tests::whole(&zip_path);
+            assert!(!zip_lock::unlocks(&whole, &format!("{password}x")).unwrap());
 
             let shut = tmp.path().join(format!("{cipher:?}-shut"));
-            assert!(extract_archive(&zip_path, &shut).is_err());
+            let error = extract_archive(&zip_path, &shut).unwrap_err();
+            assert!(error.is::<zip_lock::Locked>());
 
             zip_lock::remember(&zip_path, &password);
             let out = tmp.path().join(format!("{cipher:?}-out"));

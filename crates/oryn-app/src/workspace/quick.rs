@@ -3,9 +3,11 @@ use gpui_kit::*;
 use crate::scale::px;
 
 use super::Workspace;
+use super::dialog::Unlocked;
 use crate::actions::*;
 use crate::quick_view::{QuickEvent, QuickView};
 use crate::theme::black_alpha;
+use oryn_core::services::zip_lock::Locked;
 
 impl Workspace {
     pub(super) fn quick_look(
@@ -23,8 +25,14 @@ impl Workspace {
             });
             return;
         };
-        let Some(path) = crate::pane::materialize(&path) else {
-            return;
+        let path = match crate::pane::materialize(&path) {
+            Ok(path) => path,
+            Err(err) => {
+                if let Ok(locked) = err.downcast::<Locked>() {
+                    self.ask_password(locked, Unlocked::Preview, window, cx);
+                }
+                return;
+            }
         };
         let view = cx.new(|cx| QuickView::new(path, cx));
         let sub = cx.subscribe_in(
@@ -38,7 +46,7 @@ impl Workspace {
                         .active_pane()
                         .clone()
                         .update(cx, |p, cx| p.step_file(d, cx));
-                    if let Some(path) = next.and_then(|p| crate::pane::materialize(&p)) {
+                    if let Some(path) = next.and_then(|p| crate::pane::materialize(&p).ok()) {
                         view.update(cx, |v, cx| {
                             v.load(path, cx);
                             cx.notify();

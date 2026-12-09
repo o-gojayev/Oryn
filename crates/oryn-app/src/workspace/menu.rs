@@ -500,13 +500,12 @@ impl Workspace {
                 self.remember_path(path, RecentKind::File, Reason::Opened)
             }
             PaneEvent::OpenTab(path) => self.open_background_tab(path.clone(), window, cx),
-            PaneEvent::Locked(path) => {
-                let archive = path
-                    .ancestors()
-                    .find(|p| oryn_core::vfs::is_archive_file(p))
-                    .unwrap_or(path);
-                let then = Unlocked::Open(pane.clone(), path.clone());
-                self.ask_password(archive.to_path_buf(), then, window, cx);
+            PaneEvent::Locked(locked, path) => {
+                let then = match locked.entry {
+                    None => Unlocked::Browse(pane.clone(), path.clone()),
+                    Some(_) => Unlocked::Open(pane.clone(), path.clone()),
+                };
+                self.ask_password(locked.clone(), then, window, cx);
             }
             PaneEvent::Back => self.navigate_history(false, window, cx),
             PaneEvent::Forward => self.navigate_history(true, window, cx),

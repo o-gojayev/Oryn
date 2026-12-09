@@ -12,11 +12,12 @@ use oryn_core::batch::{self, BatchKind};
 use oryn_core::clash::{self, Clash, Facts, Preview, Side};
 use oryn_core::compare::{CompareFilesIn, compare_files};
 use oryn_core::format::{fmt_size, time_text};
+use oryn_core::job_queue::JobId;
 use oryn_core::plain_error::plain_error;
 use oryn_core::saved_searches::SavedSearch;
 use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::{mount, transfer};
-use oryn_core::services::zip_lock::{self, Cipher, ZipLock};
+use oryn_core::services::zip_lock::{self, Cipher, Locked, ZipLock};
 use oryn_core::set_date;
 use oryn_core::tools::launch::{Os, open_with_command, remember, split_command};
 use oryn_core::tools::repo::{DiffLine, LineKind, parse_diff};
@@ -119,14 +120,17 @@ pub enum Dialog {
         cipher: Cipher,
     },
     Unlock {
-        archive: PathBuf,
+        locked: Locked,
         then: Unlocked,
     },
 }
 
 pub enum Unlocked {
+    Browse(Entity<FilePane>, PathBuf),
     Open(Entity<FilePane>, PathBuf),
+    Preview,
     Extract(Vec<PathBuf>, PathBuf),
+    Retry(JobId),
 }
 
 pub struct Conflicts {
@@ -336,9 +340,12 @@ impl Dialog {
                 if *jobs == 1 { "" } else { "s" }
             ),
             Dialog::ZipPassword { .. } => "Compress with password".into(),
-            Dialog::Unlock { archive, .. } => format!(
+            Dialog::Unlock { locked, .. } => format!(
                 "Password for \u{201c}{}\u{201d}",
-                names(std::slice::from_ref(archive))
+                locked
+                    .entry
+                    .clone()
+                    .unwrap_or_else(|| names(std::slice::from_ref(&locked.archive)))
             ),
         }
     }
@@ -778,17 +785,19 @@ impl Workspace {
 
     pub(super) fn ask_password(
         &mut self,
-        archive: PathBuf,
+        locked: Locked,
         then: Unlocked,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_dialog(Dialog::Unlock { archive, then }, "", window, cx);
+        if self.dialog.is_none() {
+            self.open_dialog(Dialog::Unlock { locked, then }, "", window, cx);
+        }
     }
 
     fn unlock(
         &mut self,
-        archive: PathBuf,
+        locked: Locked,
         then: Unlocked,
         password: Zeroizing<String>,
         window: &mut Window,
@@ -796,9 +805,9 @@ impl Workspace {
     ) {
         self.close_prompt(window, cx);
         let task = cx.background_spawn({
-            let archive = archive.clone();
+            let locked = locked.clone();
             async move {
-                let unlocked = zip_lock::unlocks(&archive, &password);
+                let unlocked = zip_lock::unlocks(&locked, &password);
                 (unlocked, password)
             }
         });
@@ -807,13 +816,13 @@ impl Workspace {
             let _ = this.update_in(cx, |ws, window, cx| {
                 let error = match unlocked {
                     Ok(true) => {
-                        zip_lock::remember(&archive, &password);
+                        zip_lock::remember(&locked.archive, &password);
                         return ws.unlocked(then, window, cx);
                     }
                     Ok(false) => "Wrong password. Try again.".to_string(),
                     Err(e) => e.to_string(),
                 };
-                ws.ask_password(archive, then, window, cx);
+                ws.ask_password(locked, then, window, cx);
                 ws.fail(error, cx);
             });
         })
@@ -822,8 +831,11 @@ impl Workspace {
 
     fn unlocked(&mut self, then: Unlocked, window: &mut Window, cx: &mut Context<Self>) {
         match then {
-            Unlocked::Open(pane, path) => pane.update(cx, |p, cx| p.navigate(path, cx)),
+            Unlocked::Browse(pane, path) => pane.update(cx, |p, cx| p.navigate(path, cx)),
+            Unlocked::Open(pane, path) => pane.update(cx, |p, cx| p.open_file(path, cx)),
+            Unlocked::Preview => self.quick_look(&QuickLook, window, cx),
             Unlocked::Extract(archives, dir) => self.extract_archives(archives, dir, window, cx),
+            Unlocked::Retry(id) => self.retry_failed(id, cx),
         }
     }
 
@@ -840,13 +852,13 @@ impl Workspace {
         let typed = Zeroizing::new(self.dialog_input.read(cx).value().to_string());
         let value = typed.trim().to_string();
         match dialog {
-            Dialog::Unlock { archive, then } if typed.is_empty() => {
-                self.dialog = Some(Dialog::Unlock { archive, then });
+            Dialog::Unlock { locked, then } if typed.is_empty() => {
+                self.dialog = Some(Dialog::Unlock { locked, then });
                 self.fail("Type the password.", cx);
             }
-            Dialog::Unlock { archive, then } => {
+            Dialog::Unlock { locked, then } => {
                 self.forget_typed_password(window, cx);
-                self.unlock(archive, then, typed, window, cx);
+                self.unlock(locked, then, typed, window, cx);
             }
             Dialog::ZipPassword {
                 sources,

@@ -145,6 +145,7 @@ pub struct Workspace {
     drag_armed: bool,
     hold: Option<Task<()>>,
     quitting: bool,
+    window_handle: AnyWindowHandle,
     #[cfg(test)]
     quit_asked: bool,
 }
@@ -455,6 +456,7 @@ impl Workspace {
             drag_armed: false,
             hold: None,
             quitting: false,
+            window_handle: window.window_handle(),
             #[cfg(test)]
             quit_asked: false,
         };

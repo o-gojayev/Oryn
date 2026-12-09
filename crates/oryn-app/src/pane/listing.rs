@@ -58,19 +58,20 @@ pub(super) async fn hold_walk() {
 pub(super) fn read_listing(
     path: PathBuf,
     cx: &App,
-) -> impl Future<Output = Result<Vec<Row>, String>> + use<> {
+) -> impl Future<Output = anyhow::Result<Vec<Row>>> + use<> {
     let read = cx.background_spawn(async move {
         #[cfg(test)]
         hold_back(&path).await;
-        read_rows(&path).map_err(|err| err.to_string())
+        read_rows(&path)
     });
     let timeout = cx.background_executor().timer(LOAD_TIMEOUT);
     async move {
         match futures::future::select(read, timeout).await {
             futures::future::Either::Left((rows, _)) => rows,
-            futures::future::Either::Right(_) => {
-                Err(format!("timed out after {} s", LOAD_TIMEOUT.as_secs()))
-            }
+            futures::future::Either::Right(_) => Err(anyhow::anyhow!(
+                "timed out after {} s",
+                LOAD_TIMEOUT.as_secs()
+            )),
         }
     }
 }
@@ -114,17 +115,18 @@ fn read_rows(path: &Path) -> anyhow::Result<Vec<Row>> {
         .collect())
 }
 
-pub fn materialize(path: &Path) -> Option<PathBuf> {
+pub fn materialize(path: &Path) -> anyhow::Result<PathBuf> {
     if !oryn_core::vfs::is_virtual(path) {
-        return Some(path.to_path_buf());
+        return Ok(path.to_path_buf());
     }
+    use anyhow::Context as _;
     use oryn_core::vfs::{VfsRouter, VirtualFileSystem};
-    let name = path.file_name()?.to_string_lossy().into_owned();
-    let dst = crate::opener::temp_copy(&name)?;
-    VfsRouter::new()
-        .extract_to(&path.to_string_lossy(), &dst)
-        .ok()?;
-    Some(dst)
+    let dst = path
+        .file_name()
+        .and_then(|name| crate::opener::temp_copy(&name.to_string_lossy()))
+        .context("No room for a temporary copy.")?;
+    VfsRouter::new().extract_to(&path.to_string_lossy(), &dst)?;
+    Ok(dst)
 }
 
 pub(super) fn git_marks(dir: &Path) -> HashMap<String, char> {
