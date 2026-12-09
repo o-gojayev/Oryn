@@ -264,6 +264,7 @@ pub enum PaneEvent {
     Opened(PathBuf),
     OpenedFile(PathBuf),
     OpenTab(PathBuf),
+    Locked(PathBuf),
     Back,
     Forward,
 }

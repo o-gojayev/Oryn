@@ -102,6 +102,7 @@ pub struct Workspace {
     show_shelf: bool,
     search: Entity<InputState>,
     dialog_input: Entity<InputState>,
+    dialog_repeat: Entity<InputState>,
     dialog: Option<Dialog>,
     dialog_error: Option<SharedString>,
     dialog_focus: FocusHandle,
@@ -349,6 +350,17 @@ impl Workspace {
             },
         )
         .detach();
+        let dialog_repeat = cx.new(|cx| InputState::new(window, cx).masked(true));
+        cx.subscribe_in(
+            &dialog_repeat,
+            window,
+            |this, _, ev: &InputEvent, window, cx| {
+                if matches!(ev, InputEvent::PressEnter { .. }) {
+                    this.confirm_prompt(&ConfirmPrompt, window, cx);
+                }
+            },
+        )
+        .detach();
         let focus = l.read(cx).focus.clone();
         window.focus(&focus, cx);
         let check = settings.check_updates;
@@ -400,6 +412,7 @@ impl Workspace {
             show_shelf: false,
             search,
             dialog_input,
+            dialog_repeat,
             dialog: None,
             dialog_error: None,
             dialog_focus: cx.focus_handle(),
@@ -695,6 +708,7 @@ impl Workspace {
             return;
         }
         let pane = self.tabs[side].remove(ix);
+        self.forget_closed_archives(cx);
         let closed = pane.read(cx).closed_snapshot(side as u8, ix);
         self.closed.push(closed);
         self.closed.save();
@@ -2469,6 +2483,7 @@ impl Workspace {
             .on_action(cx.listener(Self::set_date))
             .on_action(cx.listener(Self::show_link_target))
             .on_action(cx.listener(Self::compress_zip))
+            .on_action(cx.listener(Self::compress_zip_with_password))
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::new_folder))
             .on_action(cx.listener(Self::new_folder_with_selection))

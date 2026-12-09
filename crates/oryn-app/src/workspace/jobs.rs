@@ -16,11 +16,12 @@ use oryn_core::plain_error::plain_error;
 use oryn_core::services::fs_transfer::sink::ProgressSink;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
 use oryn_core::services::remote::{mount, transfer};
+use oryn_core::services::zip_lock::{self, Cipher, ZipLock};
 use oryn_core::ui::rename::duplicate_name;
 use oryn_core::undo::{Change, Journal};
 
 use super::Workspace;
-use super::dialog::Dialog;
+use super::dialog::{Dialog, Unlocked};
 use super::extras::SERVER_FOLDER_NO_CHANGES;
 use crate::actions::*;
 use crate::theme::{Palette, black_alpha};
@@ -740,6 +741,7 @@ impl Workspace {
                     ws.forget_cut(cut, &moved, cx);
                 }
                 ws.pump(cx);
+                ws.forget_closed_archives(cx);
                 ws.quit_if_idle(cx);
                 if !report.failed.is_empty() {
                     ws.failed.push(Failed {
@@ -1110,7 +1112,51 @@ impl Workspace {
         );
     }
 
-    pub(super) fn extract_here(&mut self, _: &ExtractHere, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn compress_zip_with_password(
+        &mut self,
+        _: &CompressZipWithPassword,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only(cx) {
+            return;
+        }
+        let Some(sources) = self.sources(cx) else {
+            return;
+        };
+        let dir = self.active_pane().read(cx).op_dir();
+        let dialog = Dialog::ZipPassword {
+            sources,
+            dir,
+            cipher: Cipher::Aes256,
+        };
+        self.open_dialog(dialog, "", window, cx);
+    }
+
+    pub(super) fn compress_locked(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dir: PathBuf,
+        lock: ZipLock,
+        cx: &mut Context<Self>,
+    ) {
+        let target = target_of(Some(&dir), &sources);
+        self.run_job(
+            BatchKind::Compress.verb().into(),
+            BatchKind::Compress,
+            OverwritePolicy::Skip,
+            target,
+            move |p| batch::compress(&sources, Some(&dir), Some(&lock), p),
+            cx,
+        );
+    }
+
+    pub(super) fn extract_here(
+        &mut self,
+        _: &ExtractHere,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.read_only(cx) {
             return;
         }
@@ -1126,13 +1172,48 @@ impl Workspace {
             return;
         }
         let dir = self.active_pane().read(cx).op_dir();
-        self.start_batch(
-            BatchKind::Extract,
-            archives,
-            Some(dir),
-            OverwritePolicy::Skip,
-            cx,
-        );
+        self.extract_archives(archives, dir, window, cx);
+    }
+
+    pub(super) fn extract_archives(
+        &mut self,
+        archives: Vec<PathBuf>,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.background_spawn({
+            let archives = archives.clone();
+            async move { archives.into_iter().find(|a| zip_lock::needs_password(a)) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let locked = task.await;
+            let _ = this.update_in(cx, |ws, window, cx| match locked {
+                Some(archive) => {
+                    ws.ask_password(archive, Unlocked::Extract(archives, dir), window, cx)
+                }
+                None => ws.start_batch(
+                    BatchKind::Extract,
+                    archives,
+                    Some(dir),
+                    OverwritePolicy::Skip,
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn forget_closed_archives(&self, cx: &App) {
+        let open: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .flatten()
+            .map(|pane| pane.read(cx).destination().to_path_buf())
+            .collect();
+        if !self.has_jobs() {
+            zip_lock::keep_only(&open);
+        }
     }
 
     pub(super) fn refresh_panes(

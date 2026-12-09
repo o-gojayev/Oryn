@@ -1,0 +1,284 @@
+use std::fs;
+use std::io::{Read, Write};
+
+use oryn_core::services::zip_lock;
+use zip::unstable::write::FileOptionsExt;
+use zip::write::SimpleFileOptions;
+
+use super::*;
+
+const AES_FIELD: [u8; 2] = [0x01, 0x99];
+
+fn locked_zip(path: &Path, aes: bool, password: &str) {
+    let mut writer = zip::ZipWriter::new(fs::File::create(path).unwrap());
+    let plain = SimpleFileOptions::default();
+    let options = if aes {
+        plain.with_aes_encryption(zip::AesMode::Aes256, password)
+    } else {
+        plain
+            .with_deprecated_encryption(password.as_bytes())
+            .unwrap()
+    };
+    writer.start_file("docs/plan.txt", options).unwrap();
+    writer.write_all(b"the plan").unwrap();
+    writer.start_file("top.txt", options).unwrap();
+    writer.write_all(b"on top").unwrap();
+    writer.finish().unwrap();
+}
+
+fn read_locked(path: &Path, name: &str, password: &str) -> String {
+    let mut archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+    assert!(
+        archive.by_name(name).is_err(),
+        "{name} opened without a password"
+    );
+    let mut text = String::new();
+    archive
+        .by_name_decrypt(name, password.as_bytes())
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
+fn type_twice(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    ws: &Entity<Workspace>,
+    first: &str,
+    second: &str,
+) {
+    type_into_dialog(cx, window, ws, first);
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| ws.set_dialog_repeat(second, w, cx))
+    })
+    .unwrap();
+}
+
+fn hint(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+    frame(cx, window);
+    VisualTestContext::from_window(window, cx)
+        .debug_bounds("cipher-hint")
+        .is_some()
+}
+
+fn row_names_now(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    cx.update(|cx| {
+        ws.read(cx)
+            .pane_at(0)
+            .read(cx)
+            .rows
+            .iter()
+            .map(|r| r.name.to_string())
+            .collect()
+    })
+}
+
+fn no_saved_copy(password: &str) {
+    for entry in fs::read_dir(data_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if let Ok(text) = fs::read(&path) {
+            let found = text
+                .windows(password.len())
+                .any(|w| w == password.as_bytes());
+            assert!(!found, "{} holds the password", path.display());
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn compress_with_password_makes_an_aes_zip_and_refuses_an_empty_or_mismatched_password(
+    cx: &mut TestAppContext,
+) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    fs::create_dir_all(a.join("docs")).unwrap();
+    fs::write(a.join("docs").join("plan.txt"), "the plan").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "docs");
+    send(cx, window, crate::actions::CompressZipWithPassword);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("zip-password"));
+    assert!(hint(cx, window));
+
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(dialog_error(cx, &ws).as_deref(), Some("Type a password."));
+    type_twice(cx, window, &ws, "Tr0ub4dor", "Tr0ub4door");
+    click(cx, window, "dialog-Compress");
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some("The passwords don't match.")
+    );
+    assert!(!a.join("docs.zip").exists());
+
+    type_twice(cx, window, &ws, " Tr0ub4dor ", " Tr0ub4dor ");
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("enter");
+    cx.run_until_parked();
+
+    let zip = a.join("docs.zip");
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(
+        read_locked(&zip, "docs/plan.txt", " Tr0ub4dor "),
+        "the plan"
+    );
+    let bytes = fs::read(&zip).unwrap();
+    assert!(bytes.windows(2).any(|w| w == AES_FIELD));
+    assert_eq!(dialog_text(cx, &ws), "");
+    no_saved_copy("Tr0ub4dor");
+}
+
+#[gpui_kit::test]
+fn compress_with_password_can_use_zipcrypto(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CompressZipWithPassword);
+    click(cx, window, "cipher-zipcrypto");
+    click(cx, window, "cipher-aes");
+    click(cx, window, "cipher-zipcrypto");
+    type_twice(cx, window, &ws, "old-school", "old-school");
+    send(cx, window, crate::actions::ConfirmPrompt);
+
+    let zip = a.join("notes.zip");
+    assert_eq!(read_locked(&zip, "notes.txt", "old-school"), "hello");
+    let bytes = fs::read(&zip).unwrap();
+    assert!(!bytes.windows(2).any(|w| w == AES_FIELD));
+}
+
+#[gpui_kit::test]
+fn a_locked_zip_asks_once_then_browses_previews_and_copies_out(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = a.join("vault.zip");
+    locked_zip(&zip, true, "letmein");
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-vault.zip");
+    assert_eq!(dialog_kind_of(cx, &ws), Some("unlock"));
+    assert_eq!(pane_path(cx, &ws, 0), a);
+
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(dialog_error(cx, &ws).as_deref(), Some("Type the password."));
+    type_into_dialog(cx, window, &ws, "letmein");
+    click(cx, window, "dialog-Unlock");
+    cx.run_until_parked();
+
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(pane_path(cx, &ws, 0), zip);
+    assert_eq!(row_names_now(cx, &ws), ["docs", "top.txt"]);
+
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::QuickLook);
+    let view = cx
+        .update(|cx| ws.read(cx).quick_view())
+        .expect("quick view");
+    let lines = cx.update(|cx| view.read(cx).text_lines().map(|l| l.to_vec()));
+    assert_eq!(lines.unwrap()[0].as_ref(), "on top");
+    send(cx, window, crate::actions::QuickLook);
+
+    double_click(cx, window, "row-docs");
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    cursor_to(cx, &ws, "plan.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+    assert_eq!(fs::read_to_string(b.join("plan.txt")).unwrap(), "the plan");
+    assert!(!zip_lock::needs_password(&zip));
+    no_saved_copy("letmein");
+
+    send(cx, window, crate::actions::GoParent);
+    send(cx, window, crate::actions::GoParent);
+    assert_eq!(pane_path(cx, &ws, 0), a);
+    assert!(zip_lock::needs_password(&zip));
+}
+
+#[gpui_kit::test]
+fn a_wrong_password_says_so_and_asks_again(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = a.join("old.zip");
+    locked_zip(&zip, false, "right");
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-old.zip");
+    type_into_dialog(cx, window, &ws, "wrong");
+    send(cx, window, crate::actions::ConfirmPrompt);
+
+    assert_eq!(dialog_kind_of(cx, &ws), Some("unlock"));
+    assert_eq!(
+        dialog_error(cx, &ws).as_deref(),
+        Some("Wrong password. Try again.")
+    );
+    assert_eq!(dialog_text(cx, &ws), "");
+    assert_eq!(pane_path(cx, &ws, 0), a);
+
+    type_into_dialog(cx, window, &ws, "right");
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(pane_path(cx, &ws, 0), zip);
+    assert_eq!(row_names_now(cx, &ws), ["docs", "top.txt"]);
+}
+
+#[gpui_kit::test]
+fn extract_of_a_locked_zip_asks_for_its_password_and_then_forgets_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = a.join("pack.zip");
+    locked_zip(&zip, true, "unpack");
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "pack.zip");
+    send(cx, window, crate::actions::ExtractHere);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("unlock"));
+    assert!(!a.join("pack").exists());
+
+    type_into_dialog(cx, window, &ws, "unpack");
+    send(cx, window, crate::actions::ConfirmPrompt);
+    cx.run_until_parked();
+
+    assert_eq!(failed_lines(cx, &ws), None);
+    let out = a.join("pack");
+    assert_eq!(
+        fs::read_to_string(out.join("docs").join("plan.txt")).unwrap(),
+        "the plan"
+    );
+    assert_eq!(fs::read_to_string(out.join("top.txt")).unwrap(), "on top");
+    assert!(zip_lock::needs_password(&zip));
+}
+
+#[gpui_kit::test]
+fn an_archive_that_vanished_before_the_check_names_the_problem(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = a.join("gone.zip");
+    locked_zip(&zip, true, "pw");
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "gone.zip");
+    send(cx, window, crate::actions::ExtractHere);
+    fs::remove_file(&zip).unwrap();
+    type_into_dialog(cx, window, &ws, "pw");
+    send(cx, window, crate::actions::ConfirmPrompt);
+
+    assert_eq!(dialog_kind_of(cx, &ws), Some("unlock"));
+    assert!(dialog_error(cx, &ws).is_some_and(|e| !e.contains("pw")));
+    send(cx, window, crate::actions::CancelPrompt);
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+}
+
+#[gpui_kit::test]
+fn compress_with_password_needs_a_selection_outside_an_archive(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = a.join("plain.zip");
+    make_zip(&zip);
+    let (window, ws) = open(cx, &b, &a);
+    send(cx, window, crate::actions::CompressZipWithPassword);
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+
+    cx.update(|cx| {
+        let pane = ws.read(cx).pane_at(0);
+        pane.update(cx, |p, cx| p.navigate(zip.clone(), cx));
+    });
+    cx.run_until_parked();
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::CompressZipWithPassword);
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(pane_path(cx, &ws, 0), zip);
+}

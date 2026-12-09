@@ -767,6 +767,14 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn set_dialog_repeat(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog_repeat.update(cx, |s, cx| {
+            s.set_value(text.to_string(), window, cx);
+            s.focus(window, cx);
+        });
+    }
+
+    #[cfg(test)]
     pub fn saved_search_list(&self) -> Vec<oryn_core::saved_searches::SavedSearch> {
         self.saved_searches.list.clone()
     }

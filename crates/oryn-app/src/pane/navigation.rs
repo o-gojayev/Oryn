@@ -143,6 +143,9 @@ impl FilePane {
                     self.back = back;
                     self.forward = forward;
                 }
+                if err == oryn_core::services::zip_lock::LOCKED {
+                    cx.emit(PaneEvent::Locked(path));
+                }
                 self.error = Some(plain_error(&format!("Can't open this folder: {err}")).into());
             }
         }

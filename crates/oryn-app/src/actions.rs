@@ -67,6 +67,7 @@ actions!(
         SetDate,
         ShowLinkTarget,
         CompressZip,
+        CompressZipWithPassword,
         ExtractHere,
         NewFolder,
         NewFolderWithSelection,
