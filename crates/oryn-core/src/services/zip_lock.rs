@@ -99,6 +99,13 @@ pub(crate) mod tests {
         SERIAL.lock()
     }
 
+    pub(crate) fn made_up() -> String {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!("{now:x}{next}")
+    }
+
     pub(crate) fn locked_zip(path: &Path, cipher: Cipher, password: &str) {
         let mut writer = zip::ZipWriter::new(File::create(path).unwrap());
         let plain = SimpleFileOptions::default();
@@ -124,11 +131,12 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         for cipher in [Cipher::Aes256, Cipher::ZipCrypto] {
             let zip = tmp.path().join(format!("{cipher:?}.zip"));
-            locked_zip(&zip, cipher, "opensesame");
+            let password = made_up();
+            locked_zip(&zip, cipher, &password);
             assert!(needs_password(&zip));
-            assert!(unlocks(&zip, "opensesame").unwrap());
-            for wrong in ["opensesamE", "", "x"] {
-                assert!(!unlocks(&zip, wrong).unwrap(), "{cipher:?} took {wrong:?}");
+            assert!(unlocks(&zip, &password).unwrap());
+            for wrong in [format!("{password}x"), String::new(), made_up()] {
+                assert!(!unlocks(&zip, &wrong).unwrap(), "{cipher:?} took {wrong:?}");
             }
         }
     }
@@ -147,8 +155,8 @@ pub(crate) mod tests {
 
         assert!(!needs_password(&zip));
         assert!(!needs_password(&tar));
-        assert!(unlocks(&zip, "anything").unwrap());
-        assert!(unlocks(&tmp.path().join("gone.zip"), "pw").is_err());
+        assert!(unlocks(&zip, &made_up()).unwrap());
+        assert!(unlocks(&tmp.path().join("gone.zip"), &made_up()).is_err());
     }
 
     #[test]
@@ -157,12 +165,13 @@ pub(crate) mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let zip = tmp.path().join("kept.zip");
         let other = tmp.path().join("other.zip");
-        locked_zip(&zip, Cipher::Aes256, "first");
-        remember(&zip, "first");
-        remember(&zip, "second");
-        remember(&other, "other");
+        let (first, second) = (made_up(), made_up());
+        locked_zip(&zip, Cipher::Aes256, &first);
+        remember(&zip, &first);
+        remember(&zip, &second);
+        remember(&other, &made_up());
         assert!(!needs_password(&zip));
-        assert_eq!(key(&zip).as_deref().map(String::as_str), Some("second"));
+        assert_eq!(key(&zip).as_deref(), Some(&second));
 
         keep_only(&[zip.join("docs"), tmp.path().to_path_buf()]);
         assert!(key(&zip).is_some());
@@ -177,7 +186,7 @@ pub(crate) mod tests {
     fn the_smallest_locked_entry_is_the_one_checked() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("pick.zip");
-        locked_zip(&path, Cipher::ZipCrypto, "pw");
+        locked_zip(&path, Cipher::ZipCrypto, &made_up());
         let zip = ZipArchive::new(File::open(&path).unwrap()).unwrap();
         let index = locked_entry(&zip).unwrap();
         assert_eq!(

@@ -1725,26 +1725,27 @@ mod tests {
         std::os::unix::fs::symlink("plan.txt", src.join("link.txt")).unwrap();
 
         for cipher in [Cipher::Aes256, Cipher::ZipCrypto] {
+            let password = zip_lock::tests::made_up();
             let zip_path = tmp.path().join(format!("{cipher:?}.zip"));
-            let lock = lock(cipher, "s3cret");
+            let lock = lock(cipher, &password);
             compress_zip_locked(std::slice::from_ref(&src), &zip_path, Some(&lock)).unwrap();
 
             let mut archive = zip::ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
             assert!(archive.by_name("src/plan.txt").is_err());
             let mut found = String::new();
             archive
-                .by_name_decrypt("src/plan.txt", b"s3cret")
+                .by_name_decrypt("src/plan.txt", password.as_bytes())
                 .unwrap()
                 .read_to_string(&mut found)
                 .unwrap();
             assert_eq!(found, "the plan");
             assert!(zip_lock::needs_password(&zip_path));
-            assert!(!zip_lock::unlocks(&zip_path, "wrong").unwrap());
+            assert!(!zip_lock::unlocks(&zip_path, &format!("{password}x")).unwrap());
 
             let shut = tmp.path().join(format!("{cipher:?}-shut"));
             assert!(extract_archive(&zip_path, &shut).is_err());
 
-            zip_lock::remember(&zip_path, "s3cret");
+            zip_lock::remember(&zip_path, &password);
             let out = tmp.path().join(format!("{cipher:?}-out"));
             extract_archive(&zip_path, &out).unwrap();
             assert_eq!(
@@ -1770,7 +1771,11 @@ mod tests {
         let file = tmp.path().join("a.txt");
         fs::write(&file, b"a").unwrap();
         let zip_path = tmp.path().join("a.zip");
-        let made = compress_zip_locked(&[file], &zip_path, Some(&lock(Cipher::ZipCrypto, "")));
+        let made = compress_zip_locked(
+            &[file],
+            &zip_path,
+            Some(&lock(Cipher::ZipCrypto, &String::new())),
+        );
         assert!(made.is_err());
         assert!(!zip_path.exists());
     }

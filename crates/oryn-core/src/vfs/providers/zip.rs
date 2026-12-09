@@ -312,12 +312,13 @@ mod tests {
 
     #[test]
     fn a_locked_zip_lists_reads_and_walks_only_with_its_password() {
-        use crate::services::zip_lock::{self, tests::locked_zip, Cipher};
+        use crate::services::zip_lock::{self, tests::locked_zip, tests::made_up, Cipher};
         let _serial = zip_lock::tests::serial();
         let tmp = tempfile::tempdir().unwrap();
         for cipher in [Cipher::Aes256, Cipher::ZipCrypto] {
             let zip_path = tmp.path().join(format!("{cipher:?}.zip"));
-            locked_zip(&zip_path, cipher, "pw");
+            let password = made_up();
+            locked_zip(&zip_path, cipher, &password);
             let root = zip_path.to_str().unwrap();
             let secret = format!("{root}/docs/secret.txt");
             let dst = tmp.path().join(format!("{cipher:?}.txt"));
@@ -326,7 +327,7 @@ mod tests {
             assert_eq!(error, LOCKED);
             assert!(ZipProvider.extract_to(&secret, &dst).is_err());
 
-            zip_lock::remember(&zip_path, "pw");
+            zip_lock::remember(&zip_path, &password);
             let items = ZipProvider.read_dir(root).unwrap();
             let names: Vec<&str> = items.iter().map(|i| i.base.as_str()).collect();
             assert_eq!(names, vec!["docs", "big.txt", "open.txt"]);
