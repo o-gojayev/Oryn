@@ -584,7 +584,9 @@ fn copying_out_under_another_password_asks_for_it_and_leaves_no_partial_copy(
 }
 
 #[gpui_kit::test]
-fn decrypted_copies_go_when_the_zip_is_left_and_the_rest_go_at_quit(cx: &mut TestAppContext) {
+fn decrypted_copies_go_when_the_zip_is_left_or_at_quit_and_plain_ones_stay(
+    cx: &mut TestAppContext,
+) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let zip = a.join("vault.zip");
@@ -614,8 +616,18 @@ fn decrypted_copies_go_when_the_zip_is_left_and_the_rest_go_at_quit(cx: &mut Tes
     assert_eq!(fs::read_to_string(&kept).unwrap(), "top");
     send(cx, window, crate::actions::GoParent);
     assert!(kept.exists());
+
+    double_click(cx, window, "row-vault.zip");
+    unlock_with(cx, window, &ws, &password);
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::OpenEntry);
+    cx.run_until_parked();
+    let held = last_opened("top.txt");
+    assert_eq!(fs::read_to_string(&held).unwrap(), "on top");
     cx.quit();
-    assert!(!kept.exists());
+    assert!(!held.exists());
+    assert!(kept.exists());
+    fs::remove_dir_all(kept.parent().unwrap()).unwrap();
 }
 
 #[gpui_kit::test]
@@ -666,4 +678,10 @@ fn a_wrong_password_checked_behind_a_new_dialog_leaves_that_dialog_alone(cx: &mu
     assert_eq!(dialog_kind_of(cx, &ws), Some("rename"));
     assert_eq!(dialog_error(cx, &ws), None);
     assert_eq!(pane_path(cx, &ws, 1), b);
+    let told = [0, 1].map(|side| notice_of(cx, &ws, side));
+    assert!(
+        told.iter()
+            .any(|n| n.as_deref() == Some("Wrong password. Try again.")),
+        "{told:?}"
+    );
 }

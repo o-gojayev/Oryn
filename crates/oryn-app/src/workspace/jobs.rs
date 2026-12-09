@@ -1263,8 +1263,7 @@ impl Workspace {
             )
             .collect();
         if !self.has_jobs() {
-            let closed = zip_lock::keep_only(&open);
-            crate::opener::drop_copies(|copy| closed.iter().any(|zip| copy.starts_with(zip)));
+            crate::opener::drop_copies(&zip_lock::keep_only(&open));
         }
     }
 

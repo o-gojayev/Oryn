@@ -382,7 +382,7 @@ impl Workspace {
         .detach();
         cx.on_app_quit(|this, _| {
             this.flush_window_place();
-            crate::opener::drop_copies(|_| true);
+            crate::opener::drop_copies(&oryn_core::services::zip_lock::keep_only(&[]));
             async {}
         })
         .detach();

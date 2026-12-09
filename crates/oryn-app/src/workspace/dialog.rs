@@ -827,6 +827,8 @@ impl Workspace {
                 };
                 if ws.ask_password(locked, then, window, cx) {
                     ws.fail(error, cx);
+                } else {
+                    ws.notify_active(error, cx);
                 }
             });
         })

@@ -63,7 +63,8 @@ pub fn temp_copy(source: &Path) -> Option<PathBuf> {
     Some(sub.join(name))
 }
 
-pub fn drop_copies(gone: impl Fn(&Path) -> bool) {
+pub fn drop_copies(closed: &[PathBuf]) {
+    let gone = |source: &Path| closed.iter().any(|zip| source.starts_with(zip));
     COPIES
         .lock()
         .retain(|(source, dir)| !gone(source) || !removed(dir));
