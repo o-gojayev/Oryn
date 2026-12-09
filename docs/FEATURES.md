@@ -18,7 +18,9 @@
 - Cut, Copy and Paste (Ctrl+X, Ctrl+C, Ctrl+V), Swap Panes (Ctrl+U), Open in Terminal, and Properties (Alt+Enter).
 - Copy or move to the other pane (F5, F6), drag and drop between panes and onto folders, duplicate, rename, new file and new folder.
 - Conflicts ask whether to skip or replace before anything is overwritten.
-- Long operations run in the background with a progress bar and a Cancel button.
+- Long operations run in the background with a progress bar, Pause and Cancel buttons. A paused job shows Paused and can still be cancelled.
+- Verify after copy (Settings, or Copy and verify in the copy dialog for one job) reads each copy back and compares its BLAKE3 hash with the source before the file counts as done. A mismatch is listed as failed, the bad copy is removed and a move keeps the original. Verified copies, and any file of 64 MB or more, are written to disk before they are put in place.
+- An optional speed limit (Settings, Copy and move: 10, 50 or 100 MB/s) for copies and moves that write data.
 - Move to Trash or delete permanently, with an optional confirmation.
 - Batch rename with a live preview.
 - Compress a selection to ZIP, and extract `.zip`, `.tar` and `.tar.gz` archives into a new folder.

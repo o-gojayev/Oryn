@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The copy dialog has Copy and verify (Move and verify for a move). It verifies that one job, and its Retry, when Verify after copy is off in Settings. (#413)
+- A speed limit for copies and moves in Settings, Copy and move: Off, 10, 50 or 100 MB/s. It applies to jobs that start after the change. (#413)
+
+### Changed
+- Verify after copy uses BLAKE3 and hashes the source while it copies, so the source is read once. A mismatch is listed as failed, the bad copy is removed and a move keeps the original. (#413)
+- Verified copies, and files of 64 MB or more, are written to disk before they get their final name, so a crash or power loss cannot leave an empty file in place. (#413)
+
 ## [0.0.18] - 2026-12-05
 
 ### Added
