@@ -148,3 +148,48 @@ fn a_speed_limit_from_settings_slows_the_next_job(cx: &mut TestAppContext) {
         assert!(copying.elapsed() >= Duration::from_millis(200));
     }
 }
+
+#[gpui_kit::test]
+fn a_large_copy_paused_and_resumed_from_its_button_matches_byte_for_byte(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let big: Vec<u8> = (0..8 << 20).map(|i| (i % 251) as u8).collect();
+    std::fs::write(a.join("big.bin"), &big).unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    let release = crate::workspace::hold_next_job();
+    start_copy(cx, window, &ws, "big.bin");
+    let progress = job_progress(cx, &ws);
+
+    click(cx, window, "job-pause");
+    assert!(progress.is_paused());
+    assert_eq!(job_view(cx, &ws).title, "Paused");
+    click(cx, window, "job-pause");
+    assert!(!progress.is_paused());
+    release.send(()).unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(std::fs::read(b.join("big.bin")).unwrap(), big);
+    assert_eq!(failed_lines(cx, &ws), None);
+}
+
+#[gpui_kit::test]
+fn cancel_while_paused_stops_the_job_and_copies_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    tree_of(&a, "tree", &["x.txt", "y.txt", "z.txt"]);
+    let (window, ws) = open(cx, &a, &b);
+    let release = crate::workspace::hold_next_job();
+    start_copy(cx, window, &ws, "tree");
+    let progress = job_progress(cx, &ws);
+
+    click(cx, window, "job-pause");
+    assert_eq!(job_view(cx, &ws).title, "Paused");
+    click(cx, window, "job-cancel");
+    assert!(progress.is_cancelled() && progress.is_paused());
+    release.send(()).unwrap();
+    cx.run_until_parked();
+
+    assert!(cx.update(|cx| ws.read(cx).job_view_for_test()).is_none());
+    assert!(!b.join("tree").exists());
+    assert_eq!(failed_lines(cx, &ws), None);
+}
