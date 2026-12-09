@@ -32,6 +32,7 @@ winresource = "0.1"
 
 [dev-dependencies]
 accesskit = "0.24"
+oryn-core = { path = "../oryn-core", features = ["test-support"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 tempfile = "3"
 zip = { version = "9", default-features = false, features = ["deflate"] }
