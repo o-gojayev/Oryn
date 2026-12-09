@@ -37,7 +37,8 @@ pub fn launch(program: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-static COPIES: parking_lot::Mutex<Vec<(PathBuf, PathBuf)>> = parking_lot::Mutex::new(Vec::new());
+static COPIES: parking_lot::Mutex<Vec<(PathBuf, PathBuf, bool)>> =
+    parking_lot::Mutex::new(Vec::new());
 
 fn temp_root() -> PathBuf {
     std::env::temp_dir().join("oryn-archive")
@@ -59,15 +60,18 @@ pub fn temp_copy(source: &Path) -> Option<PathBuf> {
     let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let sub = dir.join(format!("{stamp}-{next}"));
     private_dir(&sub)?;
-    COPIES.lock().push((source.to_path_buf(), sub.clone()));
+    COPIES
+        .lock()
+        .push((source.to_path_buf(), sub.clone(), false));
     Some(sub.join(name))
 }
 
 pub fn drop_copies(closed: &[PathBuf]) {
-    let gone = |source: &Path| closed.iter().any(|zip| source.starts_with(zip));
-    COPIES
-        .lock()
-        .retain(|(source, dir)| !gone(source) || !removed(dir));
+    let mut copies = COPIES.lock();
+    for (source, _, doomed) in copies.iter_mut() {
+        *doomed |= closed.iter().any(|zip| source.starts_with(zip));
+    }
+    copies.retain(|(_, dir, doomed)| !doomed || !removed(dir));
 }
 
 fn removed(dir: &Path) -> bool {
@@ -76,7 +80,10 @@ fn removed(dir: &Path) -> bool {
 
 pub fn drop_stale() {
     let day = std::time::Duration::from_secs(24 * 60 * 60);
-    drop_older(&temp_root(), std::time::SystemTime::now() - day);
+    let root = temp_root();
+    if private_root(&root).is_some() {
+        drop_older(&root, std::time::SystemTime::now() - day);
+    }
 }
 
 fn drop_older(root: &Path, before: std::time::SystemTime) {
@@ -132,6 +139,28 @@ mod tests {
         super::drop_older(tmp.path(), SystemTime::now() + Duration::from_secs(60));
         assert!(!tmp.path().join("1").exists());
         super::drop_older(&tmp.path().join("gone"), SystemTime::now());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_could_not_be_deleted_is_tried_again_later() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let shut = tmp.path().join("shut");
+        let dir = shut.join("1");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plan.txt"), b"plan").unwrap();
+        let zip = tmp.path().join("vault.zip");
+        super::COPIES
+            .lock()
+            .push((zip.join("plan.txt"), dir.clone(), false));
+
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).unwrap();
+        super::drop_copies(std::slice::from_ref(&zip));
+        assert!(dir.exists());
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        super::drop_copies(&[]);
+        assert!(!dir.exists());
     }
 
     #[cfg(unix)]
