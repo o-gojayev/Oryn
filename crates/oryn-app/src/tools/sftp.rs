@@ -60,6 +60,15 @@ fn parent(dir: &str) -> String {
     }
 }
 
+fn plain_warning(p: &Palette) -> Div {
+    status_line(
+        "Plain FTP sends your password and files unencrypted.",
+        true,
+        p,
+    )
+    .debug_selector(|| "sftp-plain-warning".into())
+}
+
 fn unknown_host(err: &str) -> Option<String> {
     if !err.contains("Unknown SSH host key") {
         return None;
@@ -169,7 +178,19 @@ impl SftpTool {
                 .update(cx, |s, cx| s.set_value(port, window, cx));
         }
         self.form.protocol = protocol;
-        self.form.use_key &= protocol == Protocol::Sftp;
+        if protocol != Protocol::Sftp {
+            self.set_use_key(false, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_use_key(&mut self, use_key: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.use_key != use_key {
+            self.form
+                .secret
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.form.use_key = use_key;
         cx.notify();
     }
 
@@ -505,17 +526,15 @@ impl SftpTool {
                                 .child(
                                     chip("auth-pass", "Password", !self.form.use_key, p)
                                         .debug_selector(|| "sftp-auth-pass".into())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.form.use_key = false;
-                                            cx.notify();
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_use_key(false, window, cx)
                                         })),
                                 )
                                 .child(
                                     chip("auth-key", "Private key file", self.form.use_key, p)
                                         .debug_selector(|| "sftp-auth-key".into())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.form.use_key = true;
-                                            cx.notify();
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_use_key(true, window, cx)
                                         })),
                                 ),
                         )
@@ -538,14 +557,7 @@ impl SftpTool {
                         ),
                     )
                     .when(self.form.protocol == Protocol::Ftp, |d| {
-                        d.child(
-                            status_line(
-                                "Plain FTP sends your password and files unencrypted.",
-                                true,
-                                p,
-                            )
-                            .debug_selector(|| "sftp-plain-warning".into()),
-                        )
+                        d.child(plain_warning(p))
                     })
                     .child(status_line(
                         "Passwords are used for this session only and never saved.",
@@ -613,6 +625,10 @@ impl SftpTool {
                         }),
                 )
         });
+        let plain = self
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.protocol == Protocol::Ftp);
         let up = parent(&self.remote_dir);
         let at_root = self.remote_dir == "/";
         div()
@@ -684,6 +700,7 @@ impl SftpTool {
                         .children(rows),
                 )
             })
+            .when(plain, |d| d.child(plain_warning(p)))
             .child(status_line(
                 format!("Downloads go to {}", self.local_dir.display()),
                 false,
@@ -818,6 +835,10 @@ impl SftpTool {
 
     pub fn port_text(&self, cx: &App) -> String {
         value(&self.form.port, cx)
+    }
+
+    pub fn secret_text(&self, cx: &App) -> String {
+        value(&self.form.secret, cx)
     }
 
     pub fn note_text(&self) -> Option<String> {

@@ -32,17 +32,17 @@ fn fill_ftp(
 }
 
 fn wait_for_note(cx: &mut TestAppContext, tool: &Entity<SftpTool>, needle: &str) -> String {
-    for _ in 0..400 {
+    let mut note = String::new();
+    let shown = (0..400).any(|_| {
+        std::thread::sleep(Duration::from_millis(25));
         cx.run_until_parked();
-        let note = cx
+        note = cx
             .update(|cx| tool.read(cx).note_text())
             .unwrap_or_default();
-        if note.contains(needle) {
-            return note;
-        }
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    panic!("the tool never said {needle}");
+        note.contains(needle)
+    });
+    assert!(shown, "the tool never said {needle}: {note}");
+    note
 }
 
 fn saved_on(port: u16) -> RemoteProfile {
@@ -87,7 +87,27 @@ fn ftp_connects_from_the_tool_and_copies_both_ways_in_the_pane(cx: &mut TestAppC
     assert_eq!(cx.update(|cx| tool.read(cx).protocol()), Protocol::Ftp);
     click(cx, window, "sftp-protocol-SFTP");
     click(cx, window, "sftp-auth-key");
+    cx.update_window(window, |_, w, cx| {
+        tool.update(cx, |t, cx| {
+            t.fill_form(
+                "Box",
+                "127.0.0.1",
+                22,
+                "me",
+                "/home/me/.ssh/id_ed25519",
+                true,
+                w,
+                cx,
+            )
+        });
+    })
+    .unwrap();
     click(cx, window, "sftp-protocol-FTPS");
+    assert_eq!(
+        cx.update(|cx| tool.read(cx).secret_text(cx)),
+        "",
+        "a key path is never sent as an FTP password"
+    );
     assert!(
         !shows(cx, window, "sftp-auth-key"),
         "FTP logs in with a password"
@@ -105,6 +125,7 @@ fn ftp_connects_from_the_tool_and_copies_both_ways_in_the_pane(cx: &mut TestAppC
     fill_ftp(cx, window, &tool, &server, test_support::PASSWORD);
     click(cx, window, "sftp-connect");
     wait_for(cx, window, "sftp-open-pane");
+    assert!(shows(cx, window, "sftp-plain-warning"));
     let saved = saved_on(server.profile.port);
     assert_eq!(saved.protocol, Protocol::Ftp);
     assert_eq!(saved.password, None, "the password is never saved");
@@ -164,6 +185,10 @@ fn ftp_connects_from_the_tool_and_copies_both_ways_in_the_pane(cx: &mut TestAppC
     fill_ftp(cx, window, &tool, &server, test_support::PASSWORD);
     click(cx, window, "sftp-connect");
     wait_for(cx, window, "sftp-open-pane");
+    assert!(
+        shows(cx, window, "sftp-plain-warning"),
+        "a saved FTP server warns after it connects too"
+    );
     click(cx, window, "sftp-disconnect");
 }
 
@@ -205,6 +230,7 @@ fn ftps_refuses_an_untrusted_certificate_and_connects_once_it_is_trusted(cx: &mu
     fill_ftp(cx, window, &tool, &server, test_support::PASSWORD);
     click(cx, window, "sftp-connect");
     wait_for(cx, window, "sftp-open-pane");
+    assert!(!shows(cx, window, "sftp-plain-warning"));
     assert_eq!(saved_on(server.profile.port).protocol, Protocol::Ftps);
 }
 
