@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- FTP and FTPS servers. The server tool (Ctrl+Shift+R) has SFTP, FTPS and FTP buttons, and the port follows the choice (22 or 21). Saved servers, the server pane, copy out, upload and move work the same as with SFTP. FTPS uses explicit TLS and checks the server certificate, so an untrusted certificate stops the connection with a plain message and the password is not sent. Plain FTP shows a warning that the password and files travel unencrypted. Servers saved before keep working as SFTP. Names from the server with `/`, `\`, `..` or a NUL are skipped.
+
 ## [0.0.18] - 2026-12-05
 
 ### Added

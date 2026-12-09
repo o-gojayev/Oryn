@@ -15,7 +15,7 @@ graph TD
     end
 
     subgraph Core ["crates/oryn-core"]
-        Services["services: listing, transfer, delete, archives, watcher, SFTP"]
+        Services["services: listing, transfer, delete, archives, watcher, SFTP and FTP"]
         Vfs["vfs: local disk and archives"]
         Logic["tools, search, compare, git, preview, settings, update"]
         Safe["fs_safe: path-safe writes"]
@@ -29,7 +29,7 @@ graph TD
 
 `crates/oryn-core` (edition 2021) has no UI code, so everything in it is unit tested:
 
-- `services/` lists folders, copies and moves with progress, deletes or trashes, packs and unpacks archives, watches folders and talks to SFTP servers.
+- `services/` lists folders, copies and moves with progress, deletes or trashes, packs and unpacks archives, watches folders and talks to SFTP, FTPS and FTP servers. `services/remote/session.rs` hides which protocol a server uses behind one `RemoteSession`.
 - `batch` runs multi-item operations (copy, move, trash, delete, compress, extract) and reports progress through `Progress`.
 - `tools/` holds the logic behind each power tool: `find`, `repo` (Git), `dircmp`, `checksum`, `tags` and `textreplace`.
 - `preview` sorts files into kinds, highlights code, parses Markdown and builds hex dumps for Quick View.
@@ -46,7 +46,7 @@ graph TD
 
 ## Packaging and releases
 
-`scripts/package.sh` builds the release binary and wraps it for the platform it runs on: an `.app` inside a `.dmg` on macOS, an NSIS installer and a portable `.exe` on Windows, and a `.deb` and `.tar.gz` on Linux. `.github/workflows/release.yml` runs it on all three platforms and uploads the results to a draft GitHub release named after the version in `Cargo.toml`. Run the workflow with `publish` on, or push a `v*` tag, to publish it. The macOS app is signed ad hoc unless the Developer ID secrets are set: `MACOS_CERTIFICATE_P12` (base64 of the .p12), `MACOS_CERTIFICATE_PASSWORD` and `MACOS_SIGNING_IDENTITY` sign it, and `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` (an App Store Connect API key) notarize and staple the app and the `.dmg`. The script stops if the binary links to a library under `/opt/homebrew` or `/usr/local`, because users do not have it. SFTP uses `ssh2` with OpenSSL built in on macOS for the same reason.
+`scripts/package.sh` builds the release binary and wraps it for the platform it runs on: an `.app` inside a `.dmg` on macOS, an NSIS installer and a portable `.exe` on Windows, and a `.deb` and `.tar.gz` on Linux. `.github/workflows/release.yml` runs it on all three platforms and uploads the results to a draft GitHub release named after the version in `Cargo.toml`. Run the workflow with `publish` on, or push a `v*` tag, to publish it. The macOS app is signed ad hoc unless the Developer ID secrets are set: `MACOS_CERTIFICATE_P12` (base64 of the .p12), `MACOS_CERTIFICATE_PASSWORD` and `MACOS_SIGNING_IDENTITY` sign it, and `APPLE_API_KEY_P8`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER` (an App Store Connect API key) notarize and staple the app and the `.dmg`. The script stops if the binary links to a library under `/opt/homebrew` or `/usr/local`, because users do not have it. SFTP uses `ssh2` with OpenSSL built in on macOS for the same reason, and FTPS uses `suppaftp` with rustls, so it links no system TLS library.
 
 ## Performance (Linux, 2026-11-22)
 
