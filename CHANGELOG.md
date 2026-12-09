@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- FTP and FTPS servers. The server tool (Ctrl+Shift+R) has SFTP, FTPS and FTP buttons, and the port follows the choice (22 or 21). Saved servers, the server pane, copy out, upload and move work the same as with SFTP. FTPS uses explicit TLS and checks the server certificate, so an untrusted certificate stops the connection with a plain message and the password is not sent. Plain FTP shows a warning that the password and files travel unencrypted. Servers saved before keep working as SFTP. Links on the server to folders open as folders, and removing a link leaves its target. A server that stops answering times out after 30 seconds, a transfer that moves under 4 KB in 30 seconds stops, and a download the server breaks off keeps the file it was going to replace. Names from the server with `/`, `\`, `..`, a line break or a NUL are skipped, and so are links whose name and target cannot be told apart.
 - Checksums has BLAKE3 next to SHA-256 and SHA-512, and the three are hashed side by side, so a large file is done sooner than before. SHA-1 and MD5 are added when you pick them or paste a value of their length, and are marked as not secure, for matching old checksums only.
 - Create checksum file writes a `.sha256`, `.sha512`, `.b3`, `.sha1` or `.md5` file for the selected files and folders, in the format `sha256sum -c` reads. Open Checksums on such a file, or on a `SHA256SUMS`-style file, to check every listed file. Each shows OK, FAILED or MISSING with a summary. Paths that leave the folder, including links that point outside, are marked invalid instead of read, and pipes and devices are never opened.
 - The copy dialog has Copy and verify (Move and verify for a move). It verifies that one job, and its Retry, when Verify after copy is off in Settings. It is not offered for files inside archives or on servers, and is refused for a server destination. (#413)
@@ -17,6 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Verify after copy uses BLAKE3 and hashes the source while it copies, so the source is read once. A mismatch is listed as failed, the bad copy is removed, a file already at the target stays as it was and a move keeps the original. (#413)
 - Files of 64 MB or more are written to disk before they get their final name, so a crash or power loss cannot leave an empty file in place. (#413)
+
+### Fixed
+- Download in the server tool writes to a work file first, so a download that fails or breaks off keeps the local file it would replace. Before, that file was emptied at the start.
 
 ## [0.0.18] - 2026-12-05
 

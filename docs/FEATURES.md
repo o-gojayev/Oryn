@@ -4,7 +4,7 @@
 
 - Two independent panes, each with its own tabs, history and selection. Switch with Tab, or go single-pane with Ctrl+\\.
 - List, grid and column views. Grid view shows image thumbnails.
-- A sidebar with favourites, drives, saved SFTP servers and colour tags. Add a folder to Favourites with + or Ctrl+D, remove it with the × on hover, and click a section title to collapse it.
+- A sidebar with favourites, drives, saved servers and colour tags. Add a folder to Favourites with + or Ctrl+D, remove it with the × on hover, and click a section title to collapse it.
 - Breadcrumbs, Go to Folder (Ctrl+L or the pencil in the path bar), a filter box per pane, and a command palette (Ctrl+P) that runs any command or jumps to a typed path such as `~/Downloads`.
 - The More menu (…) holds view, sort and hidden-file options and the folder commands.
 - Git status letters and tag colours appear next to each file.
@@ -47,7 +47,7 @@ Press F3 or Ctrl+Y. Arrow keys step through the folder.
 - **Checksums** (Ctrl+Shift+K): SHA-256, SHA-512 and BLAKE3, hashed side by side, with a field to paste an expected value. SHA-1 and MD5 are added when you pick their chip or paste a value of their length, and are marked as not secure, for matching old checksums only. Create checksum file writes `<name>.sha256` (or `.sha512`, `.b3`, `.sha1`, `.md5`) for the selected files and the files inside selected folders, in the format `sha256sum -c` reads. Open Checksums on a checksum file (a name ending in one of those extensions, `SHA256SUMS`, `MD5SUMS`, `B3SUMS` and the like, `CHECKSUMS` or `checksums.txt`) to check every file it lists: each shows OK, FAILED, MISSING, UNREADABLE or INVALID LINE, with a summary. A line whose path leaves the folder, through `..`, an absolute path or a link that points outside, is marked invalid and not read, and anything that is not a regular file, such as a pipe or a device, is not opened. A list larger than 64 MiB, or one with no checksums, is hashed like any other file instead.
 - **Disk space** (Ctrl+Shift+S) shows what takes up room in a folder.
 - **Tags**: colour-tag files and list everything with a tag.
-- **SFTP** (Ctrl+Shift+R): saved profiles, host key check on first connect, browse, download and upload.
+- **SFTP, FTPS and FTP** (Ctrl+Shift+R): saved profiles, host key check on first SFTP connect, browse, download and upload. FTPS uses explicit TLS (AUTH TLS) and checks the server certificate against the built-in list of trusted roots; an untrusted certificate stops the connection before the password is sent. Plain FTP shows a warning that the password and files travel unencrypted. FTP and FTPS use passive mode and password login; the port follows the protocol (22 or 21).
 
 ## Terminal
 
