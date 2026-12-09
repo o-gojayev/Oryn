@@ -1,10 +1,12 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gpui_kit::component::input::InputState;
-use oryn_core::format::fmt_size;
-use oryn_core::tools::checksum::{Sums, hash_file, matches};
+use oryn_core::format::{fmt_size, plural};
+use oryn_core::tools::checksum::{
+    Algo, Status, Sums, check, create_list, hash_file, is_list, list_path, matches, read_list,
+};
 use parking_lot::Mutex;
 
 use super::*;
@@ -12,6 +14,7 @@ use crate::icons::file_icon;
 use crate::theme::{mono_font, palette};
 
 type Snapshot = (PathBuf, u64, Option<Result<Sums, String>>);
+type Listing = Option<Result<(Algo, Vec<String>), String>>;
 
 struct Item {
     path: PathBuf,
@@ -22,17 +25,30 @@ struct Item {
 pub struct ChecksumTool {
     items: Arc<Mutex<Vec<Item>>>,
     done: Arc<AtomicU64>,
-    total: u64,
+    total: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     expected: Entity<InputState>,
     busy: bool,
     task: Option<Task<()>>,
     copied: Option<String>,
+    dir: PathBuf,
+    targets: Vec<PathBuf>,
+    algo: Algo,
+    made: Option<Result<String, String>>,
+    list: Option<PathBuf>,
+    listing: Arc<Mutex<Listing>>,
+    checked: Arc<Mutex<Vec<Status>>>,
     pub focus: FocusHandle,
 }
 
 fn not_downloaded(path: &std::path::Path) -> bool {
     oryn_core::cloud::listing_state(path) == oryn_core::cloud::CloudState::Placeholder
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 impl EventEmitter<ToolEvent> for ChecksumTool {}
@@ -58,18 +74,32 @@ impl ChecksumTool {
             .filter(|i| !not_downloaded(&i.path))
             .map(|i| i.size)
             .sum();
+        let list = match ctx.targets.as_slice() {
+            [one] if one.is_file() && is_list(&name_of(one)) => Some(one.clone()),
+            _ => None,
+        };
         let mut tool = Self {
             items: Arc::new(Mutex::new(items)),
             done: Arc::default(),
-            total,
+            total: Arc::new(AtomicU64::new(total)),
             cancel: Arc::default(),
             expected,
             busy: false,
             task: None,
             copied: None,
+            dir: ctx.dir.clone(),
+            targets: ctx.targets.clone(),
+            algo: Algo::Sha256,
+            made: None,
+            list,
+            listing: Arc::default(),
+            checked: Arc::default(),
             focus: cx.focus_handle(),
         };
-        tool.start(cx);
+        match tool.list.clone() {
+            Some(list) => tool.verify(list, cx),
+            None => tool.start(cx),
+        }
         tool
     }
 
@@ -91,12 +121,66 @@ impl ChecksumTool {
                         items.lock()[i].sums = Some(Err("Not downloaded".to_string()));
                         continue;
                     }
-                    let res = match hash_file(&path, &done, &cancel) {
+                    let res = match hash_file(&path, &Algo::ALL, &done, &cancel) {
                         Ok(Some(s)) => Ok(s),
                         Ok(None) => return,
                         Err(e) => Err(e.to_string()),
                     };
                     items.lock()[i].sums = Some(res);
+                }
+            },
+            |t, _, _| t.busy = false,
+        ));
+    }
+
+    fn create(&mut self, cx: &mut Context<Self>) {
+        let out = list_path(&self.dir, &self.targets, self.algo);
+        let targets = self.targets.clone();
+        let algo = self.algo;
+        let (done, total, cancel) = (self.done.clone(), self.total.clone(), self.cancel.clone());
+        done.store(0, Ordering::Relaxed);
+        total.store(0, Ordering::Relaxed);
+        self.busy = true;
+        self.made = None;
+        self.task = Some(run_bg(
+            cx,
+            move || {
+                create_list(&out, &targets, algo, &done, &total, &cancel)
+                    .map(|n| format!("Saved {} with {}.", name_of(&out), plural(n, "file")))
+                    .map_err(|e| e.to_string())
+            },
+            |t, made, cx| {
+                t.busy = false;
+                if made.is_ok() {
+                    cx.emit(ToolEvent::Changed);
+                }
+                t.made = Some(made);
+            },
+        ));
+    }
+
+    fn verify(&mut self, list: PathBuf, cx: &mut Context<Self>) {
+        let listing = self.listing.clone();
+        let checked = self.checked.clone();
+        let done = self.done.clone();
+        let cancel = self.cancel.clone();
+        self.busy = true;
+        self.task = Some(run_bg(
+            cx,
+            move || {
+                let base = list.parent().unwrap_or(Path::new(""));
+                let (algo, lines) = match read_list(&list) {
+                    Ok(read) => read,
+                    Err(e) => {
+                        *listing.lock() = Some(Err(e.to_string()));
+                        return;
+                    }
+                };
+                let names = lines.iter().map(|l| l.name.clone()).collect();
+                *listing.lock() = Some(Ok((algo, names)));
+                for line in &lines {
+                    let status = check(base, line, algo, &done, &cancel);
+                    checked.lock().extend(status);
                 }
             },
             |t, _, _| t.busy = false,
@@ -111,8 +195,8 @@ impl ChecksumTool {
 
     fn hash_row(
         &self,
-        id: (&'static str, usize),
-        algo: &'static str,
+        ix: usize,
+        algo: Algo,
         sum: &str,
         hit: bool,
         p: &Palette,
@@ -120,8 +204,18 @@ impl ChecksumTool {
     ) -> Stateful<Div> {
         let text = sum.to_string();
         let copied = self.copied.as_deref() == Some(sum);
+        let label = if algo.not_secure() {
+            format!(
+                "Copy {}, for matching old checksums only, not secure",
+                algo.label()
+            )
+        } else {
+            format!("Copy {}", algo.label())
+        };
         div()
-            .id(id)
+            .id((algo.ext(), ix))
+            .role(Role::Button)
+            .aria_label(label)
             .flex()
             .items_center()
             .gap(px(10.0))
@@ -138,7 +232,7 @@ impl ChecksumTool {
                     .flex_none()
                     .text_size(px(11.0))
                     .text_color(if hit { p.tone(0x34c759) } else { p.text_muted })
-                    .child(algo),
+                    .child(algo.label()),
             )
             .child(
                 div()
@@ -150,6 +244,15 @@ impl ChecksumTool {
                     .text_color(p.text_strong)
                     .child(sum.to_string()),
             )
+            .when(algo.not_secure(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.0))
+                        .text_color(p.tone(0xff9f0a))
+                        .child("Not secure"),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -157,6 +260,131 @@ impl ChecksumTool {
                     .text_color(p.text_muted)
                     .child(if copied { "Copied" } else { "Copy" }),
             )
+    }
+
+    fn create_row(&self, p: &Palette, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(p.text_muted)
+                    .child("Checksum file"),
+            )
+            .children(Algo::ALL.into_iter().enumerate().map(|(ix, algo)| {
+                chip(("checksum-algo", ix), algo.label(), self.algo == algo, p)
+                    .debug_selector(move || format!("checksum-algo-{}", algo.ext()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.algo = algo;
+                        cx.notify();
+                    }))
+            }))
+            .child(div().flex_1())
+            .when(!self.busy, |d| {
+                d.child(
+                    button("checksum-create", "Create checksum file", Tone::Primary, p)
+                        .debug_selector(|| "checksum-create".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+                )
+            })
+    }
+
+    fn render_verify(&self, list: &Path, p: &Palette) -> Div {
+        let listing = self.listing.lock().clone();
+        let checked = self.checked.lock().clone();
+        let name = name_of(list);
+        let subtitle = match &listing {
+            Some(Ok((algo, _))) => format!("{} checksums listed in {name}.", algo.label()),
+            _ => format!("Checking the files listed in {name}."),
+        };
+        let (names, error) = match listing {
+            Some(Ok((_, names))) => (names, None),
+            Some(Err(e)) => (Vec::new(), Some(e)),
+            None => (Vec::new(), None),
+        };
+        let mut counts = [0usize; 5];
+        let mut rows = Vec::new();
+        for (ix, (file, status)) in names.into_iter().zip(checked).enumerate() {
+            let (slot, word, color) = match &status {
+                Status::Ok => (0, "OK", p.tone(0x34c759)),
+                Status::Failed => (1, "FAILED", p.tone(0xff6961)),
+                Status::Missing => (2, "MISSING", p.tone(0xff9f0a)),
+                Status::Unreadable(_) => (3, "UNREADABLE", p.tone(0xff6961)),
+                Status::Invalid => (4, "INVALID LINE", p.text_muted),
+            };
+            counts[slot] += 1;
+            let text = match status {
+                Status::Unreadable(e) => format!("{file} ({e})"),
+                _ => file,
+            };
+            rows.push(
+                div()
+                    .debug_selector(move || format!("checksum-check-{ix}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .px(px(10.0))
+                    .py(px(5.0))
+                    .border_b_1()
+                    .border_color(p.ink(0.06))
+                    .child(
+                        div()
+                            .w(px(96.0))
+                            .flex_none()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color)
+                            .child(word),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .text_color(p.text_strong)
+                            .child(text),
+                    ),
+            );
+        }
+        let words = ["OK", "failed", "missing", "unreadable", "invalid lines"];
+        let summary = counts
+            .iter()
+            .zip(words)
+            .filter(|(n, _)| **n > 0)
+            .map(|(n, w)| format!("{n} {w}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let all_ok = counts[0] == rows.len();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(header("Checksums", subtitle, p))
+            .child(
+                list_box(p).child(
+                    div()
+                        .id("checked")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .children(rows),
+                ),
+            )
+            .children(
+                error.map(|e| {
+                    status_line(e, true, p).debug_selector(|| "checksum-list-error".into())
+                }),
+            )
+            .when(!self.busy && !summary.is_empty(), |d| {
+                d.child(
+                    status_line(summary, !all_ok, p)
+                        .debug_selector(|| "checksum-summary".into())
+                        .when(all_ok, |s| s.text_color(p.tone(0x34c759))),
+                )
+            })
     }
 }
 
@@ -174,10 +402,26 @@ impl ChecksumTool {
             .iter()
             .map(|i| {
                 let name = i.path.file_name().unwrap().to_string_lossy().into_owned();
-                let sum = i.sums.clone().map(|r| r.map(|s| s.sha256));
+                let sum = i.sums.clone().map(|r| r.map(|s| s[0].1.clone()));
                 (name, sum)
             })
             .collect()
+    }
+
+    pub fn busy(&self) -> bool {
+        self.busy
+    }
+
+    pub fn made(&self) -> Option<Result<String, String>> {
+        self.made.clone()
+    }
+
+    pub fn checked(&self) -> Vec<(String, Status)> {
+        let names = match self.listing.lock().clone() {
+            Some(Ok((_, names))) => names,
+            _ => Vec::new(),
+        };
+        names.into_iter().zip(self.checked.lock().clone()).collect()
     }
 }
 
@@ -190,12 +434,19 @@ impl Drop for ChecksumTool {
 impl Render for ChecksumTool {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        if let Some(list) = self.list.clone() {
+            return div()
+                .track_focus(&self.focus)
+                .size_full()
+                .child(self.render_verify(&list, &p));
+        }
         let expected = value(&self.expected, cx);
         let done = self.done.load(Ordering::Relaxed);
-        let fraction = if self.total == 0 {
+        let total = self.total.load(Ordering::Relaxed);
+        let fraction = if total == 0 {
             1.0
         } else {
-            done as f32 / self.total as f32
+            done as f32 / total as f32
         };
         let rows: Vec<Snapshot> = self
             .items
@@ -212,10 +463,7 @@ impl Render for ChecksumTool {
             .into_iter()
             .enumerate()
             .map(|(ix, (path, size, sums))| {
-                let name = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let name = name_of(&path);
                 let body = match &sums {
                     None => div()
                         .px(px(8.0))
@@ -229,25 +477,13 @@ impl Render for ChecksumTool {
                         .child(e.clone()),
                     Some(Ok(s)) => {
                         let m = matches(s, &expected);
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(self.hash_row(
-                                ("sha256", ix),
-                                "SHA-256",
-                                &s.sha256,
-                                m == Some("SHA-256"),
-                                &p,
-                                cx,
-                            ))
-                            .child(self.hash_row(
-                                ("sha512", ix),
-                                "SHA-512",
-                                &s.sha512,
-                                m == Some("SHA-512"),
-                                &p,
-                                cx,
-                            ))
+                        div().flex().flex_col().children(
+                            s.iter()
+                                .map(|(algo, sum)| {
+                                    self.hash_row(ix, *algo, sum, m == Some(algo.label()), &p, cx)
+                                })
+                                .collect::<Vec<_>>(),
+                        )
                     }
                 };
                 div()
@@ -278,8 +514,14 @@ impl Render for ChecksumTool {
                             ),
                     )
                     .child(body)
-            });
+            })
+            .collect::<Vec<_>>();
         let empty_state = self.items.lock().is_empty();
+        let hint = if self.targets.is_empty() {
+            "Select one or more files in the pane, then open Checksums."
+        } else {
+            "Folders have no checksum of their own. Create a checksum file to list their files."
+        };
         div()
             .track_focus(&self.focus)
             .size_full()
@@ -288,7 +530,7 @@ impl Render for ChecksumTool {
             .gap(px(12.0))
             .child(header(
                 "Checksums",
-                "SHA-256 and SHA-512 for the selected files. Click a value to copy it.",
+                "SHA-256, SHA-512, BLAKE3, SHA-1 and MD5 for the selected files. Click a value to copy it.",
                 &p,
             ))
             .child(
@@ -298,6 +540,11 @@ impl Render for ChecksumTool {
                     .gap(px(8.0))
                     .child(field(&self.expected, &p)),
             )
+            .when(!self.targets.is_empty(), |d| d.child(self.create_row(&p, cx)))
+            .when_some(self.made.clone(), |d, made| {
+                let (text, error) = made.map_or_else(|e| (e, true), |s| (s, false));
+                d.child(status_line(text, error, &p).debug_selector(|| "checksum-made".into()))
+            })
             .when(self.busy, |d| {
                 d.child(
                     div()
@@ -315,11 +562,7 @@ impl Render for ChecksumTool {
                 )
             })
             .child(if empty_state {
-                list_box(&p).child(empty(
-                    "hash",
-                    "Select one or more files in the pane, then open Checksums.",
-                    &p,
-                ))
+                list_box(&p).child(empty("hash", hint, &p))
             } else {
                 list_box(&p).child(
                     div()
@@ -328,6 +571,13 @@ impl Render for ChecksumTool {
                         .overflow_y_scroll()
                         .children(cards),
                 )
+            })
+            .when(!empty_state, |d| {
+                d.child(status_line(
+                    "MD5 and SHA-1 are for matching old checksums only. They are not secure.",
+                    false,
+                    &p,
+                ))
             })
             .when(!expected.trim().is_empty() && any_done, |d| {
                 d.child(match verdict {
