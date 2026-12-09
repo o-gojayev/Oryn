@@ -26,6 +26,7 @@ use oryn_core::history;
 use oryn_core::links::LinkState;
 use oryn_core::media_columns::{MediaColumn, MediaValue};
 use oryn_core::services::remote::mount;
+use oryn_core::services::zip_lock::Locked;
 use oryn_core::spring::{Delay, SpringTimer};
 use oryn_core::type_jump::{self, TypeBuffer};
 pub use oryn_core::ui::arrange::ViewMode;
@@ -264,6 +265,7 @@ pub enum PaneEvent {
     Opened(PathBuf),
     OpenedFile(PathBuf),
     OpenTab(PathBuf),
+    Locked(Locked, PathBuf),
     Back,
     Forward,
 }

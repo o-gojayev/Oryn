@@ -117,6 +117,11 @@ pub fn open_default(path: &std::path::Path) {
 }
 
 impl QuickView {
+    #[cfg(test)]
+    pub fn shown(&self) -> &std::path::Path {
+        &self.path
+    }
+
     pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
         let mut view = Self {
             path: PathBuf::new(),

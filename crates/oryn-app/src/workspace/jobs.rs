@@ -16,11 +16,12 @@ use oryn_core::plain_error::plain_error;
 use oryn_core::services::fs_transfer::sink::ProgressSink;
 use oryn_core::services::fs_transfer::{OverwritePolicy, copy};
 use oryn_core::services::remote::{mount, transfer};
+use oryn_core::services::zip_lock::{self, Cipher, Locked, ZipLock};
 use oryn_core::ui::rename::duplicate_name;
 use oryn_core::undo::{Change, Journal};
 
 use super::Workspace;
-use super::dialog::Dialog;
+use super::dialog::{Dialog, Unlocked};
 use super::extras::SERVER_FOLDER_NO_CHANGES;
 use crate::actions::*;
 use crate::theme::{Palette, black_alpha};
@@ -80,7 +81,8 @@ fn copy_out_of_archive(
             .map_or_else(|| name.clone(), |(_, new)| new.clone());
         let target = batch::destination(dest, src, &target_name, policy);
         let overwrite = !policy.keeps_existing();
-        let kept = !overwrite && target.symlink_metadata().is_ok();
+        let existed = target.symlink_metadata().is_ok();
+        let kept = !overwrite && existed;
         let result = if super::dialog::virtual_dir(src) {
             router
                 .copy_dir_out_counted(&src.to_string_lossy(), &target, overwrite, &|| {
@@ -104,10 +106,42 @@ fn copy_out_of_archive(
                 landed.push(src.clone());
             }
             Ok(kept) => report.skipped += kept,
-            Err(e) => report.failed.push((name, e.to_string())),
+            Err(e) => {
+                if let Some(locked) = e.downcast_ref::<Locked>() {
+                    if !existed {
+                        let _ = std::fs::remove_dir_all(&target);
+                    }
+                    report.retry.push(RetryItem {
+                        src: src.clone(),
+                        dst: target,
+                    });
+                    report.locked.get_or_insert_with(|| locked.clone());
+                }
+                report.failed.push((name, e.to_string()))
+            }
         }
     }
     (report, landed)
+}
+
+fn retry_job(
+    kind: BatchKind,
+    retry: &[RetryItem],
+    policy: OverwritePolicy,
+    p: &Progress,
+) -> BatchReport {
+    match retry.first() {
+        Some(first) if oryn_core::vfs::is_virtual(&first.src) => {
+            let sources: Vec<PathBuf> = retry.iter().map(|item| item.src.clone()).collect();
+            let renames: Vec<(PathBuf, String)> = retry
+                .iter()
+                .map(|item| (item.src.clone(), name_of(&item.dst)))
+                .collect();
+            let dest = first.dst.parent().unwrap_or(&first.dst);
+            copy_out_job(kind, &sources, dest, policy, &renames, p)
+        }
+        _ => batch::retry(kind, retry, policy, p),
+    }
 }
 
 fn copy_out_job(
@@ -474,7 +508,7 @@ impl Workspace {
                 policy,
                 target,
                 true,
-                move |p| batch::retry(kind, &retry, policy, p),
+                move |p| retry_job(kind, &retry, policy, p),
                 cx,
             );
         }
@@ -684,6 +718,7 @@ impl Workspace {
         }
         let progress = Arc::new(Progress::default());
         progress.set_verify(self.settings.verify_copies);
+        let window = self.window_handle;
         self.jobs.push(Job {
             id,
             text: job_text(&label, &target),
@@ -727,6 +762,7 @@ impl Workspace {
             let changes = std::mem::take(&mut report.changes);
             let moved_over = std::mem::take(&mut report.moved_over);
             let retry = std::mem::take(&mut report.retry);
+            let locked = report.locked.take();
             let cut = target.cut.clone();
             let moved: HashSet<PathBuf> = changes
                 .iter()
@@ -751,6 +787,7 @@ impl Workspace {
                         retry,
                     });
                 }
+                ws.forget_closed_archives(cx);
                 ws.tags_follow(&moved_over);
                 ws.shelf_forget_moved(&changes);
                 ws.record_changes(history_label(kind, changes.len()), changes);
@@ -762,6 +799,13 @@ impl Workspace {
                 ws.refresh_all(None, cx);
                 ws.notify_active(report.summary(kind), cx);
             });
+            if let Some(locked) = locked {
+                let _ = cx.update_window(window, |_, window, cx| {
+                    this.update(cx, |ws, cx| {
+                        ws.ask_password(locked, Unlocked::Retry(id), window, cx)
+                    })
+                });
+            }
         })
         .detach();
     }
@@ -1110,7 +1154,51 @@ impl Workspace {
         );
     }
 
-    pub(super) fn extract_here(&mut self, _: &ExtractHere, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn compress_zip_with_password(
+        &mut self,
+        _: &CompressZipWithPassword,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only(cx) {
+            return;
+        }
+        let Some(sources) = self.sources(cx) else {
+            return;
+        };
+        let dir = self.active_pane().read(cx).op_dir();
+        let dialog = Dialog::ZipPassword {
+            sources,
+            dir,
+            cipher: Cipher::Aes256,
+        };
+        self.open_dialog(dialog, "", window, cx);
+    }
+
+    pub(super) fn compress_locked(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dir: PathBuf,
+        lock: ZipLock,
+        cx: &mut Context<Self>,
+    ) {
+        let target = target_of(Some(&dir), &sources);
+        self.run_job(
+            BatchKind::Compress.verb().into(),
+            BatchKind::Compress,
+            OverwritePolicy::Skip,
+            target,
+            move |p| batch::compress(&sources, Some(&dir), Some(&lock), p),
+            cx,
+        );
+    }
+
+    pub(super) fn extract_here(
+        &mut self,
+        _: &ExtractHere,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.read_only(cx) {
             return;
         }
@@ -1126,13 +1214,57 @@ impl Workspace {
             return;
         }
         let dir = self.active_pane().read(cx).op_dir();
-        self.start_batch(
-            BatchKind::Extract,
-            archives,
-            Some(dir),
-            OverwritePolicy::Skip,
-            cx,
-        );
+        self.extract_archives(archives, dir, window, cx);
+    }
+
+    pub(super) fn extract_archives(
+        &mut self,
+        archives: Vec<PathBuf>,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let task = cx.background_spawn({
+            let archives = archives.clone();
+            async move { archives.into_iter().find(|a| zip_lock::needs_password(a)) }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let locked = task.await;
+            let _ = this.update_in(cx, |ws, window, cx| match locked {
+                Some(archive) if ws.dialog.is_none() => {
+                    let locked = Locked {
+                        archive,
+                        entry: None,
+                    };
+                    ws.ask_password(locked, Unlocked::Extract(archives, dir), window, cx);
+                }
+                _ => ws.start_batch(
+                    BatchKind::Extract,
+                    archives,
+                    Some(dir),
+                    OverwritePolicy::Skip,
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn forget_closed_archives(&self, cx: &App) {
+        let open: Vec<PathBuf> = self
+            .tabs
+            .iter()
+            .flatten()
+            .map(|pane| pane.read(cx).destination().to_path_buf())
+            .chain(
+                self.failed
+                    .iter()
+                    .flat_map(|f| f.retry.iter().map(|r| r.src.clone())),
+            )
+            .collect();
+        if !self.has_jobs() {
+            crate::opener::drop_copies(&zip_lock::keep_only(&open));
+        }
     }
 
     pub(super) fn refresh_panes(
@@ -1550,6 +1682,76 @@ mod tests {
                 "hello server"
             );
         });
+    }
+
+    #[test]
+    fn a_locked_file_copied_over_another_leaves_it_until_the_password_is_given() {
+        use oryn_core::services::zip_lock;
+        use std::io::Write as _;
+        let _serial = serial();
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("vault.zip");
+        let password = format!("{:x}", std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos());
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .with_aes_encryption(zip::AesMode::Aes256, &password);
+        writer.start_file("solo.txt", options).unwrap();
+        writer.write_all(b"solo text").unwrap();
+        writer.finish().unwrap();
+        let dest = tmp.path().join("out");
+        std::fs::create_dir(&dest).unwrap();
+        std::fs::write(dest.join("solo.txt"), "old").unwrap();
+
+        let report = copy_out_job(
+            BatchKind::Copy,
+            &[zip.join("solo.txt")],
+            &dest,
+            OverwritePolicy::Overwrite,
+            &[],
+            &Progress::default(),
+        );
+        let entry = report.locked.as_ref().and_then(|l| l.entry.as_deref());
+        assert_eq!(entry, Some("solo.txt"));
+        assert_eq!(
+            std::fs::read_to_string(dest.join("solo.txt")).unwrap(),
+            "old"
+        );
+
+        zip_lock::remember(&zip, &password);
+        let retried = super::retry_job(
+            BatchKind::Copy,
+            &report.retry,
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        zip_lock::keep_only(&[]);
+        assert_eq!(retried.done, 1);
+        assert_eq!(
+            std::fs::read_to_string(dest.join("solo.txt")).unwrap(),
+            "solo text"
+        );
+    }
+
+    #[test]
+    fn a_missing_entry_copied_out_fails_without_asking_for_a_password() {
+        let tmp = tempfile::tempdir().unwrap();
+        let zip = tmp.path().join("plain.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip).unwrap());
+        writer
+            .start_file("a.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.finish().unwrap();
+        let report = copy_out_job(
+            BatchKind::Copy,
+            &[zip.join("gone.txt")],
+            tmp.path(),
+            OverwritePolicy::Skip,
+            &[],
+            &Progress::default(),
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.locked, None);
+        assert!(report.retry.is_empty());
     }
 
     #[test]

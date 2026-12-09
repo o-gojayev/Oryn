@@ -17,6 +17,7 @@ use crate::services::fs_transfer::sink::ProgressSink;
 use crate::services::fs_transfer::{
     copy, move_path_then, FileFailure, OverwritePolicy, TransferOut,
 };
+use crate::services::zip_lock::{Locked, ZipLock};
 use crate::ui::rename::numbered_name_from;
 use crate::undo::Change;
 
@@ -276,6 +277,7 @@ pub struct BatchReport {
     pub cancelled: bool,
     pub changes: Vec<Change>,
     pub moved_over: Vec<(PathBuf, PathBuf)>,
+    pub locked: Option<Locked>,
 }
 
 impl BatchReport {
@@ -366,7 +368,7 @@ pub fn run_renamed(
     progress: &Progress,
 ) -> BatchReport {
     if kind == BatchKind::Compress {
-        return compress(sources, dest_dir, progress);
+        return compress(sources, dest_dir, None, progress);
     }
     let steps: Vec<Step> = sources
         .iter()
@@ -692,7 +694,17 @@ fn run_steps(
                 let out = extract_target(src, dir);
                 crate::services::fs_archive::extract_archive(src, &out)
                     .map(|_| None)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| {
+                        if let Some(locked) = e.downcast_ref::<Locked>() {
+                            let _ = std::fs::remove_dir_all(&out);
+                            report.retry.push(RetryItem {
+                                src: src.to_path_buf(),
+                                dst: out,
+                            });
+                            report.locked.get_or_insert_with(|| locked.clone());
+                        }
+                        e.to_string()
+                    })
             }
             (BatchKind::Compress, _) => Ok(None),
             (BatchKind::Trash | BatchKind::Delete, _) => {
@@ -824,7 +836,12 @@ pub fn archive_target(sources: &[PathBuf], dir: &Path) -> PathBuf {
     unique(dir, &stem, ".zip")
 }
 
-fn compress(sources: &[PathBuf], dest_dir: Option<&Path>, progress: &Progress) -> BatchReport {
+pub fn compress(
+    sources: &[PathBuf],
+    dest_dir: Option<&Path>,
+    lock: Option<&ZipLock>,
+    progress: &Progress,
+) -> BatchReport {
     let mut report = BatchReport::default();
     progress.total.store(1, Ordering::Relaxed);
     let Some(dir) = dest_dir.or_else(|| sources.first().and_then(|s| s.parent())) else {
@@ -835,7 +852,7 @@ fn compress(sources: &[PathBuf], dest_dir: Option<&Path>, progress: &Progress) -
     };
     let target = archive_target(sources, dir);
     progress.set_current(&name_of(&target));
-    match crate::services::fs_archive::compress_zip(sources, &target) {
+    match crate::services::fs_archive::compress_zip_locked(sources, &target, lock) {
         Ok(()) => report.done = sources.len(),
         Err(e) => {
             report.failed.push((name_of(&target), e.to_string()));
@@ -1252,6 +1269,67 @@ mod tests {
             archive_target(&[src.join("a.txt")], &dst),
             dst.join("a.zip")
         );
+    }
+
+    #[test]
+    fn a_zip_that_needs_another_password_leaves_no_output_and_extracts_on_retry() {
+        use crate::services::zip_lock::{self, tests::made_up, tests::two_lock_zip};
+        let _serial = zip_lock::tests::serial();
+        let (_tmp, src, dst) = tree();
+        let p = Progress::default();
+        let plain = run(
+            BatchKind::Compress,
+            &[src.join("a.txt")],
+            Some(&src),
+            OverwritePolicy::Skip,
+            &p,
+        );
+        assert_eq!(plain.done, 1);
+        let zip = src.join("two.zip");
+        let (small, big) = (made_up(), made_up());
+        two_lock_zip(&zip, &small, &big);
+        zip_lock::remember(&zip, &small);
+
+        let report = run(
+            BatchKind::Extract,
+            &[zip.clone(), src.join("a.zip")],
+            Some(&dst),
+            OverwritePolicy::Skip,
+            &p,
+        );
+        let locked = Locked {
+            archive: zip.clone(),
+            entry: Some("big.txt".into()),
+        };
+        assert_eq!(report.locked, Some(locked.clone()));
+        assert_eq!(report.failed, [("two.zip".to_string(), locked.to_string())]);
+        assert_eq!(
+            report.retry,
+            [RetryItem {
+                src: zip.clone(),
+                dst: dst.join("two"),
+            }]
+        );
+        assert!(!dst.join("two").exists());
+        assert_eq!(report.done, 1);
+        assert_eq!(
+            fs::read_to_string(dst.join("a").join("a.txt")).unwrap(),
+            "a"
+        );
+
+        zip_lock::remember(&zip, &big);
+        let again = retry(BatchKind::Extract, &report.retry, OverwritePolicy::Skip, &p);
+        assert!(again.failed.is_empty(), "{:?}", again.failed);
+        assert_eq!(again.locked, None);
+        assert_eq!(
+            fs::read(dst.join("two").join("small.txt")).unwrap(),
+            b"small words"
+        );
+        assert_eq!(
+            fs::read(dst.join("two").join("big.txt")).unwrap(),
+            [b'y'; 4096]
+        );
+        zip_lock::keep_only(&[]);
     }
 
     fn flat(names: &[&str]) -> (tempfile::TempDir, PathBuf, PathBuf) {
