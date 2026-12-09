@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Password-protected ZIP. Compress with Password… in the command palette and the context menu asks for the password twice and a lock: AES-256 (the default, strong, but Windows and macOS need 7-Zip, Oryn or a similar app to open it) or ZipCrypto (opens almost anywhere, but weak). An encrypted ZIP, AES or ZipCrypto, asks for its password once when you open, preview, copy out of or extract it. A wrong password says so and asks again. The password stays in memory only while the archive is open, is cleared after that and is never written to settings, logs or recent lists.
+
 ## [0.0.18] - 2026-12-05
 
 ### Added
