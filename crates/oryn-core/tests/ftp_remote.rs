@@ -50,6 +50,11 @@ fn browse_download_and_upload(server: &FtpServer, scratch: &Path) {
         9
     );
     assert_eq!(std::fs::read(&local).unwrap(), b"hello ftp");
+    let nowhere = ops::download_file(&session, "/hello.txt", Path::new("/")).unwrap_err();
+    assert!(
+        format!("{nowhere}").contains("Invalid local destination"),
+        "{nowhere}"
+    );
 
     let up = scratch.join("up.bin");
     let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
@@ -272,4 +277,224 @@ fn an_unreachable_ftp_server_reports_where() {
         ..refused
     };
     assert!(connect_err(&unknown).contains("Failed to resolve address no-such-host.invalid"));
+}
+
+fn list_err(session: &RemoteSession) -> String {
+    match ops::list_dir(session, "/") {
+        Ok(_) => panic!("the listing was accepted"),
+        Err(e) => format!("{e:#}"),
+    }
+}
+
+fn scripted_ftp(listing: &'static str) -> u16 {
+    use std::io::{BufRead, BufReader, Write};
+    let control = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = control.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (socket, _) = control.accept().unwrap();
+        let mut out = socket.try_clone().unwrap();
+        let data = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let data_port = data.local_addr().unwrap().port();
+        out.write_all(b"220 ready\r\n").unwrap();
+        for line in BufReader::new(socket).lines() {
+            let line = line.unwrap();
+            let reply = match line.split(' ').next().unwrap() {
+                "USER" => "331 password please\r\n".to_string(),
+                "PASS" => "230 logged in\r\n".into(),
+                "TYPE" => "200 ok\r\n".into(),
+                "PASV" => format!(
+                    "227 Entering Passive Mode (127,0,0,1,{},{})\r\n",
+                    data_port >> 8,
+                    data_port & 255
+                ),
+                "LIST" => {
+                    out.write_all(b"150 here it comes\r\n").unwrap();
+                    let (mut sent, _) = data.accept().unwrap();
+                    sent.write_all(listing.as_bytes()).unwrap();
+                    drop(sent);
+                    "226 done\r\n".into()
+                }
+                _ => "502 not here\r\n".into(),
+            };
+            out.write_all(reply.as_bytes()).unwrap();
+        }
+    });
+    port
+}
+
+fn scripted_profile(port: u16) -> RemoteProfile {
+    RemoteProfile {
+        protocol: Protocol::Ftp,
+        host: "127.0.0.1".into(),
+        port,
+        username: "me".into(),
+        password: Some("pw".into()),
+        ..RemoteProfile::default()
+    }
+}
+
+#[test]
+fn a_listing_in_an_unknown_format_is_an_error_not_an_empty_folder() {
+    let session = RemoteSession::connect(&scripted_profile(scripted_ftp(
+        "weird line one\r\nweird two\r\n",
+    )))
+    .unwrap();
+    let err = list_err(&session);
+    assert!(
+        err.contains("could not read the server's listing of /"),
+        "{err}"
+    );
+    assert!(err.contains("weird line one"), "{err}");
+}
+
+#[test]
+fn an_empty_listing_with_only_a_total_line_is_an_empty_folder() {
+    let session = RemoteSession::connect(&scripted_profile(scripted_ftp("total 0\r\n"))).unwrap();
+    assert!(ops::list_dir(&session, "/").unwrap().items.is_empty());
+}
+
+#[test]
+fn a_server_that_never_answers_times_out() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let held = std::thread::spawn(move || silent.accept().map(|(socket, _)| socket));
+    test_support::set_timeout(std::time::Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let err = connect_err(&scripted_profile(port));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(err.contains("did not answer as an FTP server"), "{err}");
+    drop(held.join());
+}
+
+#[test]
+fn an_oversized_listing_is_refused_and_the_session_keeps_working() {
+    let root = tempfile::tempdir().unwrap();
+    let server = test_support::start(root.path(), false);
+    fixture(&server.served);
+    let session = RemoteSession::connect(&server.profile).unwrap();
+    test_support::set_list_limits(1, 1 << 20);
+    let lines = list_err(&session);
+    assert!(lines.contains("has over 1 lines"), "{lines}");
+    test_support::set_list_limits(100, 16);
+    let bytes = list_err(&session);
+    assert!(bytes.contains("stopped reading"), "{bytes}");
+    test_support::set_list_limits(100, 1 << 20);
+    assert_eq!(names(&session, "/"), vec!["nested", "hello.txt"]);
+}
+
+#[test]
+fn a_download_the_server_breaks_keeps_the_old_local_file() {
+    let root = tempfile::tempdir().unwrap();
+    let server = test_support::start_cutting_downloads(root.path(), 4);
+    fixture(&server.served);
+    let session = RemoteSession::connect(&server.profile).unwrap();
+    let tool = root.path().join("tool");
+    std::fs::create_dir_all(&tool).unwrap();
+    std::fs::write(tool.join("hello.txt"), b"old copy").unwrap();
+    let broken = ops::download_file(&session, "/hello.txt", &tool.join("hello.txt")).unwrap_err();
+    assert!(format!("{broken:#}").contains("Failed to download /hello.txt"));
+    assert_eq!(std::fs::read(tool.join("hello.txt")).unwrap(), b"old copy");
+    assert_eq!(
+        std::fs::read_dir(&tool).unwrap().count(),
+        1,
+        "a broken download leaves no partial file"
+    );
+
+    let id = format!("{}-cut", server.profile.id);
+    mount::mount(&id, "cut", Arc::new(Mutex::new(session)));
+    let router = VfsRouter::new();
+    let folder = mount::remote_path(&id, "/").to_string_lossy().into_owned();
+    let out = root.path().join("out");
+    std::fs::create_dir_all(out.join("nested/deep")).unwrap();
+    std::fs::write(out.join("hello.txt"), b"old copy").unwrap();
+    std::fs::write(out.join("nested/deep/inside.txt"), b"old inside").unwrap();
+
+    assert!(router
+        .extract_to(&format!("{folder}hello.txt"), &out.join("hello.txt"))
+        .is_err());
+    assert_eq!(std::fs::read(out.join("hello.txt")).unwrap(), b"old copy");
+    assert!(router
+        .copy_dir_out(
+            &format!("{folder}nested"),
+            &out.join("nested"),
+            true,
+            &|| false
+        )
+        .is_err());
+    assert_eq!(
+        std::fs::read(out.join("nested/deep/inside.txt")).unwrap(),
+        b"old inside"
+    );
+    mount::unmount(&id);
+}
+
+#[cfg(unix)]
+#[test]
+fn links_on_an_ftp_server_open_copy_and_delete_as_links() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let server = test_support::start(root.path(), false);
+    let served = &server.served;
+    std::fs::create_dir_all(served.join("public_html")).unwrap();
+    std::fs::write(served.join("public_html/index.html"), b"<p>hi</p>").unwrap();
+    std::fs::write(served.join("notes.txt"), b"notes").unwrap();
+    symlink("public_html", served.join("www")).unwrap();
+    symlink("notes.txt", served.join("note-link")).unwrap();
+    std::fs::create_dir_all(served.join("box")).unwrap();
+    symlink("../public_html", served.join("box/inside")).unwrap();
+
+    let session = RemoteSession::connect(&server.profile).unwrap();
+    let www = session.lstat(Path::new("/www")).unwrap();
+    assert!(www.link && !www.is_dir);
+    assert!(session.stat(Path::new("/www")).unwrap().is_dir);
+    assert!(!session.stat(Path::new("/note-link")).unwrap().is_dir);
+
+    let id = format!("{}-links", server.profile.id);
+    mount::mount(&id, "links", Arc::new(Mutex::new(session)));
+    let router = VfsRouter::new();
+    let folder = mount::remote_path(&id, "/").to_string_lossy().into_owned();
+    let listing = router.read_dir(&folder).unwrap();
+    let www_item = listing.iter().find(|i| i.base == "www").unwrap();
+    assert!(www_item.is_dir, "a link to a folder opens as a folder");
+    let inside = router.read_dir(&format!("{folder}www")).unwrap();
+    assert_eq!(inside[0].base, "index.html");
+
+    let out = root.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let copied = router
+        .copy_dir_out(&format!("{folder}www"), &out.join("www"), true, &|| false)
+        .unwrap();
+    assert_eq!(copied, 1);
+    assert_eq!(
+        std::fs::read(out.join("www/index.html")).unwrap(),
+        b"<p>hi</p>"
+    );
+
+    let failed = transfer::remove(&id, &["/www".into(), "/box".into()]);
+    assert!(failed.is_empty(), "{failed:?}");
+    assert!(std::fs::symlink_metadata(served.join("www")).is_err());
+    assert!(!served.join("box").exists());
+    assert_eq!(
+        std::fs::read(served.join("public_html/index.html")).unwrap(),
+        b"<p>hi</p>",
+        "removing a link never touches its target"
+    );
+    mount::unmount(&id);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_an_uploaded_name_keeps_the_file_in_its_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let server = test_support::start(root.path(), false);
+    std::fs::create_dir_all(server.served.join("uploads")).unwrap();
+    let local = root.path().join("..\\victim.txt");
+    std::fs::write(&local, b"mine").unwrap();
+    let session = RemoteSession::connect(&server.profile).unwrap();
+    ops::upload_file(&session, &local, "/uploads/..\\victim.txt").unwrap();
+    assert_eq!(
+        std::fs::read(server.served.join("uploads/..\\victim.txt")).unwrap(),
+        b"mine"
+    );
+    assert!(!server.served.join("victim.txt").exists());
 }

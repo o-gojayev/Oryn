@@ -9,7 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- FTP and FTPS servers. The server tool (Ctrl+Shift+R) has SFTP, FTPS and FTP buttons, and the port follows the choice (22 or 21). Saved servers, the server pane, copy out, upload and move work the same as with SFTP. FTPS uses explicit TLS and checks the server certificate, so an untrusted certificate stops the connection with a plain message and the password is not sent. Plain FTP shows a warning that the password and files travel unencrypted. Servers saved before keep working as SFTP. Names from the server with `/`, `\`, `..` or a NUL are skipped.
+- FTP and FTPS servers. The server tool (Ctrl+Shift+R) has SFTP, FTPS and FTP buttons, and the port follows the choice (22 or 21). Saved servers, the server pane, copy out, upload and move work the same as with SFTP. FTPS uses explicit TLS and checks the server certificate, so an untrusted certificate stops the connection with a plain message and the password is not sent. Plain FTP shows a warning that the password and files travel unencrypted. Servers saved before keep working as SFTP. Links on the server to folders open as folders, and removing a link leaves its target. A server that stops answering times out after 30 seconds, and a download the server breaks off keeps the file it was going to replace. Names from the server with `/`, `\`, `..`, a line break or a NUL are skipped, and so are links whose name and target cannot be told apart.
+
+### Fixed
+- Download in the server tool writes to a work file first, so a download that fails or breaks off keeps the local file it would replace. Before, that file was emptied at the start.
 
 ## [0.0.18] - 2026-12-05
 

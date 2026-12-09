@@ -207,3 +207,82 @@ fn ftps_refuses_an_untrusted_certificate_and_connects_once_it_is_trusted(cx: &mu
     wait_for(cx, window, "sftp-open-pane");
     assert_eq!(saved_on(server.profile.port).protocol, Protocol::Ftps);
 }
+
+#[gpui_kit::test]
+fn a_broken_ftp_download_keeps_the_local_file_it_would_replace(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let server = test_support::start_cutting_downloads(&_tmp.path().join("ftp"), 4);
+    std::fs::write(server.served.join("hello.txt"), "hello ftp").unwrap();
+    std::fs::write(a.join("hello.txt"), "old copy").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ShowSftp);
+    let tool = sftp_tool(cx, &ws);
+    click(cx, window, "sftp-protocol-FTP");
+    let password = server.profile.password.clone().unwrap();
+    fill_ftp(cx, window, &tool, &server, &password);
+    click(cx, window, "sftp-connect");
+    wait_for(cx, window, "sftp-item-0");
+
+    double_click(cx, window, "sftp-item-0");
+    wait_for_note(cx, &tool, "Failed to download /hello.txt");
+    assert_eq!(
+        std::fs::read_to_string(a.join("hello.txt")).unwrap(),
+        "old copy"
+    );
+    let mut left: Vec<_> = std::fs::read_dir(&a)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["hello.txt", "notes.txt"], "no partial file is left");
+    click(cx, window, "sftp-disconnect");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_linked_server_folder_opens_and_moves_out_while_its_target_stays(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let _home = HomeGuard::new();
+    let (_tmp, a, b) = dirs();
+    let server = test_support::start(&_tmp.path().join("ftp"), false);
+    let served = &server.served;
+    std::fs::create_dir_all(served.join("public_html")).unwrap();
+    std::fs::write(served.join("public_html/index.html"), "<p>hi</p>").unwrap();
+    std::os::unix::fs::symlink("public_html", served.join("www")).unwrap();
+    let session =
+        oryn_core::services::remote::session::RemoteSession::connect(&server.profile).unwrap();
+    let id = server.profile.id.clone();
+    mount::mount(
+        &id,
+        &server.profile.name,
+        std::sync::Arc::new(parking_lot::Mutex::new(session)),
+    );
+    let root = mount::remote_path(&id, "/");
+    let (window, ws) = open(cx, &a, &b);
+    navigate_pane(cx, &ws, 0, root.clone());
+    assert_eq!(row_names(cx, &ws), vec!["public_html", "www"]);
+
+    cursor_to(cx, &ws, "www");
+    send(cx, window, crate::actions::OpenEntry);
+    assert_eq!(pane_path(cx, &ws, 0), mount::remote_path(&id, "/www"));
+    assert_eq!(row_names(cx, &ws), vec!["index.html"]);
+    send(cx, window, crate::actions::GoParent);
+    assert_eq!(pane_path(cx, &ws, 0), root);
+
+    cursor_to(cx, &ws, "www");
+    send(cx, window, crate::actions::MoveToOther);
+    send(cx, window, crate::actions::ConfirmPrompt);
+    assert_eq!(
+        std::fs::read_to_string(b.join("www/index.html")).unwrap(),
+        "<p>hi</p>"
+    );
+    assert!(std::fs::symlink_metadata(served.join("www")).is_err());
+    assert_eq!(
+        std::fs::read_to_string(served.join("public_html/index.html")).unwrap(),
+        "<p>hi</p>",
+        "moving a link out never touches its target"
+    );
+    mount::unmount(&id);
+}

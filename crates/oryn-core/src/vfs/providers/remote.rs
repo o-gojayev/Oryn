@@ -220,9 +220,7 @@ impl VirtualFileSystem for RemoteProvider {
             cancelled,
         };
         SafeRoot::open(parent)?.write_file(Path::new(name), &mut reader, WHOLE_FILE, None)?;
-        reader.inner.finish().inspect_err(|_| {
-            let _ = std::fs::remove_file(dst);
-        })
+        reader.inner.finish()
     }
 
     fn walk_under(

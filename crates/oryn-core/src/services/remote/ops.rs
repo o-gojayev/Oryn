@@ -1,12 +1,15 @@
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Utc};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use super::session::RemoteSession;
+use crate::fs_safe::SafeRoot;
 use crate::services::fs_vfs::DirListing;
 use crate::vfs::types::FileItem;
+
+const WHOLE_FILE: u64 = u64::MAX - 1;
 
 pub struct RemoteEntry {
     pub path: PathBuf,
@@ -125,38 +128,17 @@ pub fn download_file(
     remote_path: &str,
     local_dst_path: &Path,
 ) -> Result<u64> {
+    let (Some(parent), Some(name)) = (local_dst_path.parent(), local_dst_path.file_name()) else {
+        bail!("Invalid local destination: {}", local_dst_path.display());
+    };
     let mut remote_file = session
         .open(Path::new(remote_path))
         .with_context(|| format!("Failed to open remote file: {}", remote_path))?;
-
-    if let Some(parent) = local_dst_path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let mut local_file = File::create(local_dst_path).with_context(|| {
-        format!(
-            "Failed to create local destination: {}",
-            local_dst_path.display()
-        )
-    })?;
-
-    let mut buffer = [0u8; 64 * 1024];
-    let mut total = 0u64;
-
-    loop {
-        let n = remote_file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        local_file.write_all(&buffer[..n])?;
-        total += n as u64;
-    }
-    if let Err(e) = remote_file.finish() {
-        drop(local_file);
-        let _ = std::fs::remove_file(local_dst_path);
-        return Err(e);
-    }
-
+    std::fs::create_dir_all(parent)?;
+    let total = SafeRoot::open(parent)?
+        .write_file(Path::new(name), &mut remote_file, WHOLE_FILE, None)
+        .with_context(|| format!("Failed to download {remote_path}"))?;
+    remote_file.finish()?;
     Ok(total)
 }
 

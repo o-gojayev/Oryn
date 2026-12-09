@@ -563,6 +563,7 @@ impl SftpTool {
             let target = join(&self.remote_dir, &item.base);
             div()
                 .id(("remote", i))
+                .debug_selector(move || format!("sftp-item-{i}"))
                 .h(px(30.0))
                 .px(px(12.0))
                 .flex()

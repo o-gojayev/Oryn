@@ -33,13 +33,21 @@ impl From<ssh2::FileStat> for RemoteStat {
 }
 
 enum Link {
-    Sftp { _session: Session, sftp: Sftp },
+    Sftp {
+        _session: Session,
+        sftp: Sftp,
+    },
+    /// One control connection: a call waits on this lock, and fails while a `RemoteFile` of it is open.
     Ftp(Mutex<RustlsFtpStream>),
 }
 
+type FtpTransfer = TransferStream<<RustlsConnector as TlsConnector>::Stream>;
+
+/// An FTP file reads the server's transfer reply at end of file, so a transfer the server failed
+/// errors before the caller treats the bytes as complete. Finish it before the next session call.
 pub enum RemoteFile {
     Sftp(ssh2::File),
-    Ftp(TransferStream<<RustlsConnector as TlsConnector>::Stream>),
+    Ftp(Option<FtpTransfer>),
 }
 
 impl RemoteFile {
@@ -47,7 +55,7 @@ impl RemoteFile {
         self.flush()?;
         match self {
             RemoteFile::Sftp(_) => Ok(()),
-            RemoteFile::Ftp(stream) => Ok(stream.finish()?),
+            RemoteFile::Ftp(slot) => Ok(slot.map_or(Ok(()), FtpTransfer::finish)?),
         }
     }
 }
@@ -56,7 +64,14 @@ impl Read for RemoteFile {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         match self {
             RemoteFile::Sftp(file) => file.read(buf),
-            RemoteFile::Ftp(stream) => stream.read(buf),
+            RemoteFile::Ftp(slot) => {
+                let n = slot.as_mut().map_or(Ok(0), |stream| stream.read(buf))?;
+                if n == 0 && !buf.is_empty() {
+                    let done = slot.take().map_or(Ok(()), FtpTransfer::finish);
+                    done.map_err(std::io::Error::other)?;
+                }
+                Ok(n)
+            }
         }
     }
 }
@@ -65,14 +80,14 @@ impl Write for RemoteFile {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         match self {
             RemoteFile::Sftp(file) => file.write(buf),
-            RemoteFile::Ftp(stream) => stream.write(buf),
+            RemoteFile::Ftp(slot) => slot.as_mut().map_or(Ok(0), |stream| stream.write(buf)),
         }
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
         match self {
             RemoteFile::Sftp(file) => file.flush(),
-            RemoteFile::Ftp(stream) => stream.flush(),
+            RemoteFile::Ftp(slot) => slot.as_mut().map_or(Ok(()), |stream| stream.flush()),
         }
     }
 }
@@ -208,14 +223,14 @@ impl RemoteSession {
     pub fn stat(&self, path: &Path) -> Result<RemoteStat> {
         match &self.link {
             Link::Sftp { sftp, .. } => Ok(sftp.stat(path)?.into()),
-            Link::Ftp(ftp) => ftp::stat(&mut ftp.lock(), path),
+            Link::Ftp(ftp) => ftp::stat(&mut ftp.lock(), path, true),
         }
     }
 
     pub fn lstat(&self, path: &Path) -> Result<RemoteStat> {
         match &self.link {
             Link::Sftp { sftp, .. } => Ok(sftp.lstat(path)?.into()),
-            Link::Ftp(ftp) => ftp::stat(&mut ftp.lock(), path),
+            Link::Ftp(ftp) => ftp::stat(&mut ftp.lock(), path, false),
         }
     }
 
@@ -236,16 +251,18 @@ impl RemoteSession {
     pub fn open(&self, path: &Path) -> Result<RemoteFile> {
         match &self.link {
             Link::Sftp { sftp, .. } => Ok(RemoteFile::Sftp(sftp.open(path)?)),
-            Link::Ftp(ftp) => Ok(RemoteFile::Ftp(ftp.lock().retr_as_stream(ftp::text(path))?)),
+            Link::Ftp(ftp) => Ok(RemoteFile::Ftp(Some(
+                ftp.lock().retr_as_stream(ftp::text(path))?,
+            ))),
         }
     }
 
     pub fn create(&self, path: &Path) -> Result<RemoteFile> {
         match &self.link {
             Link::Sftp { sftp, .. } => Ok(RemoteFile::Sftp(sftp.create(path)?)),
-            Link::Ftp(ftp) => Ok(RemoteFile::Ftp(
+            Link::Ftp(ftp) => Ok(RemoteFile::Ftp(Some(
                 ftp.lock().put_with_stream(ftp::text(path))?,
-            )),
+            ))),
         }
     }
 
