@@ -17,6 +17,7 @@ use crate::services::fs_transfer::sink::ProgressSink;
 use crate::services::fs_transfer::{
     copy, move_path_then, FileFailure, OverwritePolicy, TransferOut,
 };
+use crate::services::zip_lock::ZipLock;
 use crate::ui::rename::numbered_name_from;
 use crate::undo::Change;
 
@@ -366,7 +367,7 @@ pub fn run_renamed(
     progress: &Progress,
 ) -> BatchReport {
     if kind == BatchKind::Compress {
-        return compress(sources, dest_dir, progress);
+        return compress(sources, dest_dir, None, progress);
     }
     let steps: Vec<Step> = sources
         .iter()
@@ -824,7 +825,12 @@ pub fn archive_target(sources: &[PathBuf], dir: &Path) -> PathBuf {
     unique(dir, &stem, ".zip")
 }
 
-fn compress(sources: &[PathBuf], dest_dir: Option<&Path>, progress: &Progress) -> BatchReport {
+pub fn compress(
+    sources: &[PathBuf],
+    dest_dir: Option<&Path>,
+    lock: Option<&ZipLock>,
+    progress: &Progress,
+) -> BatchReport {
     let mut report = BatchReport::default();
     progress.total.store(1, Ordering::Relaxed);
     let Some(dir) = dest_dir.or_else(|| sources.first().and_then(|s| s.parent())) else {
@@ -835,7 +841,7 @@ fn compress(sources: &[PathBuf], dest_dir: Option<&Path>, progress: &Progress) -
     };
     let target = archive_target(sources, dir);
     progress.set_current(&name_of(&target));
-    match crate::services::fs_archive::compress_zip(sources, &target) {
+    match crate::services::fs_archive::compress_zip_locked(sources, &target, lock) {
         Ok(()) => report.done = sources.len(),
         Err(e) => {
             report.failed.push((name_of(&target), e.to_string()));

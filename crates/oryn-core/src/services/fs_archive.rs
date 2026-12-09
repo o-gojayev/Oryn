@@ -1,4 +1,5 @@
 use crate::fs_safe::SafeRoot;
+use crate::services::zip_lock::{self, Cipher, ZipLock};
 use anyhow::{anyhow, Result};
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 use std::collections::HashMap;
@@ -9,13 +10,22 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
 use zip::extra_fields::ExtraField;
 use zip::read::ZipFile;
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, DateTime as ZipDate};
+use zip::unstable::write::FileOptionsExt;
+use zip::write::{FileOptions, SimpleFileOptions};
+use zip::{AesMode, CompressionMethod, DateTime as ZipDate};
 
 const FILE_MODE: u32 = 0o644;
 const FOLDER_MODE: u32 = 0o755;
 
 pub fn compress_zip(sources: &[PathBuf], destination_zip: &Path) -> Result<()> {
+    compress_zip_locked(sources, destination_zip, None)
+}
+
+pub fn compress_zip_locked(
+    sources: &[PathBuf],
+    destination_zip: &Path,
+    lock: Option<&ZipLock>,
+) -> Result<()> {
     if sources.is_empty() {
         return Err(anyhow!("No files selected for compression"));
     }
@@ -25,14 +35,14 @@ pub fn compress_zip(sources: &[PathBuf], destination_zip: &Path) -> Result<()> {
     }
 
     let file = File::create(destination_zip)?;
-    let written = write_zip(sources, file);
+    let written = write_zip(sources, file, lock);
     if written.is_err() {
         let _ = fs::remove_file(destination_zip);
     }
     written
 }
 
-fn write_zip(sources: &[PathBuf], file: File) -> Result<()> {
+fn write_zip(sources: &[PathBuf], file: File, lock: Option<&ZipLock>) -> Result<()> {
     let mut zip_writer = zip::write::ZipWriter::new(file);
     let mut buffer = vec![0u8; 64 * 1024];
 
@@ -47,7 +57,7 @@ fn write_zip(sources: &[PathBuf], file: File) -> Result<()> {
             .unwrap_or_else(|| "item".to_string());
 
         if src.is_file() {
-            add_file(&mut zip_writer, &mut buffer, &base_name, src)?;
+            add_file(&mut zip_writer, &mut buffer, &base_name, src, lock)?;
         } else if src.is_dir() {
             let parent_dir = src.parent().unwrap_or(src);
             for entry in WalkDir::new(src) {
@@ -74,10 +84,11 @@ fn write_zip(sources: &[PathBuf], file: File) -> Result<()> {
                     };
                     zip_writer.add_directory(&dir_entry, entry_options(path, FOLDER_MODE))?;
                 } else if entry.file_type().is_file() && !is_system_file(path)? {
-                    add_file(&mut zip_writer, &mut buffer, &rel_str, path)?;
+                    add_file(&mut zip_writer, &mut buffer, &rel_str, path, lock)?;
                 } else if entry.file_type().is_symlink() {
                     let target = fs::read_link(path).map_err(|e| unreadable(path, e))?;
-                    let options = SimpleFileOptions::default().system(zip::System::Unix);
+                    let options =
+                        locked(SimpleFileOptions::default().system(zip::System::Unix), lock)?;
                     zip_writer.add_symlink(rel_str, target.to_string_lossy(), options)?;
                 }
             }
@@ -93,9 +104,10 @@ fn add_file(
     buffer: &mut [u8],
     name: &str,
     path: &Path,
+    lock: Option<&ZipLock>,
 ) -> Result<()> {
     let mut f = File::open(path).map_err(|e| unreadable(path, e))?;
-    zip_writer.start_file(name, entry_options(path, FILE_MODE))?;
+    zip_writer.start_file(name, locked(entry_options(path, FILE_MODE), lock)?)?;
     loop {
         let count = f.read(buffer).map_err(|e| unreadable(path, e))?;
         if count == 0 {
@@ -104,6 +116,23 @@ fn add_file(
         zip_writer.write_all(&buffer[..count])?;
     }
     Ok(())
+}
+
+fn locked(
+    options: SimpleFileOptions,
+    lock: Option<&ZipLock>,
+) -> Result<FileOptions<'_, 'static, ()>> {
+    Ok(match lock {
+        None => options,
+        Some(ZipLock {
+            cipher: Cipher::Aes256,
+            password,
+        }) => options.with_aes_encryption(AesMode::Aes256, password),
+        Some(ZipLock {
+            cipher: Cipher::ZipCrypto,
+            password,
+        }) => options.with_deprecated_encryption(password.as_bytes())?,
+    })
 }
 
 fn is_system_file(path: &Path) -> Result<bool> {
@@ -161,6 +190,7 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
     if path_str.ends_with(".zip") {
         let file = File::open(archive_path)?;
         let mut archive = zip::ZipArchive::new(file)?;
+        let key = zip_lock::key(archive_path);
 
         if archive.len() > MAX_EXTRACT_ENTRIES {
             return Err(anyhow!(
@@ -173,7 +203,7 @@ pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()
         let mut dates = HashMap::new();
         let mut opened: Option<(PathBuf, SafeRoot)> = None;
         for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
+            let mut file = zip_lock::entry(&mut archive, i, key.as_ref())?;
             let name = file.name()?.replace('\\', "/");
             let Some(rel) = out.plain(&name) else {
                 continue;
@@ -1674,5 +1704,74 @@ mod tests {
             fs::read(out.join("docs").join("__MACOSX").join("x.txt")).unwrap(),
             b"x"
         );
+    }
+
+    fn lock(cipher: Cipher, password: &str) -> ZipLock {
+        ZipLock {
+            cipher,
+            password: password.to_string().into(),
+        }
+    }
+
+    #[test]
+    fn a_locked_zip_hides_its_files_until_its_password_is_known() {
+        let _serial = zip_lock::tests::serial();
+        let tmp = tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("plan.txt"), b"the plan").unwrap();
+        fs::write(src.join("sub").join("deep.txt"), b"deep").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("plan.txt", src.join("link.txt")).unwrap();
+
+        for cipher in [Cipher::Aes256, Cipher::ZipCrypto] {
+            let zip_path = tmp.path().join(format!("{cipher:?}.zip"));
+            let lock = lock(cipher, "s3cret");
+            compress_zip_locked(std::slice::from_ref(&src), &zip_path, Some(&lock)).unwrap();
+
+            let mut archive = zip::ZipArchive::new(File::open(&zip_path).unwrap()).unwrap();
+            assert!(archive.by_name("src/plan.txt").is_err());
+            let mut found = String::new();
+            archive
+                .by_name_decrypt("src/plan.txt", b"s3cret")
+                .unwrap()
+                .read_to_string(&mut found)
+                .unwrap();
+            assert_eq!(found, "the plan");
+            assert!(zip_lock::needs_password(&zip_path));
+            assert!(!zip_lock::unlocks(&zip_path, "wrong").unwrap());
+
+            let shut = tmp.path().join(format!("{cipher:?}-shut"));
+            assert!(extract_archive(&zip_path, &shut).is_err());
+
+            zip_lock::remember(&zip_path, "s3cret");
+            let out = tmp.path().join(format!("{cipher:?}-out"));
+            extract_archive(&zip_path, &out).unwrap();
+            assert_eq!(
+                fs::read(out.join("src").join("plan.txt")).unwrap(),
+                b"the plan"
+            );
+            assert_eq!(
+                fs::read(out.join("src").join("sub").join("deep.txt")).unwrap(),
+                b"deep"
+            );
+            #[cfg(unix)]
+            assert_eq!(
+                fs::read_link(out.join("src").join("link.txt")).unwrap(),
+                Path::new("plan.txt")
+            );
+            zip_lock::keep_only(&[]);
+        }
+    }
+
+    #[test]
+    fn a_zipcrypto_lock_refuses_an_empty_password_and_leaves_no_zip() {
+        let tmp = tempdir().unwrap();
+        let file = tmp.path().join("a.txt");
+        fs::write(&file, b"a").unwrap();
+        let zip_path = tmp.path().join("a.zip");
+        let made = compress_zip_locked(&[file], &zip_path, Some(&lock(Cipher::ZipCrypto, "")));
+        assert!(made.is_err());
+        assert!(!zip_path.exists());
     }
 }
