@@ -11,12 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - Checksums has BLAKE3 next to SHA-256 and SHA-512, and the three are hashed side by side, so a large file is done sooner than before. SHA-1 and MD5 are added when you pick them or paste a value of their length, and are marked as not secure, for matching old checksums only.
 - Create checksum file writes a `.sha256`, `.sha512`, `.b3`, `.sha1` or `.md5` file for the selected files and folders, in the format `sha256sum -c` reads. Open Checksums on such a file, or on a `SHA256SUMS`-style file, to check every listed file. Each shows OK, FAILED or MISSING with a summary. Paths that leave the folder, including links that point outside, are marked invalid instead of read, and pipes and devices are never opened.
-- The copy dialog has Copy and verify (Move and verify for a move). It verifies that one job, and its Retry, when Verify after copy is off in Settings. (#413)
-- A speed limit for copies and moves in Settings, Copy and move: Off, 10, 50 or 100 MB/s. It applies to jobs that start after the change. (#413)
+- The copy dialog has Copy and verify (Move and verify for a move). It verifies that one job, and its Retry, when Verify after copy is off in Settings. It is not offered for files inside archives or on servers, and is refused for a server destination. (#413)
+- A speed limit for copies and moves in Settings, Copy and move: Off, 10, 50 or 100 MB/s. It applies to copies between folders on this computer that start after the change, not to server transfers. (#413)
 
 ### Changed
-- Verify after copy uses BLAKE3 and hashes the source while it copies, so the source is read once. A mismatch is listed as failed, the bad copy is removed and a move keeps the original. (#413)
-- Verified copies, and files of 64 MB or more, are written to disk before they get their final name, so a crash or power loss cannot leave an empty file in place. (#413)
+- Verify after copy uses BLAKE3 and hashes the source while it copies, so the source is read once. A mismatch is listed as failed, the bad copy is removed, a file already at the target stays as it was and a move keeps the original. (#413)
+- Files of 64 MB or more are written to disk before they get their final name, so a crash or power loss cannot leave an empty file in place. (#413)
 
 ## [0.0.18] - 2026-12-05
 

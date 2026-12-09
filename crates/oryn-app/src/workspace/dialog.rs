@@ -27,6 +27,8 @@ use super::Workspace;
 use crate::actions::*;
 use crate::theme::{DANGER, DANGER_HOVER, Palette, black_alpha, hex, with_alpha};
 
+const VERIFY_LOCAL_ONLY: &str = "Verify works only between folders on this computer.";
+
 pub enum Dialog {
     Mask {
         selecting: bool,
@@ -529,14 +531,22 @@ impl Dialog {
                 Choice::Confirm,
                 Tone::Primary,
             )],
-            Dialog::Transfer { kind, verify, .. } => {
+            Dialog::Transfer {
+                kind,
+                sources,
+                verify,
+                ..
+            } => {
                 let verb = if *kind == BatchKind::Copy {
                     "Copy"
                 } else {
                     "Move"
                 };
                 let mut buttons = Vec::new();
-                if !*verify {
+                let local = sources
+                    .iter()
+                    .all(|s| !oryn_core::vfs::is_virtual(s) && mount::parse(s).is_none());
+                if !*verify && local {
                     buttons.push((
                         format!("{verb} and verify").into(),
                         Choice::Verify,
@@ -854,7 +864,7 @@ impl Workspace {
                 conflicts,
                 verify,
             } => {
-                let verify = verify || choice == Choice::Verify;
+                let chosen = verify || choice == Choice::Verify;
                 let rename_source =
                     conflicts
                         .as_ref()
@@ -890,6 +900,15 @@ impl Workspace {
                     });
                     return self.fail("Pick a different folder, or use Duplicate.", cx);
                 }
+                if choice == Choice::Verify && mount::parse(&dest).is_some() {
+                    self.dialog = Some(Dialog::Transfer {
+                        kind,
+                        sources,
+                        conflicts: None,
+                        verify,
+                    });
+                    return self.fail(VERIFY_LOCAL_ONLY, cx);
+                }
                 let policy = match choice {
                     Choice::Skip => OverwritePolicy::Skip,
                     Choice::KeepBoth => OverwritePolicy::KeepBoth,
@@ -907,7 +926,7 @@ impl Workspace {
                             kind,
                             sources,
                             conflicts,
-                            verify,
+                            verify: chosen,
                         });
                         cx.notify();
                         return;
@@ -924,7 +943,7 @@ impl Workspace {
                                 sources,
                                 dest,
                                 source,
-                                verify,
+                                verify: chosen,
                             },
                             &suggestion,
                             window,
@@ -961,7 +980,7 @@ impl Workspace {
                                 kind,
                                 sources,
                                 conflicts: Some(found),
-                                verify,
+                                verify: chosen,
                             });
                             window.focus(&self.dialog_focus, cx);
                             cx.notify();
@@ -971,7 +990,7 @@ impl Workspace {
                     }
                 };
                 self.close_prompt(window, cx);
-                self.start_batch_renamed(kind, sources, Some(dest), policy, Vec::new(), verify, cx);
+                self.start_batch_renamed(kind, sources, Some(dest), policy, Vec::new(), chosen, cx);
             }
             Dialog::TransferRename {
                 kind,

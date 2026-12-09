@@ -444,7 +444,7 @@ pub(super) fn speed_limit_control(
     Control {
         section: Section::CopyMove,
         title: "Speed limit",
-        words: "Copy and move no faster than this, so other programs keep using the disk or network. Off 10 50 100 MB/s",
+        words: "Copy and move between folders on this computer no faster than this, so other programs keep using the disk. Off 10 50 100 MB/s",
         el: div()
             .flex()
             .flex_col()

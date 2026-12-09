@@ -136,6 +136,7 @@ fn a_speed_limit_from_settings_slows_the_next_job(cx: &mut TestAppContext) {
     let release = crate::workspace::hold_next_job();
     start_copy(cx, window, &ws, "big.bin");
     let progress = job_progress(cx, &ws);
+    progress.throttle(10 << 20);
     let held = std::time::Instant::now();
     progress.throttle(1 << 20);
     assert!(held.elapsed() >= Duration::from_millis(80));
@@ -192,4 +193,71 @@ fn cancel_while_paused_stops_the_job_and_copies_nothing(cx: &mut TestAppContext)
     assert!(cx.update(|cx| ws.read(cx).job_view_for_test()).is_none());
     assert!(!b.join("tree").exists());
     assert_eq!(failed_lines(cx, &ws), None);
+}
+
+#[gpui_kit::test]
+fn verify_is_not_offered_for_files_inside_an_archive(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    make_zip(&a.join("bundle.zip"));
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-bundle.zip");
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    bounds_of(cx, window, "dialog-Copy");
+    let mut v = VisualTestContext::from_window(window, cx);
+    assert!(v.debug_bounds("dialog-Copy and verify").is_none());
+}
+
+#[gpui_kit::test]
+fn copy_and_verify_to_a_server_folder_is_refused_and_copies_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    let server = oryn_core::services::remote::mount::remote_path("gone", "/");
+    cx.update_window(window, |_, w, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.set_dialog_value(server.to_str().unwrap(), w, cx)
+        })
+    })
+    .unwrap();
+    click(cx, window, "dialog-Copy and verify");
+    cx.run_until_parked();
+
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).dialog_error()).as_deref(),
+        Some("Verify works only between folders on this computer.")
+    );
+    assert_eq!(cx.update(|cx| ws.read(cx).dialog_kind()), Some("transfer"));
+    bounds_of(cx, window, "dialog-Copy and verify");
+    assert!(cx.update(|cx| ws.read(cx).job_view_for_test()).is_none());
+}
+
+#[gpui_kit::test]
+fn copy_and_verify_keeps_its_choice_when_the_folder_is_wrong(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::CopyToOther);
+    for (folder, error) in [
+        (a.join("missing"), "That folder doesn't exist."),
+        (a.clone(), "Pick a different folder, or use Duplicate."),
+    ] {
+        cx.update_window(window, |_, w, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.set_dialog_value(folder.to_str().unwrap(), w, cx)
+            })
+        })
+        .unwrap();
+        click(cx, window, "dialog-Copy and verify");
+        assert_eq!(
+            cx.update(|cx| ws.read(cx).dialog_error()).as_deref(),
+            Some(error)
+        );
+        bounds_of(cx, window, "dialog-Copy and verify");
+    }
+    assert!(cx.update(|cx| ws.read(cx).job_view_for_test()).is_none());
 }
