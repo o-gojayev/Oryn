@@ -192,7 +192,7 @@ fn the_context_menu_splits_a_file_and_joins_a_first_part(cx: &mut TestAppContext
     assert_eq!(
         notice_of(cx, &ws, 0).as_deref(),
         Some(
-            "Joined 1 part into \u{201c}old.txt\u{201d}. There was no checksum to check it against."
+            "Joined 1 part into \u{201c}old.txt\u{201d}. There was no checksum to check it against, so a missing last part can't be noticed."
         )
     );
     assert_eq!(std::fs::read_to_string(a.join("old.txt")).unwrap(), "old");
@@ -248,7 +248,7 @@ fn joining_onto_a_file_that_is_there_asks_first(cx: &mut TestAppContext) {
     assert_eq!(
         notice_of(cx, &ws, 0).as_deref(),
         Some(
-            "Joined 1 part into \u{201c}notes.txt\u{201d}. There was no checksum to check it against."
+            "Joined 1 part into \u{201c}notes.txt\u{201d}. There was no checksum to check it against, so a missing last part can't be noticed."
         )
     );
 }

@@ -191,16 +191,24 @@ fn next(input: &mut File, buf: &mut [u8], sink: &dyn ProgressSink) -> io::Result
 }
 
 fn listed_sum(path: &Path, name: &str) -> io::Result<Option<String>> {
-    match checksum::read_list(path) {
-        Ok((_, lines)) => Ok(lines
-            .into_iter()
-            .find(|l| l.name == name)
-            .and_then(|l| l.hex)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(io::Error::new(
-            e.kind(),
-            format!("Couldn't read {}: {e}", quoted(name_of(path))),
-        )),
+    let lines = match checksum::read_list(path) {
+        Ok((_, lines)) => lines,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(io::Error::new(
+                e.kind(),
+                format!("Couldn't read {}: {e}", quoted(name_of(path))),
+            ));
+        }
+    };
+    let sums: Vec<_> = lines.into_iter().filter(|l| l.hex.is_some()).collect();
+    let named = sums.iter().find(|l| l.name == name);
+    match (named, sums.as_slice()) {
+        (Some(line), _) | (None, [line]) => Ok(line.hex.clone()),
+        _ => Err(io::Error::other(format!(
+            "{} doesn't list \u{201c}{name}\u{201d}.",
+            quoted(name_of(path))
+        ))),
     }
 }
 
@@ -302,7 +310,10 @@ fn joined(
     sink.emit(json!({"type": "done", "path": shown}));
     let check = match expected {
         Some(_) => format!("It matches {}.", quoted(&sum)),
-        None => "There was no checksum to check it against.".into(),
+        None => {
+            "There was no checksum to check it against, so a missing last part can't be noticed."
+                .into()
+        }
     };
     Ok(format!(
         "Joined {} into {}. {check}",
@@ -681,16 +692,12 @@ mod tests {
     fn a_join_without_a_checksum_says_so() {
         let (_tmp, src, out, back) = setup(3000);
         split_in_thousands(&src, &out);
-        let other = format!("{}  other.bin\n", "0".repeat(64));
-        fs::write(out.join("data.bin.sha256"), other).unwrap();
+        fs::remove_file(out.join("data.bin.sha256")).unwrap();
         let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert_eq!(
             text(&report),
-            "Joined 3 parts into \u{201c}data.bin\u{201d}. There was no checksum to check it against."
+            "Joined 3 parts into \u{201c}data.bin\u{201d}. There was no checksum to check it against, so a missing last part can't be noticed."
         );
-        fs::remove_file(out.join("data.bin.sha256")).unwrap();
-        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
-        assert!(text(&report).ends_with("There was no checksum to check it against."));
     }
 
     #[test]
@@ -924,5 +931,54 @@ mod tests {
         join(&first, &back, KEEP, &Progress::default());
         let twice = back.join(OsStr::from_bytes(b"odd-\xff (2).bin"));
         assert_eq!(fs::read(twice).unwrap(), bytes(2500));
+    }
+
+    #[test]
+    fn a_renamed_set_is_checked_against_the_one_sum_in_its_file() {
+        let (_tmp, src, out, back) = setup(3000);
+        split_in_thousands(&src, &out);
+        let hex = hex::encode(Sha256::digest(bytes(3000)));
+        fs::write(out.join("data.bin.sha256"), format!("{hex}  ./old.bin\n")).unwrap();
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
+        assert!(text(&report).ends_with("It matches \u{201c}data.bin.sha256\u{201d}."));
+        fs::remove_file(out.join("data.bin.003")).unwrap();
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
+        assert!(failure(&report).starts_with("It doesn't match"));
+    }
+
+    #[test]
+    fn a_sum_file_that_lists_other_files_stops_the_join() {
+        let (_tmp, src, out, back) = setup(3000);
+        split_in_thousands(&src, &out);
+        let zero = "0".repeat(64);
+        let lines = format!("{zero}  a.bin\n{zero}  b.bin\n");
+        fs::write(out.join("data.bin.sha256"), lines).unwrap();
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
+        assert_eq!(
+            failure(&report),
+            "\u{201c}data.bin.sha256\u{201d} doesn't list \u{201c}data.bin\u{201d}."
+        );
+        fs::write(out.join("data.bin.sha256"), "just words\n").unwrap();
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
+        assert!(failure(&report).ends_with("doesn't list \u{201c}data.bin\u{201d}."));
+        assert_eq!(sizes(&back), "");
+    }
+
+    #[test]
+    fn a_name_without_an_extension_gets_a_number_at_the_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("plain.001"), "new").unwrap();
+        fs::write(tmp.path().join("plain"), "old").unwrap();
+        let report = join(
+            &tmp.path().join("plain.001"),
+            tmp.path(),
+            KEEP,
+            &Progress::default(),
+        );
+        assert!(text(&report).starts_with("Joined 1 part into \u{201c}plain (2)\u{201d}."));
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("plain (2)")).unwrap(),
+            "new"
+        );
     }
 }
