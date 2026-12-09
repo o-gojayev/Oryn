@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Password-protected ZIP. Compress with Password… in the command palette and the context menu asks for the password twice and a lock: AES-256 (the default, strong, but Windows and macOS need 7-Zip, Oryn or a similar app to open it) or ZipCrypto (opens almost anywhere, but weak). An encrypted ZIP, AES or ZipCrypto, asks for its password once when you open, preview, copy out of or extract it. A wrong password says so and asks again. The password stays in memory only while the archive is open, is cleared after that and is never written to settings, logs or recent lists.
+- Password-protected ZIP. Compress with Password… in the command palette and the context menu asks for the password twice and a lock: AES-256 (the default, strong, but Windows and macOS need 7-Zip, Oryn or a similar app to open it, and file names stay visible without the password) or ZipCrypto (opens almost anywhere, but weak). Tab reaches the lock choice and the arrow keys change it. An encrypted ZIP, AES or ZipCrypto, asks for its password once when you open, preview, copy out of or extract it. A wrong password says so and asks again. A file locked with another password asks for that password by name, and an extract or copy it stopped leaves no half-done output and runs again once you type it. A ZIP replaced by another with the same name asks again. The passwords stay in memory only while the archive is open, are cleared after that and are never written to settings, logs or recent lists. Files Oryn unpacked from a locked ZIP to open or preview them are deleted when you leave the archive or quit, and leftovers older than a day are swept at start.
 
 ## [0.0.18] - 2026-12-05
 
