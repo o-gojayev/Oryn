@@ -80,14 +80,12 @@ fn removed(dir: &Path) -> bool {
 
 pub fn drop_stale() {
     let day = std::time::Duration::from_secs(24 * 60 * 60);
-    let root = temp_root();
-    if private_root(&root).is_some() {
-        drop_older(&root, std::time::SystemTime::now() - day);
-    }
+    drop_older(&temp_root(), std::time::SystemTime::now() - day);
 }
 
 fn drop_older(root: &Path, before: std::time::SystemTime) {
-    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+    let private = private_root(root).and_then(|()| std::fs::read_dir(root).ok());
+    for entry in private.into_iter().flatten().flatten() {
         let old = entry
             .metadata()
             .and_then(|meta| meta.modified())
@@ -130,6 +128,12 @@ mod tests {
     #[test]
     fn only_copies_older_than_the_cut_are_swept() {
         let tmp = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(
+            tmp.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
         let copy = tmp.path().join("1").join("plan.txt");
         std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
         std::fs::write(&copy, b"plan").unwrap();
@@ -139,6 +143,16 @@ mod tests {
         super::drop_older(tmp.path(), SystemTime::now() + Duration::from_secs(60));
         assert!(!tmp.path().join("1").exists());
         super::drop_older(&tmp.path().join("gone"), SystemTime::now());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::create_dir(tmp.path().join("2")).unwrap();
+            let open = std::fs::Permissions::from_mode(0o777);
+            std::fs::set_permissions(tmp.path(), open).unwrap();
+            super::drop_older(tmp.path(), SystemTime::now() + Duration::from_secs(60));
+            assert!(tmp.path().join("2").exists());
+        }
     }
 
     #[cfg(unix)]
