@@ -1722,6 +1722,61 @@ mod tests {
         );
     }
 
+    fn flip_a_byte_after_copy(p: &Progress, name: &'static str) {
+        p.on_copied(move |dst| {
+            if name_of(dst).contains(name) {
+                let mut bytes = fs::read(dst).unwrap();
+                let middle = bytes.len() / 2;
+                bytes[middle] ^= 1;
+                fs::write(dst, bytes).unwrap();
+            }
+        });
+    }
+
+    fn one_big_file() -> (tempfile::TempDir, PathBuf, PathBuf, Vec<u8>) {
+        let (tmp, src, dst) = flat(&[]);
+        let body: Vec<u8> = (0..3 << 20).map(|i| (i % 253) as u8).collect();
+        fs::write(src.join("folder/big.bin"), &body).unwrap();
+        (tmp, src, dst, body)
+    }
+
+    #[test]
+    fn verify_catches_one_flipped_byte_and_leaves_no_copy() {
+        let (_tmp, src, dst, _) = one_big_file();
+        let p = Progress::default();
+        p.set_verify(true);
+        flip_a_byte_after_copy(&p, "big.bin");
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &p,
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].1, "the copy does not match the original");
+        assert_eq!(fs::read_dir(dst.join("folder")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_move_with_one_flipped_byte_keeps_the_source() {
+        let (_tmp, src, dst, body) = one_big_file();
+        fs::write(dst.join("folder/keep.txt"), "keep").unwrap();
+        let p = Progress::default();
+        p.set_verify(true);
+        flip_a_byte_after_copy(&p, "big.bin");
+        let report = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &p,
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(fs::read(src.join("folder/big.bin")).unwrap(), body);
+        assert!(!dst.join("folder/big.bin").exists());
+    }
+
     #[test]
     fn without_verify_a_corrupted_copy_goes_unnoticed() {
         let (_tmp, src, dst) = flat(&["a.txt"]);

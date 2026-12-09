@@ -1,5 +1,4 @@
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -446,8 +445,10 @@ impl<'a> CopyEngine<'a> {
         let staged = staged_path(dst);
         let swapped = self
             .copy_file_with_progress(src, &staged)
-            .map(|_| self.sink.copied(&staged))
-            .and_then(|_| self.verify(src, &staged))
+            .and_then(|source| {
+                self.sink.copied(&staged);
+                self.verify(src, &staged, source)
+            })
             .and_then(|_| keep_extra_data(src, &staged).map_err(CopyError::from))
             .and_then(|_| {
                 preserve_metadata(meta, &staged);
@@ -539,13 +540,20 @@ impl<'a> CopyEngine<'a> {
         self.sink.emit(json!({"type": "done", "path": name}));
     }
 
-    fn verify(&self, src: &Path, dst: &Path) -> Result<(), CopyError> {
+    fn verify(
+        &self,
+        src: &Path,
+        dst: &Path,
+        source: Option<blake3::Hash>,
+    ) -> Result<(), CopyError> {
         if !self.sink.verify_copies() {
             return Ok(());
         }
         self.sink
             .emit(json!({"type": "verify", "path": Self::name_of(src)}));
-        let sums = self.sha256(src).and_then(|a| Ok((a, self.sha256(dst)?)));
+        let sums = source
+            .map_or_else(|| self.hash(src), Ok)
+            .and_then(|a| Ok((a, self.hash(dst)?)));
         self.sink.emit(json!({"type": "verified"}));
         let (original, copy) = sums?;
         if original == copy {
@@ -554,21 +562,25 @@ impl<'a> CopyEngine<'a> {
         Err(CopyError::Failed(MISMATCH.to_string()))
     }
 
-    fn sha256(&self, path: &Path) -> Result<String, CopyError> {
+    fn hash(&self, path: &Path) -> Result<blake3::Hash, CopyError> {
         let mut file = fs::File::open(path)?;
-        let mut hasher = Sha256::new();
-        let mut buf = vec![0u8; 256 * 1024];
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = vec![0u8; 1024 * 1024];
         loop {
             self.check_abort()?;
             let read = file.read(&mut buf)?;
             if read == 0 {
-                return Ok(hex::encode(hasher.finalize()));
+                return Ok(hasher.finalize());
             }
-            hasher.update(&buf[..read]);
+            hasher.update_rayon(&buf[..read]);
         }
     }
 
-    fn copy_file_with_progress(&self, src: &Path, dst: &Path) -> Result<(), CopyError> {
+    fn copy_file_with_progress(
+        &self,
+        src: &Path,
+        dst: &Path,
+    ) -> Result<Option<blake3::Hash>, CopyError> {
         self.check_abort()?;
 
         let parent = dst
@@ -588,7 +600,7 @@ impl<'a> CopyEngine<'a> {
                 "file": src.to_string_lossy().to_string(),
                 "rel": rel,
             }));
-            return Ok(());
+            return Ok(None);
         }
 
         #[cfg(windows)]
@@ -606,7 +618,7 @@ impl<'a> CopyEngine<'a> {
                 true
             };
             match next_after_system_copy(try_system_copy(src, dst, &mut on_bytes)) {
-                Next::Done => return Ok(()),
+                Next::Done => return Ok(None),
                 Next::Cancel => return Err(CopyError::Aborted),
                 Next::Fail(error) => return Err(error.into()),
                 Next::Stream => remove_staged(dst),
@@ -635,7 +647,7 @@ impl<'a> CopyEngine<'a> {
         name: &str,
         rel: &str,
         total: u64,
-    ) -> Result<(), CopyError> {
+    ) -> Result<Option<blake3::Hash>, CopyError> {
         let dst_name = dst
             .file_name()
             .ok_or_else(|| CopyError::Failed("no file name".to_string()))?;
@@ -662,29 +674,44 @@ impl<'a> CopyEngine<'a> {
         name: &str,
         rel: &str,
         total: u64,
-    ) -> Result<(), CopyError> {
-        let mut buf = vec![0u8; 256 * 1024];
-        let mut done = 0u64;
+    ) -> Result<Option<blake3::Hash>, CopyError> {
+        let verify = self.sink.verify_copies();
+        std::thread::scope(|scope| {
+            let (chunks, hashed) = std::sync::mpsc::sync_channel::<Vec<u8>>(4);
+            let hashing = verify.then(|| {
+                scope.spawn(move || {
+                    let mut hasher = blake3::Hasher::new();
+                    for chunk in hashed {
+                        hasher.update(&chunk);
+                    }
+                    hasher.finalize()
+                })
+            });
+            let mut buf = vec![0u8; 256 * 1024];
+            let mut done = 0u64;
+            let mut last_emit = std::time::Instant::now();
 
-        let mut last_emit = std::time::Instant::now();
+            loop {
+                self.check_abort()?;
+                let read = reader.read(&mut buf)?;
+                if read == 0 {
+                    break;
+                }
+                writer.write_all(&buf[..read])?;
+                if verify {
+                    let _ = chunks.send(buf[..read].to_vec());
+                }
+                done += read as u64;
 
-        loop {
-            self.check_abort()?;
-            let read = reader.read(&mut buf)?;
-            if read == 0 {
-                break;
+                let should_emit = done == total || last_emit.elapsed() >= PROGRESS_INTERVAL;
+                if should_emit {
+                    last_emit = std::time::Instant::now();
+                    self.emit_progress(src, name, rel, done, total);
+                }
             }
-            writer.write_all(&buf[..read])?;
-            done += read as u64;
-
-            let should_emit = done == total || last_emit.elapsed() >= PROGRESS_INTERVAL;
-            if should_emit {
-                last_emit = std::time::Instant::now();
-                self.emit_progress(src, name, rel, done, total);
-            }
-        }
-
-        Ok(())
+            drop(chunks);
+            Ok(hashing.and_then(|h| h.join().ok()))
+        })
     }
 }
 
@@ -1727,6 +1754,60 @@ mod tests {
             copying.join().unwrap();
         });
         assert_eq!(fs::read(&dst).unwrap(), data);
+    }
+
+    #[derive(Default)]
+    struct Streamed {
+        verify: bool,
+    }
+
+    impl ProgressSink for Streamed {
+        fn emit(&self, _: Value) {}
+        fn is_aborted(&self) -> bool {
+            false
+        }
+        fn verify_copies(&self) -> bool {
+            self.verify
+        }
+    }
+
+    fn stream_copy(sink: &Streamed) -> (Option<blake3::Hash>, Vec<u8>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("big.bin"), tmp.path().join("out.bin"));
+        let data: Vec<u8> = (0..1024 * 1024 + 7).map(|i| (i % 241) as u8).collect();
+        fs::write(&src, &data).unwrap();
+        let sum = CopyEngine::new(sink, OverwritePolicy::Overwrite, tmp.path())
+            .copy_file_buffered(&src, &dst, tmp.path(), "big.bin", "big.bin", 0)
+            .unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), data);
+        (sum, data)
+    }
+
+    #[test]
+    fn a_streamed_copy_hashes_the_source_on_the_way_only_when_verify_is_on() {
+        let verified = Streamed { verify: true };
+        let (sum, data) = stream_copy(&verified);
+        assert_eq!(sum, Some(blake3::hash(&data)));
+        assert_eq!(stream_copy(&Streamed::default()).0, None);
+    }
+
+    #[test]
+    fn verify_trusts_the_hash_taken_while_copying_and_reads_the_source_without_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
+        fs::write(&src, b"same").unwrap();
+        fs::write(&dst, b"same").unwrap();
+        let sink = TestSink::default();
+        sink.verify.store(true, Ordering::SeqCst);
+        let engine = CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path());
+        assert!(engine.verify(&src, &dst, None).is_ok());
+        assert!(engine
+            .verify(&src, &dst, Some(blake3::hash(b"same")))
+            .is_ok());
+        let err = engine
+            .verify(&src, &dst, Some(blake3::hash(b"what was read")))
+            .unwrap_err();
+        assert_eq!(err.to_string(), MISMATCH);
     }
 
     #[test]
