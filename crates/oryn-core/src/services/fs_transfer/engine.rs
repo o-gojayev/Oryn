@@ -576,6 +576,10 @@ impl<'a> CopyEngine<'a> {
         }
     }
 
+    fn durable(&self, len: u64) -> bool {
+        self.sink.verify_copies() || len >= DURABLE_FROM
+    }
+
     fn copy_file_with_progress(
         &self,
         src: &Path,
@@ -617,7 +621,8 @@ impl<'a> CopyEngine<'a> {
                 }
                 true
             };
-            match next_after_system_copy(try_system_copy(src, dst, &mut on_bytes)) {
+            let durable = self.durable(total);
+            match next_after_system_copy(try_system_copy(src, dst, durable, &mut on_bytes)) {
                 Next::Done => return Ok(None),
                 Next::Cancel => return Err(CopyError::Aborted),
                 Next::Fail(error) => return Err(error.into()),
@@ -658,7 +663,14 @@ impl<'a> CopyEngine<'a> {
         let mut writer = root
             .create_file(Path::new(dst_name), None)
             .map_err(|e| CopyError::Failed(e.to_string()))?;
-        let streamed = self.stream(&mut reader, &mut writer, src, name, rel, total);
+        let streamed = self
+            .stream(&mut reader, &mut writer, src, name, rel, total)
+            .and_then(|sum| {
+                if self.durable(total) {
+                    writer.sync_all()?;
+                }
+                Ok(sum)
+            });
         if streamed.is_err() {
             drop(writer);
             let _ = fs::remove_file(dst);
@@ -729,6 +741,7 @@ fn try_clone_file(_src: &Path, _dst: &Path) -> bool {
 }
 
 const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(60);
+const DURABLE_FROM: u64 = 64 * 1024 * 1024;
 
 #[cfg(any(windows, test))]
 enum SystemCopy {
@@ -786,10 +799,17 @@ unsafe extern "system" fn relay_progress(
 }
 
 #[cfg(windows)]
-fn try_system_copy(src: &Path, dst: &Path, on_bytes: &mut dyn FnMut(u64) -> bool) -> SystemCopy {
+fn try_system_copy(
+    src: &Path,
+    dst: &Path,
+    durable: bool,
+    on_bytes: &mut dyn FnMut(u64) -> bool,
+) -> SystemCopy {
     use std::os::windows::ffi::OsStrExt;
     use windows::core::PCWSTR;
-    use windows::Win32::Storage::FileSystem::{CopyFileExW, COPY_FILE_FAIL_IF_EXISTS};
+    use windows::Win32::Storage::FileSystem::{
+        CopyFileExW, COPY_FILE_FAIL_IF_EXISTS, COPY_FILE_NO_BUFFERING,
+    };
 
     fn wide(path: &Path) -> std::io::Result<Vec<u16>> {
         let full = std::path::absolute(path)?;
@@ -822,7 +842,11 @@ fn try_system_copy(src: &Path, dst: &Path, on_bytes: &mut dyn FnMut(u64) -> bool
             Some(relay_progress),
             Some(&mut relay as *mut Relay as *const std::ffi::c_void),
             None,
-            COPY_FILE_FAIL_IF_EXISTS,
+            if durable {
+                COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_NO_BUFFERING
+            } else {
+                COPY_FILE_FAIL_IF_EXISTS
+            },
         )
     };
     if relay.cancelled {
@@ -1808,6 +1832,17 @@ mod tests {
             .verify(&src, &dst, Some(blake3::hash(b"what was read")))
             .unwrap_err();
         assert_eq!(err.to_string(), MISMATCH);
+    }
+
+    #[test]
+    fn files_go_to_disk_before_they_are_placed_when_verified_or_large() {
+        let sink = TestSink::default();
+        let engine = CopyEngine::new(&sink, OverwritePolicy::Overwrite, Path::new("/"));
+        assert!(!engine.durable(4096));
+        assert!(!engine.durable(DURABLE_FROM - 1));
+        assert!(engine.durable(DURABLE_FROM));
+        sink.verify.store(true, Ordering::SeqCst);
+        assert!(engine.durable(0));
     }
 
     #[test]

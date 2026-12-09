@@ -84,7 +84,7 @@ const TOGGLES: [(Toggle, Section, &str, &str, &str); 23] = [
         Section::CopyMove,
         "settings-verify",
         "Verify after copy",
-        "Compare a checksum of each copied file with its source and report any mismatch. Copying takes longer.",
+        "Read each copy back, compare its checksum with the source and write it to disk before it counts as done. A mismatch is reported and a move keeps the original. Copying takes longer.",
     ),
     (
         Toggle::Dual,
