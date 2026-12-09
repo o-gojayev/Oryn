@@ -767,6 +767,12 @@ impl Workspace {
     }
 
     #[cfg(test)]
+    pub fn quick_path(&self, cx: &App) -> Option<PathBuf> {
+        let (view, _) = self.quick.as_ref()?;
+        Some(view.read(cx).shown().to_path_buf())
+    }
+
+    #[cfg(test)]
     pub fn cipher_hint(&self) -> Option<&'static str> {
         match &self.dialog {
             Some(Dialog::ZipPassword { cipher, .. }) => Some(super::dialog::cipher_hint(*cipher)),

@@ -1231,14 +1231,14 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let locked = task.await;
             let _ = this.update_in(cx, |ws, window, cx| match locked {
-                Some(archive) => {
+                Some(archive) if ws.dialog.is_none() => {
                     let locked = Locked {
                         archive,
                         entry: None,
                     };
                     ws.ask_password(locked, Unlocked::Extract(archives, dir), window, cx);
                 }
-                None => ws.start_batch(
+                _ => ws.start_batch(
                     BatchKind::Extract,
                     archives,
                     Some(dir),

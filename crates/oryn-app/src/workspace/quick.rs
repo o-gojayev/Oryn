@@ -25,36 +25,46 @@ impl Workspace {
             });
             return;
         };
-        let path = match crate::pane::materialize(&path) {
+        self.preview(path, window, cx);
+    }
+
+    pub(super) fn preview(
+        &mut self,
+        source: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let path = match crate::pane::materialize(&source) {
             Ok(path) => path,
             Err(err) => {
                 if let Ok(locked) = err.downcast::<Locked>() {
-                    self.ask_password(locked, Unlocked::Preview, window, cx);
+                    self.ask_password(locked, Unlocked::Preview(source), window, cx);
                 }
                 return;
             }
         };
+        if let Some((view, _)) = &self.quick {
+            let focus = view.update(cx, |v, cx| {
+                v.load(path, cx);
+                cx.notify();
+                v.focus.clone()
+            });
+            return window.focus(&focus, cx);
+        }
         let view = cx.new(|cx| QuickView::new(path, cx));
-        let sub = cx.subscribe_in(
-            &view,
-            window,
-            |this, view, ev: &QuickEvent, w, cx| match ev {
-                QuickEvent::Close => this.close_quick(w, cx),
-                QuickEvent::Step(d) => {
-                    let d = *d;
-                    let next = this
-                        .active_pane()
-                        .clone()
-                        .update(cx, |p, cx| p.step_file(d, cx));
-                    if let Some(path) = next.and_then(|p| crate::pane::materialize(&p).ok()) {
-                        view.update(cx, |v, cx| {
-                            v.load(path, cx);
-                            cx.notify();
-                        });
-                    }
+        let sub = cx.subscribe_in(&view, window, |this, _, ev: &QuickEvent, w, cx| match ev {
+            QuickEvent::Close => this.close_quick(w, cx),
+            QuickEvent::Step(d) => {
+                let d = *d;
+                let next = this
+                    .active_pane()
+                    .clone()
+                    .update(cx, |p, cx| p.step_file(d, cx));
+                if let Some(path) = next {
+                    this.preview(path, w, cx);
                 }
-            },
-        );
+            }
+        });
         let focus = view.read(cx).focus.clone();
         window.focus(&focus, cx);
         self.quick = Some((view, sub));

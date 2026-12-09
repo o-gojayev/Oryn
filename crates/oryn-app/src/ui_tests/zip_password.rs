@@ -686,3 +686,58 @@ fn a_wrong_password_checked_behind_a_new_dialog_leaves_that_dialog_alone(cx: &mu
         "{told:?}"
     );
 }
+
+#[gpui_kit::test]
+fn an_extract_that_meets_another_dialog_keeps_a_failed_entry_to_retry(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = a.join("pack.zip");
+    locked_zip(&zip, true, &made_up());
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "pack.zip");
+    cx.update_window(window, |_, w, cx| {
+        w.dispatch_action(Box::new(crate::actions::ExtractHere), cx);
+    })
+    .unwrap();
+    cursor_to(cx, &ws, "notes.txt");
+    send(cx, window, crate::actions::RenameItem);
+    cx.run_until_parked();
+
+    assert_eq!(dialog_kind_of(cx, &ws), Some("rename"));
+    let failed = failed_lines(cx, &ws).expect("the extract is kept to retry");
+    assert!(
+        failed.iter().any(|line| line.contains("pack.zip")),
+        "{failed:?}"
+    );
+    assert!(!a.join("pack").exists());
+}
+
+#[gpui_kit::test]
+fn quick_view_asks_for_the_password_of_the_next_file_and_shows_it(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = a.join("set.zip");
+    let (first, second) = (made_up(), made_up());
+    mixed_zip(
+        &zip,
+        &[("a.txt", "a text", &first), ("b.txt", "bee text", &second)],
+    );
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-set.zip");
+    unlock_with(cx, window, &ws, &first);
+    cursor_to(cx, &ws, "a.txt");
+    send(cx, window, crate::actions::QuickLook);
+    assert!(overlays(cx, &ws).contains(&"quick"));
+
+    keys(cx, window, "down");
+    assert_eq!(dialog_title(cx, &ws), asks_for("b.txt"));
+    cursor_to(cx, &ws, "a.txt");
+    unlock_with(cx, window, &ws, &second);
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert!(overlays(cx, &ws).contains(&"quick"));
+    let shown = cx.update(|cx| ws.read(cx).quick_path(cx));
+    assert_eq!(
+        fs::read_to_string(shown.expect("quick view shows a file")).unwrap(),
+        "bee text"
+    );
+}

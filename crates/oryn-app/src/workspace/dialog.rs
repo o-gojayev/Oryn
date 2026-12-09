@@ -128,7 +128,7 @@ pub enum Dialog {
 pub enum Unlocked {
     Browse(Entity<FilePane>, PathBuf),
     Open(Entity<FilePane>, PathBuf),
-    Preview,
+    Preview(PathBuf),
     Extract(Vec<PathBuf>, PathBuf),
     Retry(JobId),
 }
@@ -839,7 +839,7 @@ impl Workspace {
         match then {
             Unlocked::Browse(pane, path) => pane.update(cx, |p, cx| p.navigate(path, cx)),
             Unlocked::Open(pane, path) => pane.update(cx, |p, cx| p.open_file(path, cx)),
-            Unlocked::Preview => self.quick_look(&QuickLook, window, cx),
+            Unlocked::Preview(path) => self.preview(path, window, cx),
             Unlocked::Extract(archives, dir) => self.extract_archives(archives, dir, window, cx),
             Unlocked::Retry(id) => self.retry_failed(id, cx),
         }
