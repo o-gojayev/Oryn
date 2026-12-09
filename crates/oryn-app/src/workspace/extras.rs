@@ -471,7 +471,7 @@ impl Workspace {
             self.open_dialog(Dialog::OpenWith { path, recent }, &prefill, window, cx);
             return;
         }
-        let task = cx.background_spawn(async move { crate::pane::materialize(&path) });
+        let task = cx.background_spawn(async move { crate::pane::materialize(&path).ok() });
         cx.spawn_in(window, async move |this, cx| {
             let local = task.await;
             let _ = this.update_in(cx, |ws, window, cx| match local {
@@ -529,7 +529,7 @@ impl Workspace {
             for file in files {
                 let source = file.clone();
                 let local = cx
-                    .background_spawn(async move { crate::pane::materialize(&source) })
+                    .background_spawn(async move { crate::pane::materialize(&source).ok() })
                     .await;
                 let Some(local) = local else {
                     let _ = this.update(cx, |ws, cx| ws.report(SAVE_FIRST.into(), cx));
@@ -765,6 +765,28 @@ impl Workspace {
     pub fn set_dialog_value(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.dialog_input
             .update(cx, |s, cx| s.set_value(text.to_string(), window, cx));
+    }
+
+    #[cfg(test)]
+    pub fn quick_path(&self, cx: &App) -> Option<PathBuf> {
+        let (view, _) = self.quick.as_ref()?;
+        Some(view.read(cx).shown().to_path_buf())
+    }
+
+    #[cfg(test)]
+    pub fn cipher_hint(&self) -> Option<&'static str> {
+        match &self.dialog {
+            Some(Dialog::ZipPassword { cipher, .. }) => Some(super::dialog::cipher_hint(*cipher)),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn set_dialog_repeat(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.dialog_repeat.update(cx, |s, cx| {
+            s.set_value(text.to_string(), window, cx);
+            s.focus(window, cx);
+        });
     }
 
     #[cfg(test)]

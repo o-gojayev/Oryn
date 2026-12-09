@@ -24,6 +24,7 @@
 - Move to Trash or delete permanently, with an optional confirmation.
 - Batch rename with a live preview.
 - Compress a selection to ZIP, and extract `.zip`, `.tar` and `.tar.gz` archives into a new folder.
+- Compress with Password… locks a ZIP with AES-256 (the default) or ZipCrypto. A password-protected ZIP, from Oryn or another app, asks for its password once when you open, preview, copy out or extract it. A file locked with another password asks for that one by name and the stopped extract or copy runs again. Oryn keeps the passwords in memory only while the archive is open, never saves them, and deletes the files it unpacked to open or preview when you leave the archive.
 - Select by mask, by extension, invert, or select all.
 
 ## Quick View

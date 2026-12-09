@@ -228,6 +228,7 @@ gpui_kit::assets::icon_assets!(
         Trash,
         ArchiveX,
         FileArchive,
+        FileLock,
         PackageOpen,
         FolderPlus,
         FilePlus,

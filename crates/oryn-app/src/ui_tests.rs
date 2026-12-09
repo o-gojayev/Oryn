@@ -5548,6 +5548,7 @@ mod window_place;
 mod zip_dates;
 mod zip_junk;
 mod zip_modes;
+mod zip_password;
 
 mod batch_flat;
 mod checksum_files;
