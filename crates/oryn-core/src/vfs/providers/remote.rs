@@ -7,7 +7,7 @@ use std::sync::Arc;
 use crate::fs_safe::SafeRoot;
 use crate::services::remote::mount;
 use crate::services::remote::ops;
-use crate::services::remote::session::RemoteSession;
+use crate::services::remote::session::{RemoteSession, RemoteStat};
 use crate::vfs::types::{ArchiveEntry, FileItem, VirtualFileSystem};
 
 pub const CLOSED: &str =
@@ -16,8 +16,6 @@ pub const CLOSED: &str =
 const MAX_DEPTH: usize = 64;
 const WHOLE_FILE: u64 = u64::MAX - 1;
 const LIBSSH2_FX_NO_SUCH_FILE: i32 = 2;
-const S_IFMT: u32 = 0o170000;
-const S_IFLNK: u32 = 0o120000;
 
 pub struct RemoteProvider;
 
@@ -29,12 +27,12 @@ fn mounted(id: &str) -> Result<Arc<Mutex<RemoteSession>>> {
     mount::session(id).ok_or_else(|| anyhow!(CLOSED))
 }
 
-fn is_no_such_file(err: &ssh2::Error) -> bool {
-    matches!(err.code(), ssh2::ErrorCode::SFTP(code) if code == LIBSSH2_FX_NO_SUCH_FILE)
+fn is_no_such_file(err: &anyhow::Error) -> bool {
+    matches!(err.downcast_ref::<ssh2::Error>().map(ssh2::Error::code), Some(ssh2::ErrorCode::SFTP(code)) if code == LIBSSH2_FX_NO_SUCH_FILE)
 }
 
-fn is_link(stat: &ssh2::FileStat) -> bool {
-    stat.perm.is_some_and(|perm| perm & S_IFMT == S_IFLNK)
+fn is_link(stat: &RemoteStat) -> bool {
+    stat.link
 }
 
 struct Cancellable<'a, R: Read> {
@@ -65,7 +63,7 @@ impl Walk<'_> {
                 .push(format!("{prefix}: folders are nested too deep"));
             return;
         }
-        let entries = match session.sftp().readdir(dir) {
+        let entries = match session.read_dir(dir) {
             Ok(entries) => entries,
             Err(e) => {
                 self.failures.push(format!("{prefix}: {e}"));
@@ -86,7 +84,7 @@ impl Walk<'_> {
                 format!("{prefix}/{name}")
             };
             let target = if is_link(&stat) {
-                match session.sftp().stat(&path) {
+                match session.stat(&path) {
                     Ok(target) => target,
                     Err(e) if is_no_such_file(&e) => {
                         self.dangling(session, &path, &rel);
@@ -100,7 +98,7 @@ impl Walk<'_> {
             } else {
                 stat
             };
-            if target.is_dir() {
+            if target.is_dir {
                 self.nested(session, &path, &rel, depth);
             } else {
                 self.file(session, &path, &rel);
@@ -109,7 +107,7 @@ impl Walk<'_> {
     }
 
     fn nested(&mut self, session: &RemoteSession, path: &Path, rel: &str, depth: usize) {
-        let real = match session.sftp().realpath(path) {
+        let real = match session.realpath(path) {
             Ok(real) => real,
             Err(e) => {
                 self.failures.push(format!("{rel}: {e}"));
@@ -130,9 +128,7 @@ impl Walk<'_> {
 
     fn dangling(&mut self, session: &RemoteSession, path: &Path, rel: &str) {
         let result = session
-            .sftp()
             .readlink(path)
-            .map_err(anyhow::Error::from)
             .and_then(|target| (self.visit)(rel, ArchiveEntry::Link(target)));
         if let Err(e) = result {
             self.failures.push(format!("{rel}: {e:#}"));
@@ -141,17 +137,14 @@ impl Walk<'_> {
 
     fn file(&mut self, session: &RemoteSession, path: &Path, rel: &str) {
         let cancelled = self.cancelled;
-        let result = session
-            .sftp()
-            .open(path)
-            .map_err(anyhow::Error::from)
-            .and_then(|file| {
-                let mut reader = Cancellable {
-                    inner: file,
-                    cancelled,
-                };
-                (self.visit)(rel, ArchiveEntry::File(&mut reader))
-            });
+        let result = session.open(path).and_then(|file| {
+            let mut reader = Cancellable {
+                inner: file,
+                cancelled,
+            };
+            (self.visit)(rel, ArchiveEntry::File(&mut reader))?;
+            reader.inner.finish()
+        });
         if let Err(e) = result {
             if !(self.cancelled)() {
                 self.failures.push(format!("{rel}: {e:#}"));
@@ -168,7 +161,6 @@ fn walk_remote(
 ) -> Result<()> {
     let root = Path::new(dir);
     let real = session
-        .sftp()
         .realpath(root)
         .map_err(|e| anyhow!("Could not copy: {dir}: {e}"))?;
     let mut walk = Walk {
@@ -194,10 +186,10 @@ impl VirtualFileSystem for RemoteProvider {
         for entry in ops::list_entries(&guard, &dir)? {
             let mut item = entry.item;
             if entry.link {
-                let Ok(target) = guard.sftp().stat(&entry.path) else {
+                let Ok(target) = guard.stat(&entry.path) else {
                     continue;
                 };
-                item.is_dir = target.is_dir();
+                item.is_dir = target.is_dir;
                 item.size = if item.is_dir { None } else { target.size };
             }
             items.push(item);
@@ -222,13 +214,15 @@ impl VirtualFileSystem for RemoteProvider {
         };
         let session = mounted(&id)?;
         let guard = session.lock();
-        let remote = guard.sftp().open(Path::new(&file))?;
+        let remote = guard.open(Path::new(&file))?;
         let mut reader = Cancellable {
             inner: remote,
             cancelled,
         };
         SafeRoot::open(parent)?.write_file(Path::new(name), &mut reader, WHOLE_FILE, None)?;
-        Ok(())
+        reader.inner.finish().inspect_err(|_| {
+            let _ = std::fs::remove_file(dst);
+        })
     }
 
     fn walk_under(

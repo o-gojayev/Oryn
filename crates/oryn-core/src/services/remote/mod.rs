@@ -1,3 +1,4 @@
+pub mod ftp;
 pub mod mount;
 pub mod ops;
 pub mod profile;

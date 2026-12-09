@@ -15,9 +15,6 @@ pub struct RemoteEntry {
     pub item: FileItem,
 }
 
-const S_IFMT: u32 = 0o170000;
-const S_IFLNK: u32 = 0o120000;
-
 pub fn list_entries(session: &RemoteSession, remote_path: &str) -> Result<Vec<RemoteEntry>> {
     let norm_path = if remote_path.is_empty() {
         "/"
@@ -25,8 +22,7 @@ pub fn list_entries(session: &RemoteSession, remote_path: &str) -> Result<Vec<Re
         remote_path
     };
     let entries = session
-        .sftp()
-        .readdir(Path::new(norm_path))
+        .read_dir(Path::new(norm_path))
         .with_context(|| format!("Failed to read remote directory: {}", norm_path))?;
 
     let mut out = Vec::with_capacity(entries.len());
@@ -38,7 +34,7 @@ pub fn list_entries(session: &RemoteSession, remote_path: &str) -> Result<Vec<Re
         if filename == "." || filename == ".." {
             continue;
         }
-        let is_dir = stat.is_dir();
+        let is_dir = stat.is_dir;
         let size = if is_dir { None } else { stat.size };
         let mtime = stat
             .mtime
@@ -48,7 +44,7 @@ pub fn list_entries(session: &RemoteSession, remote_path: &str) -> Result<Vec<Re
                     .unwrap_or_default()
             })
             .unwrap_or_default();
-        let link = stat.perm.is_some_and(|perm| perm & S_IFMT == S_IFLNK);
+        let link = stat.link;
         out.push(RemoteEntry {
             path,
             link,
@@ -87,39 +83,39 @@ pub fn list_dir(session: &RemoteSession, remote_path: &str) -> Result<DirListing
 }
 
 pub fn mkdir(session: &RemoteSession, remote_path: &str) -> Result<()> {
-    let sftp = session.sftp();
     let path = Path::new(remote_path);
-    sftp.mkdir(path, 0o755)
+    session
+        .mkdir(path)
         .with_context(|| format!("Failed to create remote directory: {}", remote_path))?;
     Ok(())
 }
 
 pub fn delete_file(session: &RemoteSession, remote_path: &str) -> Result<()> {
-    let sftp = session.sftp();
     let path = Path::new(remote_path);
-    sftp.unlink(path)
+    session
+        .unlink(path)
         .with_context(|| format!("Failed to delete remote file: {}", remote_path))?;
     Ok(())
 }
 
 pub fn delete_dir_recursive(session: &RemoteSession, remote_path: &str) -> Result<()> {
-    let sftp = session.sftp();
     let path = Path::new(remote_path);
-    if let Ok(entries) = sftp.readdir(path) {
+    if let Ok(entries) = session.read_dir(path) {
         for (sub_path, stat) in entries {
             let fname = sub_path.file_name().unwrap_or_default().to_string_lossy();
             if fname == "." || fname == ".." {
                 continue;
             }
             let sub_path_str = sub_path.to_string_lossy().to_string();
-            if stat.is_dir() {
+            if stat.is_dir {
                 let _ = delete_dir_recursive(session, &sub_path_str);
             } else {
-                let _ = sftp.unlink(&sub_path);
+                let _ = session.unlink(&sub_path);
             }
         }
     }
-    sftp.rmdir(path)
+    session
+        .rmdir(path)
         .with_context(|| format!("Failed to remove remote directory: {}", remote_path))?;
     Ok(())
 }
@@ -129,8 +125,7 @@ pub fn download_file(
     remote_path: &str,
     local_dst_path: &Path,
 ) -> Result<u64> {
-    let sftp = session.sftp();
-    let mut remote_file = sftp
+    let mut remote_file = session
         .open(Path::new(remote_path))
         .with_context(|| format!("Failed to open remote file: {}", remote_path))?;
 
@@ -156,6 +151,11 @@ pub fn download_file(
         local_file.write_all(&buffer[..n])?;
         total += n as u64;
     }
+    if let Err(e) = remote_file.finish() {
+        drop(local_file);
+        let _ = std::fs::remove_file(local_dst_path);
+        return Err(e);
+    }
 
     Ok(total)
 }
@@ -165,7 +165,6 @@ pub fn upload_file(
     local_src_path: &Path,
     remote_dst_path: &str,
 ) -> Result<u64> {
-    let sftp = session.sftp();
     let mut local_file = File::open(local_src_path).with_context(|| {
         format!(
             "Failed to open local source file: {}",
@@ -173,7 +172,7 @@ pub fn upload_file(
         )
     })?;
 
-    let mut remote_file = sftp
+    let mut remote_file = session
         .create(Path::new(remote_dst_path))
         .with_context(|| format!("Failed to create remote destination: {}", remote_dst_path))?;
 
@@ -188,6 +187,7 @@ pub fn upload_file(
         remote_file.write_all(&buffer[..n])?;
         total += n as u64;
     }
+    remote_file.finish()?;
 
     Ok(total)
 }
