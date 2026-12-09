@@ -1,20 +1,111 @@
 use anyhow::{anyhow, Context, Result};
-use ssh2::{Session, Sftp};
+use parking_lot::Mutex;
+use ssh2::{RenameFlags, Session, Sftp};
+use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+use suppaftp::{RustlsConnector, RustlsFtpStream, TlsConnector, TransferStream};
 
-use super::profile::{AuthMethod, RemoteProfile};
+use super::ftp;
+use super::profile::{AuthMethod, Protocol, RemoteProfile};
+
+const S_IFMT: u32 = 0o170000;
+const S_IFLNK: u32 = 0o120000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemoteStat {
+    pub is_dir: bool,
+    pub link: bool,
+    pub size: Option<u64>,
+    pub mtime: Option<u64>,
+}
+
+impl From<ssh2::FileStat> for RemoteStat {
+    fn from(stat: ssh2::FileStat) -> Self {
+        Self {
+            is_dir: stat.is_dir(),
+            link: stat.perm.is_some_and(|perm| perm & S_IFMT == S_IFLNK),
+            size: stat.size,
+            mtime: stat.mtime,
+        }
+    }
+}
+
+enum Link {
+    Sftp {
+        _session: Session,
+        sftp: Sftp,
+    },
+    /// One control connection: a call waits on this lock, and fails while a `RemoteFile` of it is open.
+    Ftp(Mutex<RustlsFtpStream>),
+}
+
+type FtpTransfer = ftp::Paced<TransferStream<<RustlsConnector as TlsConnector>::Stream>>;
+
+/// An FTP file reads the server's transfer reply at end of file, so a transfer the server failed
+/// errors before the caller treats the bytes as complete. Finish it before the next session call.
+pub enum RemoteFile {
+    Sftp(ssh2::File),
+    Ftp(Option<FtpTransfer>),
+}
+
+impl RemoteFile {
+    pub fn finish(mut self) -> Result<()> {
+        self.flush()?;
+        match self {
+            RemoteFile::Sftp(_) => Ok(()),
+            RemoteFile::Ftp(slot) => Ok(slot.map_or(Ok(()), |s| s.into_inner().finish())?),
+        }
+    }
+}
+
+impl Read for RemoteFile {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            RemoteFile::Sftp(file) => file.read(buf),
+            RemoteFile::Ftp(slot) => {
+                let n = slot.as_mut().map_or(Ok(0), |stream| stream.read(buf))?;
+                if n == 0 && !buf.is_empty() {
+                    let done = slot.take().map_or(Ok(()), |s| s.into_inner().finish());
+                    done.map_err(std::io::Error::other)?;
+                }
+                Ok(n)
+            }
+        }
+    }
+}
+
+impl Write for RemoteFile {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            RemoteFile::Sftp(file) => file.write(buf),
+            RemoteFile::Ftp(slot) => slot.as_mut().map_or(Ok(0), |stream| stream.write(buf)),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            RemoteFile::Sftp(file) => file.flush(),
+            RemoteFile::Ftp(slot) => slot.as_mut().map_or(Ok(()), |stream| stream.flush()),
+        }
+    }
+}
 
 pub struct RemoteSession {
     #[allow(dead_code)]
     pub profile: RemoteProfile,
-    _session: Session,
-    sftp: Sftp,
+    link: Link,
 }
 
 impl RemoteSession {
     pub fn connect(profile: &RemoteProfile) -> Result<Self> {
+        if profile.protocol != Protocol::Sftp {
+            return Ok(Self {
+                profile: profile.clone(),
+                link: Link::Ftp(Mutex::new(ftp::connect(profile)?)),
+            });
+        }
         let addr = format!("{}:{}", profile.host, profile.port);
         let tcp = TcpStream::connect_timeout(
             &addr.parse().or_else(|_| {
@@ -111,13 +202,103 @@ impl RemoteSession {
 
         Ok(Self {
             profile: profile.clone(),
-            _session: session,
-            sftp,
+            link: Link::Sftp {
+                _session: session,
+                sftp,
+            },
         })
     }
 
-    pub fn sftp(&self) -> &Sftp {
-        &self.sftp
+    pub fn read_dir(&self, dir: &Path) -> Result<Vec<(PathBuf, RemoteStat)>> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => Ok(sftp
+                .readdir(dir)?
+                .into_iter()
+                .map(|(path, stat)| (path, stat.into()))
+                .collect()),
+            Link::Ftp(ftp) => ftp::read_dir(&mut ftp.lock(), dir),
+        }
+    }
+
+    pub fn stat(&self, path: &Path) -> Result<RemoteStat> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => Ok(sftp.stat(path)?.into()),
+            Link::Ftp(ftp) => ftp::stat(&mut ftp.lock(), path, true),
+        }
+    }
+
+    pub fn lstat(&self, path: &Path) -> Result<RemoteStat> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => Ok(sftp.lstat(path)?.into()),
+            Link::Ftp(ftp) => ftp::stat(&mut ftp.lock(), path, false),
+        }
+    }
+
+    pub fn realpath(&self, path: &Path) -> Result<PathBuf> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => Ok(sftp.realpath(path)?),
+            Link::Ftp(_) => Ok(path.to_path_buf()),
+        }
+    }
+
+    pub fn readlink(&self, path: &Path) -> Result<PathBuf> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => Ok(sftp.readlink(path)?),
+            Link::Ftp(_) => Err(anyhow!("FTP servers do not report link targets")),
+        }
+    }
+
+    pub fn open(&self, path: &Path) -> Result<RemoteFile> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => Ok(RemoteFile::Sftp(sftp.open(path)?)),
+            Link::Ftp(ftp) => Ok(RemoteFile::Ftp(Some(ftp::Paced::new(
+                ftp.lock().retr_as_stream(ftp::text(path))?,
+            )))),
+        }
+    }
+
+    pub fn create(&self, path: &Path) -> Result<RemoteFile> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => Ok(RemoteFile::Sftp(sftp.create(path)?)),
+            Link::Ftp(ftp) => Ok(RemoteFile::Ftp(Some(ftp::Paced::new(
+                ftp.lock().put_with_stream(ftp::text(path))?,
+            )))),
+        }
+    }
+
+    pub fn mkdir(&self, path: &Path) -> Result<()> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => Ok(sftp.mkdir(path, 0o755)?),
+            Link::Ftp(ftp) => Ok(ftp.lock().mkdir(ftp::text(path))?),
+        }
+    }
+
+    pub fn unlink(&self, path: &Path) -> Result<()> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => Ok(sftp.unlink(path)?),
+            Link::Ftp(ftp) => Ok(ftp.lock().rm(ftp::text(path))?),
+        }
+    }
+
+    pub fn rmdir(&self, path: &Path) -> Result<()> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => Ok(sftp.rmdir(path)?),
+            Link::Ftp(ftp) => Ok(ftp.lock().rmdir(ftp::text(path))?),
+        }
+    }
+
+    pub fn rename(&self, from: &Path, to: &Path, replace: bool) -> Result<()> {
+        match &self.link {
+            Link::Sftp { sftp, .. } => {
+                let flags = if replace {
+                    RenameFlags::OVERWRITE | RenameFlags::ATOMIC | RenameFlags::NATIVE
+                } else {
+                    RenameFlags::empty()
+                };
+                Ok(sftp.rename(from, to, Some(flags))?)
+            }
+            Link::Ftp(ftp) => ftp::rename(&mut ftp.lock(), from, to, replace),
+        }
     }
 }
 

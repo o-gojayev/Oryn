@@ -60,7 +60,7 @@ Git status appears beside files and folders. Open the Git panel to inspect the c
 - Work in two independent panes with tabs and list, grid, or column views. Copy or move a selection between panes; rename several files with a preview.
 - Preview files, edit text, search by name or content, and browse ZIP and TAR archives.
 - See Git status in the file list, inspect diffs, and use a terminal in the current directory.
-- Connect to remote directories over SFTP.
+- Connect to remote directories over SFTP, FTPS or FTP.
 
 See [the feature guide](docs/FEATURES.md) for the full list and [keyboard shortcuts](docs/SHORTCUTS.md) for the keymap. For a quick start: `Tab` switches panes, `F5` copies to the other pane, `F6` moves, and `F9` toggles the terminal.
 

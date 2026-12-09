@@ -6,7 +6,7 @@ use oryn_core::format::fmt_size;
 use oryn_core::services::remote::RemoteSession;
 use oryn_core::services::remote::mount;
 use oryn_core::services::remote::ops;
-use oryn_core::services::remote::profile::{self, AuthMethod, RemoteProfile};
+use oryn_core::services::remote::profile::{self, AuthMethod, Protocol, RemoteProfile};
 use oryn_core::vfs::types::FileItem;
 use parking_lot::Mutex;
 
@@ -21,6 +21,7 @@ struct Form {
     user: Entity<InputState>,
     secret: Entity<InputState>,
     use_key: bool,
+    protocol: Protocol,
 }
 
 pub struct SftpTool {
@@ -59,6 +60,15 @@ fn parent(dir: &str) -> String {
     }
 }
 
+fn plain_warning(p: &Palette) -> Div {
+    status_line(
+        "Plain FTP sends your password and files unencrypted.",
+        true,
+        p,
+    )
+    .debug_selector(|| "sftp-plain-warning".into())
+}
+
 fn unknown_host(err: &str) -> Option<String> {
     if !err.contains("Unknown SSH host key") {
         return None;
@@ -79,6 +89,7 @@ impl SftpTool {
             user: f("User"),
             secret: f("Password"),
             use_key: false,
+            protocol: Protocol::Sftp,
         };
         form.port.update(cx, |s, cx| s.set_value("22", window, cx));
         let mut tool = Self {
@@ -136,10 +147,15 @@ impl SftpTool {
         }
         let secret = value(&self.form.secret, cx);
         let name = value(&self.form.name, cx).trim().to_string();
+        let protocol = self.form.protocol;
         Some(RemoteProfile {
             id: self.editing.clone().unwrap_or_default(),
             name: if name.is_empty() { host.clone() } else { name },
-            port: value(&self.form.port, cx).trim().parse().unwrap_or(22),
+            protocol,
+            port: value(&self.form.port, cx)
+                .trim()
+                .parse()
+                .unwrap_or(protocol.default_port()),
             username: user,
             auth_type: if self.form.use_key {
                 AuthMethod::Key
@@ -151,6 +167,31 @@ impl SftpTool {
             host,
             ..RemoteProfile::default()
         })
+    }
+
+    fn set_protocol(&mut self, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
+        let port = value(&self.form.port, cx).trim().to_string();
+        if port.is_empty() || port == self.form.protocol.default_port().to_string() {
+            let port = protocol.default_port().to_string();
+            self.form
+                .port
+                .update(cx, |s, cx| s.set_value(port, window, cx));
+        }
+        self.form.protocol = protocol;
+        if protocol != Protocol::Sftp {
+            self.set_use_key(false, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn set_use_key(&mut self, use_key: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.use_key != use_key {
+            self.form
+                .secret
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.form.use_key = use_key;
+        cx.notify();
     }
 
     fn save_profile(&mut self, mut prof: RemoteProfile) -> RemoteProfile {
@@ -358,6 +399,13 @@ impl SftpTool {
         let saved = self.profiles.iter().enumerate().map(|(i, prof)| {
             let pr = prof.clone();
             let id = prof.id.clone();
+            let address = format!(
+                "{} \u{b7} {}@{}:{}",
+                prof.protocol.label(),
+                prof.username,
+                prof.host,
+                prof.port
+            );
             div()
                 .id(("prof", i))
                 .flex()
@@ -386,7 +434,7 @@ impl SftpTool {
                             div()
                                 .text_size(px(11.0))
                                 .text_color(p.text_muted)
-                                .child(format!("{}@{}:{}", prof.username, prof.host, prof.port)),
+                                .child(address),
                         ),
                 )
                 .child(
@@ -448,6 +496,20 @@ impl SftpTool {
                             .child("Connect to a server"),
                     )
                     .child(div().flex().child(field(&self.form.name, p)))
+                    .child(div().flex().gap(px(6.0)).children(
+                        [Protocol::Sftp, Protocol::Ftps, Protocol::Ftp].map(|protocol| {
+                            chip(
+                                protocol.label(),
+                                protocol.label(),
+                                self.form.protocol == protocol,
+                                p,
+                            )
+                            .debug_selector(move || format!("sftp-protocol-{}", protocol.label()))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.set_protocol(protocol, window, cx),
+                            ))
+                        }),
+                    ))
                     .child(
                         div()
                             .flex()
@@ -456,26 +518,27 @@ impl SftpTool {
                             .child(div().w(px(80.0)).flex().child(field(&self.form.port, p))),
                     )
                     .child(div().flex().child(field(&self.form.user, p)))
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(6.0))
-                            .child(
-                                chip("auth-pass", "Password", !self.form.use_key, p).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        this.form.use_key = false;
-                                        cx.notify();
-                                    }),
+                    .when(self.form.protocol == Protocol::Sftp, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .gap(px(6.0))
+                                .child(
+                                    chip("auth-pass", "Password", !self.form.use_key, p)
+                                        .debug_selector(|| "sftp-auth-pass".into())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_use_key(false, window, cx)
+                                        })),
+                                )
+                                .child(
+                                    chip("auth-key", "Private key file", self.form.use_key, p)
+                                        .debug_selector(|| "sftp-auth-key".into())
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.set_use_key(true, window, cx)
+                                        })),
                                 ),
-                            )
-                            .child(
-                                chip("auth-key", "Private key file", self.form.use_key, p)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.form.use_key = true;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
+                        )
+                    })
                     .child(div().flex().child(field(&self.form.secret, p)))
                     .child(
                         div().flex().justify_end().child(
@@ -493,6 +556,9 @@ impl SftpTool {
                             .on_click(cx.listener(|this, _, _, cx| this.connect_form(cx))),
                         ),
                     )
+                    .when(self.form.protocol == Protocol::Ftp, |d| {
+                        d.child(plain_warning(p))
+                    })
                     .child(status_line(
                         "Passwords are used for this session only and never saved.",
                         false,
@@ -509,6 +575,7 @@ impl SftpTool {
             let target = join(&self.remote_dir, &item.base);
             div()
                 .id(("remote", i))
+                .debug_selector(move || format!("sftp-item-{i}"))
                 .h(px(30.0))
                 .px(px(12.0))
                 .flex()
@@ -558,6 +625,10 @@ impl SftpTool {
                         }),
                 )
         });
+        let plain = self
+            .connected
+            .as_ref()
+            .is_some_and(|c| c.protocol == Protocol::Ftp);
         let up = parent(&self.remote_dir);
         let at_root = self.remote_dir == "/";
         div()
@@ -629,6 +700,7 @@ impl SftpTool {
                         .children(rows),
                 )
             })
+            .when(plain, |d| d.child(plain_warning(p)))
             .child(status_line(
                 format!("Downloads go to {}", self.local_dir.display()),
                 false,
@@ -660,6 +732,7 @@ impl Render for SftpTool {
                 .user
                 .update(cx, |s, cx| s.set_value(pr.username.clone(), window, cx));
             self.form.use_key = pr.auth_type == AuthMethod::Key;
+            self.form.protocol = pr.protocol;
             let secret = pr.key_path.clone().unwrap_or_default();
             self.form.secret.update(cx, |s, cx| {
                 s.set_value(secret, window, cx);
@@ -667,8 +740,13 @@ impl Render for SftpTool {
             });
         }
         let subtitle = match (&self.connected, &self.session) {
-            (Some(c), Some(_)) => format!("Connected to {}@{}", c.username, c.host),
-            _ => "Browse a server over SSH, and move files both ways.".into(),
+            (Some(c), Some(_)) => format!(
+                "Connected to {}@{} over {}",
+                c.username,
+                c.host,
+                c.protocol.label()
+            ),
+            _ => "Browse a server over SFTP, FTPS or FTP, and move files both ways.".into(),
         };
         let body = if self.session.is_some() {
             self.render_browser(&p, cx)
@@ -749,6 +827,22 @@ impl SftpTool {
             .secret
             .update(cx, |s, cx| s.set_value(secret.to_string(), window, cx));
         self.form.use_key = use_key;
+    }
+
+    pub fn protocol(&self) -> Protocol {
+        self.form.protocol
+    }
+
+    pub fn port_text(&self, cx: &App) -> String {
+        value(&self.form.port, cx)
+    }
+
+    pub fn secret_text(&self, cx: &App) -> String {
+        value(&self.form.secret, cx)
+    }
+
+    pub fn note_text(&self) -> Option<String> {
+        self.note.as_ref().map(|(text, _)| text.clone())
     }
 }
 

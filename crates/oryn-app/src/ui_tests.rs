@@ -3849,6 +3849,7 @@ mod file_history;
 
 mod git;
 
+mod ftp;
 mod sftp;
 
 mod stats;

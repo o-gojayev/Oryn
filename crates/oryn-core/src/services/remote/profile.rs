@@ -10,10 +10,37 @@ pub enum AuthMethod {
     Agent,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Protocol {
+    #[default]
+    Sftp,
+    Ftps,
+    Ftp,
+}
+
+impl Protocol {
+    pub fn default_port(self) -> u16 {
+        match self {
+            Protocol::Sftp => 22,
+            Protocol::Ftps | Protocol::Ftp => 21,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Protocol::Sftp => "SFTP",
+            Protocol::Ftps => "FTPS",
+            Protocol::Ftp => "FTP",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteProfile {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub protocol: Protocol,
     pub host: String,
     pub port: u16,
     pub username: String,
@@ -37,6 +64,7 @@ impl Default for RemoteProfile {
         Self {
             id: String::new(),
             name: "New Connection".into(),
+            protocol: Protocol::Sftp,
             host: "localhost".into(),
             port: 22,
             username: "root".into(),
@@ -201,6 +229,7 @@ mod tests {
         let p = RemoteProfile {
             id: "srv1".into(),
             name: "Server 1".into(),
+            protocol: Protocol::Ftps,
             host: "192.168.1.100".into(),
             port: 22,
             username: "admin".into(),
@@ -217,5 +246,39 @@ mod tests {
         assert_eq!(parsed.id, "srv1");
         assert_eq!(parsed.accept_unknown_host, Some(true));
         assert_eq!(parsed.host, "192.168.1.100");
+        assert_eq!(parsed.protocol, Protocol::Ftps);
+    }
+
+    #[test]
+    fn a_profile_saved_before_ftp_loads_as_sftp() {
+        let old =
+            r#"{"id":"a","name":"Box","host":"h","port":2222,"username":"u","auth_type":"Key"}"#;
+        let parsed: RemoteProfile = serde_json::from_str(old).unwrap();
+        assert_eq!(parsed.protocol, Protocol::Sftp);
+        assert_eq!(parsed.port, 2222);
+        assert_eq!(parsed.auth_type, AuthMethod::Key);
+    }
+
+    #[test]
+    fn each_protocol_has_its_port_and_label() {
+        assert_eq!(Protocol::Sftp.default_port(), 22);
+        assert_eq!(Protocol::Ftps.default_port(), 21);
+        assert_eq!(Protocol::Ftp.default_port(), 21);
+        assert_eq!(
+            [Protocol::Sftp, Protocol::Ftps, Protocol::Ftp].map(Protocol::label),
+            ["SFTP", "FTPS", "FTP"]
+        );
+    }
+
+    #[test]
+    fn a_sanitized_ftp_profile_hides_its_password() {
+        let p = RemoteProfile {
+            protocol: Protocol::Ftp,
+            password: Some("secret".into()),
+            ..RemoteProfile::default()
+        };
+        let shown = format!("{:?}", p.sanitized());
+        assert!(!shown.contains("secret"), "{shown}");
+        assert!(shown.contains("Ftp"), "{shown}");
     }
 }

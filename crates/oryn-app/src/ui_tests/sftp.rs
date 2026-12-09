@@ -8,7 +8,7 @@ use oryn_core::services::remote::mount;
 use oryn_core::services::remote::profile::{self, RemoteProfile};
 use oryn_core::services::remote::session::RemoteSession;
 
-fn sftp_tool(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Entity<SftpTool> {
+pub(super) fn sftp_tool(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Entity<SftpTool> {
     cx.update(|cx| ws.read(cx).tool_view::<SftpTool>())
         .expect("the SFTP tool is open")
 }
@@ -30,13 +30,13 @@ fn fill(
     .unwrap();
 }
 
-fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) -> bool {
+pub(super) fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) -> bool {
     frame(cx, window);
     let mut v = VisualTestContext::from_window(window, cx);
     v.debug_bounds(sel).is_some()
 }
 
-fn wait_for(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
+pub(super) fn wait_for(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) {
     let found = (0..200).any(|_| {
         std::thread::sleep(Duration::from_millis(25));
         shows(cx, window, sel)
