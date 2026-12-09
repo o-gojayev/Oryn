@@ -18,7 +18,14 @@ use unftp_sbe_fs::{Filesystem, Meta};
 use crate::services::remote::profile::{Protocol, RemoteProfile};
 
 pub const USER: &str = "tester";
-pub const PASSWORD: &str = "ftp-test-pass";
+pub fn password() -> &'static str {
+    static MADE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    MADE.get_or_init(crate::services::remote::profile::new_id)
+}
+
+pub fn wrong_password() -> String {
+    format!("{}-wrong", password())
+}
 
 static TRUSTED: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
 
@@ -63,7 +70,7 @@ impl Authenticator for OneUser {
         username: &str,
         creds: &Credentials,
     ) -> Result<Principal, AuthenticationError> {
-        if username == USER && creds.password.as_deref() == Some(PASSWORD) {
+        if username == USER && creds.password.as_deref() == Some(password()) {
             Ok(Principal {
                 username: username.to_string(),
             })
@@ -246,7 +253,7 @@ fn launch(dir: &Path, tls: bool, cut_after: Option<u64>) -> FtpServer {
         host: "127.0.0.1".into(),
         port,
         username: USER.into(),
-        password: Some(PASSWORD.into()),
+        password: Some(password().into()),
         ..RemoteProfile::default()
     };
     FtpServer {

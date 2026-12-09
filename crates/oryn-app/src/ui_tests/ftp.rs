@@ -114,7 +114,7 @@ fn ftp_connects_from_the_tool_and_copies_both_ways_in_the_pane(cx: &mut TestAppC
     );
     click(cx, window, "sftp-protocol-SFTP");
     click(cx, window, "sftp-auth-pass");
-    fill_ftp(cx, window, &tool, &server, "");
+    fill_ftp(cx, window, &tool, &server, test_support::password());
     click(cx, window, "sftp-protocol-FTP");
     assert_eq!(
         port(cx),
@@ -122,7 +122,7 @@ fn ftp_connects_from_the_tool_and_copies_both_ways_in_the_pane(cx: &mut TestAppC
         "a typed port stays"
     );
 
-    fill_ftp(cx, window, &tool, &server, test_support::PASSWORD);
+    fill_ftp(cx, window, &tool, &server, test_support::password());
     click(cx, window, "sftp-connect");
     wait_for(cx, window, "sftp-open-pane");
     assert!(shows(cx, window, "sftp-plain-warning"));
@@ -182,7 +182,7 @@ fn ftp_connects_from_the_tool_and_copies_both_ways_in_the_pane(cx: &mut TestAppC
         server.profile.port.to_string()
     );
     assert!(shows(cx, window, "sftp-plain-warning"));
-    fill_ftp(cx, window, &tool, &server, test_support::PASSWORD);
+    fill_ftp(cx, window, &tool, &server, test_support::password());
     click(cx, window, "sftp-connect");
     wait_for(cx, window, "sftp-open-pane");
     assert!(
@@ -202,10 +202,11 @@ fn a_wrong_ftp_password_keeps_the_form_and_says_why(cx: &mut TestAppContext) {
     send(cx, window, crate::actions::ShowSftp);
     let tool = sftp_tool(cx, &ws);
     click(cx, window, "sftp-protocol-FTP");
-    fill_ftp(cx, window, &tool, &server, "wrong-password");
+    let wrong = test_support::wrong_password();
+    fill_ftp(cx, window, &tool, &server, &wrong);
     click(cx, window, "sftp-connect");
     let note = wait_for_note(cx, &tool, "FTP login failed");
-    assert!(!note.contains("wrong-password"), "{note}");
+    assert!(!note.contains(&wrong), "{note}");
     assert!(!shows(cx, window, "sftp-open-pane"));
     assert!(shows(cx, window, "sftp-connect"));
 }
@@ -220,14 +221,14 @@ fn ftps_refuses_an_untrusted_certificate_and_connects_once_it_is_trusted(cx: &mu
     send(cx, window, crate::actions::ShowSftp);
     let tool = sftp_tool(cx, &ws);
     click(cx, window, "sftp-protocol-FTPS");
-    fill_ftp(cx, window, &tool, &server, test_support::PASSWORD);
+    fill_ftp(cx, window, &tool, &server, test_support::password());
     click(cx, window, "sftp-connect");
     let note = wait_for_note(cx, &tool, "Could not open a secure connection");
     assert!(note.contains("certificate"), "{note}");
     assert!(!shows(cx, window, "sftp-open-pane"));
 
     test_support::trust(server.cert.as_deref().unwrap());
-    fill_ftp(cx, window, &tool, &server, test_support::PASSWORD);
+    fill_ftp(cx, window, &tool, &server, test_support::password());
     click(cx, window, "sftp-connect");
     wait_for(cx, window, "sftp-open-pane");
     assert!(!shows(cx, window, "sftp-plain-warning"));

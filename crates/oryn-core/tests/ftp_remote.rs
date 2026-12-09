@@ -217,12 +217,12 @@ fn a_wrong_password_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let server = test_support::start(root.path(), false);
     let wrong = RemoteProfile {
-        password: Some("not-the-password".into()),
+        password: Some(test_support::wrong_password()),
         ..server.profile.clone()
     };
     let err = connect_err(&wrong);
     assert!(err.contains("FTP login failed"), "{err}");
-    assert!(!err.contains("not-the-password"), "{err}");
+    assert!(!err.contains(&test_support::wrong_password()), "{err}");
 }
 
 #[test]
@@ -235,7 +235,7 @@ fn ftps_refuses_an_untrusted_certificate() {
         "{err}"
     );
     assert!(err.contains("certificate"), "{err}");
-    assert!(!err.contains(test_support::PASSWORD), "{err}");
+    assert!(!err.contains(test_support::password()), "{err}");
 }
 
 #[test]
@@ -328,7 +328,7 @@ fn scripted_profile(port: u16) -> RemoteProfile {
         host: "127.0.0.1".into(),
         port,
         username: "me".into(),
-        password: Some("pw".into()),
+        password: Some(test_support::password().into()),
         ..RemoteProfile::default()
     }
 }
