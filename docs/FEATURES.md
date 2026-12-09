@@ -22,6 +22,7 @@
 - Move to Trash or delete permanently, with an optional confirmation.
 - Batch rename with a live preview.
 - Compress a selection to ZIP, and extract `.zip`, `.tar` and `.tar.gz` archives into a new folder.
+- Split a file into parts of 10 MB, 100 MB, 700 MB, 4 GB minus 1 byte (FAT32) or any size you type, with a `.sha256` file that `sha256sum -c` accepts. Join Files on the `.001` part puts them back together and checks the result against that file.
 - Select by mask, by extension, invert, or select all.
 
 ## Quick View

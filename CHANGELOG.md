@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Split File and Join Files. Split File cuts one file into `name.001`, `name.002` and so on in the other pane's folder, or next to the file when the other pane can't take new files. Pick 10 MB, 100 MB, 700 MB or FAT32 (4 GB minus 1 byte), or type a size like 1.5 GB. It also writes `name.sha256`, which `sha256sum -c` accepts once the parts are joined. Join Files on the `.001` part finds the other parts in order, names one that is missing, joins them into the other pane's folder and checks the result against `name.sha256`. A result that doesn't match is not kept. Both run as background jobs with progress and Cancel, and neither replaces a file that is already there.
+
 ## [0.0.18] - 2026-12-05
 
 ### Added
