@@ -42,7 +42,7 @@ Press F3 or Ctrl+Y. Arrow keys step through the folder.
 - **Compare folders** (Ctrl+Shift+D) and sync them in either direction or mirror them.
 - **Duplicates** (Ctrl+Shift+U) finds identical files by content and moves extras to the Trash.
 - **Empty Folders** (Find Empty Folders in the command palette) lists folders with nothing in them, including folders that hold only empty folders, and moves the ticked ones to the Trash with one Undo.
-- **Checksums** (Ctrl+Shift+K): SHA-256 and SHA-512, with a field to paste an expected value.
+- **Checksums** (Ctrl+Shift+K): SHA-256, SHA-512, BLAKE3, SHA-1 and MD5, with a field to paste an expected value. MD5 and SHA-1 are marked as not secure, for matching old checksums only. Create checksum file writes `<name>.sha256` (or `.sha512`, `.b3`, `.sha1`, `.md5`) for the selected files and the files inside selected folders, in the format `sha256sum -c` reads. Open Checksums on a checksum file, such as `photos.sha256` or `SHA256SUMS`, to check every file it lists: each shows OK, FAILED or MISSING, with a summary. Lines with a path outside the folder, such as `../x` or an absolute path, are marked invalid and not read.
 - **Disk space** (Ctrl+Shift+S) shows what takes up room in a folder.
 - **Tags**: colour-tag files and list everything with a tag.
 - **SFTP** (Ctrl+Shift+R): saved profiles, host key check on first connect, browse, download and upload.

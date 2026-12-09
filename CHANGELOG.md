@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Checksums has BLAKE3, SHA-1 and MD5 next to SHA-256 and SHA-512. MD5 and SHA-1 are marked as not secure, for matching old checksums only.
+- Create checksum file writes a `.sha256`, `.sha512`, `.b3`, `.sha1` or `.md5` file for the selected files and folders, in the format `sha256sum -c` reads. Open Checksums on such a file, or on a `SHA256SUMS`-style file, to check every listed file. Each shows OK, FAILED or MISSING with a summary, and paths that leave the folder are marked invalid instead of read.
+
 ## [0.0.18] - 2026-12-05
 
 ### Added
