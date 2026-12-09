@@ -136,7 +136,10 @@ pub(crate) mod tests {
             assert!(needs_password(&zip));
             assert!(unlocks(&zip, &password).unwrap());
             for wrong in [format!("{password}x"), String::new(), made_up()] {
-                assert!(!unlocks(&zip, &wrong).unwrap(), "{cipher:?} took {wrong:?}");
+                assert!(
+                    !unlocks(&zip, &wrong).unwrap(),
+                    "{cipher:?} took a wrong password"
+                );
             }
         }
     }
