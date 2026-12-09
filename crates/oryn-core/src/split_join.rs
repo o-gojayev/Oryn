@@ -1,21 +1,23 @@
 use std::collections::HashSet;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 use crate::batch::BatchReport;
 use crate::format::{fmt_count, plural};
 use crate::fs_safe::free_work_name;
 use crate::no_replace::rename_to_free_name;
 use crate::services::fs_transfer::sink::ProgressSink;
-use crate::ui::rename::numbered_name;
+use crate::services::fs_transfer::OverwritePolicy;
+use crate::tools::checksum::{self, Algo, Hasher};
 
 const FAT32: u64 = u32::MAX as u64;
 const MAX_PARTS: u64 = 9_999;
 const BUF: usize = 1 << 20;
+const SUM: Algo = Algo::Sha256;
 const SIZE_HINT: &str = "Type a size like 700 MB, 1.5 GB or FAT32.";
 pub const FIRST_PART: &str = "Select the first part, the one that ends in .001.";
 
@@ -35,8 +37,13 @@ fn parse_size(text: &str) -> Result<u64, String> {
         "g" | "gb" | "gib" => 1 << 30,
         _ => return Err(SIZE_HINT.into()),
     };
-    let number: f64 = number.parse().map_err(|_| SIZE_HINT.to_string())?;
-    Ok((number * scale as f64) as u64)
+    match number.parse::<u64>() {
+        Ok(whole) => Ok(whole.saturating_mul(scale)),
+        Err(_) => number
+            .parse::<f64>()
+            .map(|n| (n * scale as f64) as u64)
+            .map_err(|_| SIZE_HINT.into()),
+    }
 }
 
 fn part_count(len: u64, size: u64) -> Result<u64, String> {
@@ -54,20 +61,30 @@ fn part_count(len: u64, size: u64) -> Result<u64, String> {
     Ok(count)
 }
 
-fn part_name(name: &str, index: u64, width: usize) -> String {
-    format!("{name}.{index:0width$}")
+fn suffixed(name: &OsStr, suffix: &str) -> OsString {
+    let mut out = name.to_owned();
+    out.push(suffix);
+    out
 }
 
-fn part_names(name: &str, count: u64) -> Vec<String> {
+fn part_name(name: &OsStr, index: u64, width: usize) -> OsString {
+    suffixed(name, &format!(".{index:0width$}"))
+}
+
+fn part_names(name: &OsStr, count: u64) -> Vec<OsString> {
     let width = count.to_string().len().max(3);
     (1..=count).map(|i| part_name(name, i, width)).collect()
 }
 
-fn sum_name(name: &str) -> String {
-    format!("{name}.sha256")
+fn sum_name(name: &OsStr) -> OsString {
+    suffixed(name, &format!(".{}", SUM.ext()))
 }
 
-fn planned(len: u64, size: u64, dir: &Path, name: &str) -> Result<Vec<String>, String> {
+fn quoted(name: &OsStr) -> String {
+    format!("\u{201c}{}\u{201d}", name.to_string_lossy())
+}
+
+fn planned(len: u64, size: u64, dir: &Path, name: &OsStr) -> Result<Vec<OsString>, String> {
     let parts = part_names(name, part_count(len, size)?);
     let sum = sum_name(name);
     let taken = parts
@@ -75,7 +92,7 @@ fn planned(len: u64, size: u64, dir: &Path, name: &str) -> Result<Vec<String>, S
         .chain([&sum])
         .find(|n| dir.join(n).symlink_metadata().is_ok());
     if let Some(taken) = taken {
-        return Err(format!("\u{201c}{taken}\u{201d} is already there."));
+        return Err(format!("{} is already there.", quoted(taken)));
     }
     Ok(parts)
 }
@@ -83,7 +100,7 @@ fn planned(len: u64, size: u64, dir: &Path, name: &str) -> Result<Vec<String>, S
 pub fn plan(src: &Path, dir: &Path, size: &str) -> Result<u64, String> {
     let size = parse_size(size)?;
     let len = fs::metadata(src).map_err(|e| e.to_string())?.len();
-    planned(len, size, dir, &name_of(src))?;
+    planned(len, size, dir, name_of(src))?;
     Ok(size)
 }
 
@@ -106,17 +123,17 @@ fn can_write(dir: &Path) -> bool {
 pub fn split(src: &Path, dir: &Path, size: u64, sink: &dyn ProgressSink) -> BatchReport {
     let name = name_of(src);
     let mut made = Vec::new();
-    let result = write_parts(src, dir, size, &name, sink, &mut made);
-    match result {
+    match write_parts(src, dir, size, name, sink, &mut made) {
         Ok(count) => noted(format!(
-            "Split \u{201c}{name}\u{201d} into {}.",
+            "Split {} into {}.",
+            quoted(name),
             plural(count, "part")
         )),
         Err(e) => {
             for path in &made {
                 let _ = fs::remove_file(path);
             }
-            ended(&name, "split", e, sink)
+            ended(name, "split", e, sink)
         }
     }
 }
@@ -125,15 +142,16 @@ fn write_parts(
     src: &Path,
     dir: &Path,
     size: u64,
-    name: &str,
+    name: &OsStr,
     sink: &dyn ProgressSink,
     made: &mut Vec<PathBuf>,
 ) -> io::Result<usize> {
     let mut input = File::open(src)?;
     let len = input.metadata()?.len();
     let parts = planned(len, size, dir, name).map_err(io::Error::other)?;
+    let shown = name.to_string_lossy();
     sink.emit(json!({"type": "start", "files": 1, "bytes": len}));
-    let mut hasher = Sha256::new();
+    let mut hasher = Hasher::new(SUM);
     let mut buf = vec![0u8; BUF];
     let mut done = 0u64;
     for part in &parts {
@@ -149,12 +167,12 @@ fn write_parts(
             out.write_all(&buf[..read])?;
             left -= read as u64;
             done += read as u64;
-            sink.emit(json!({"type": "file", "path": name, "bytes": done, "total": len}));
+            sink.emit(json!({"type": "file", "path": shown, "bytes": done, "total": len}));
         }
     }
-    let line = format!("{}  {name}\n", hex::encode(hasher.finalize()));
+    let line = checksum::list_line(&hasher.finish(), &shown);
     create(&dir.join(sum_name(name)), made)?.write_all(line.as_bytes())?;
-    sink.emit(json!({"type": "done", "path": name}));
+    sink.emit(json!({"type": "done", "path": shown}));
     Ok(parts.len())
 }
 
@@ -172,31 +190,44 @@ fn next(input: &mut File, buf: &mut [u8], sink: &dyn ProgressSink) -> io::Result
     input.read(buf)
 }
 
-fn listed_sum(path: &Path, name: &str) -> Option<String> {
-    fs::read_to_string(path).ok()?.lines().find_map(|line| {
-        let (hex, file) = line.split_once(' ')?;
-        let file = file.strip_prefix([' ', '*'])?;
-        (file == name).then(|| hex.to_ascii_lowercase())
-    })
+fn listed_sum(path: &Path, name: &str) -> io::Result<Option<String>> {
+    match checksum::read_list(path) {
+        Ok((_, lines)) => Ok(lines
+            .into_iter()
+            .find(|l| l.name == name)
+            .and_then(|l| l.hex)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io::Error::new(
+            e.kind(),
+            format!("Couldn't read {}: {e}", quoted(name_of(path))),
+        )),
+    }
 }
 
-pub fn first_part(name: &str) -> Option<&str> {
-    let (stem, digits) = name.rsplit_once('.')?;
+pub fn first_part(name: &OsStr) -> Option<&OsStr> {
+    let path = Path::new(name);
+    let digits = path.extension()?.to_str()?;
     let first = digits.len() >= 3
         && digits.bytes().all(|b| b.is_ascii_digit())
         && digits.trim_start_matches('0') == "1";
-    (first && !stem.is_empty()).then_some(stem)
+    let stem = path.file_stem()?;
+    let mut parts = Path::new(stem).components();
+    let plain = matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    );
+    (first && plain && path.parent() == Some(Path::new(""))).then_some(stem)
 }
 
 pub fn parts_of(first: &Path) -> Result<Vec<PathBuf>, String> {
-    let file = name_of(first);
-    let stem = first_part(&file).ok_or(FIRST_PART)?;
-    let width = file.len() - stem.len() - 1;
+    let file = first.file_name().unwrap_or_default();
+    let stem = first_part(file).ok_or(FIRST_PART)?;
+    let width = Path::new(file).extension().map_or(0, OsStr::len);
     let dir = first.parent().unwrap_or(Path::new(""));
     let numbers: HashSet<u64> = fs::read_dir(dir)
         .map_err(|e| e.to_string())?
         .flatten()
-        .filter_map(|e| part_number(&e.file_name().to_string_lossy(), stem, width))
+        .filter_map(|e| part_number(&e.file_name(), stem, width))
         .collect();
     let last = numbers.iter().copied().max().unwrap_or(1);
     (1..=last)
@@ -206,52 +237,96 @@ pub fn parts_of(first: &Path) -> Result<Vec<PathBuf>, String> {
                 Ok(dir.join(part))
             } else {
                 Err(format!(
-                    "\u{201c}{part}\u{201d} is missing, so the parts can't be joined."
+                    "{} is missing, so the parts can't be joined.",
+                    quoted(&part)
                 ))
             }
         })
         .collect()
 }
 
-fn part_number(name: &str, stem: &str, width: usize) -> Option<u64> {
-    let digits = name.strip_prefix(stem)?.strip_prefix('.')?;
+fn part_number(name: &OsStr, stem: &OsStr, width: usize) -> Option<u64> {
+    let path = Path::new(name);
+    let digits = path.extension()?.to_str()?;
     let n: u64 = digits.parse().ok()?;
-    (format!("{n:0width$}") == digits).then_some(n)
+    (path.file_stem() == Some(stem) && format!("{n:0width$}") == digits).then_some(n)
 }
 
-pub fn join(first: &Path, dir: &Path, sink: &dyn ProgressSink) -> BatchReport {
-    let file = name_of(first);
-    let name = first_part(&file).unwrap_or(&file);
-    let taken = |work: &str| dir.join(work).symlink_metadata().is_ok();
-    let work = dir.join(free_work_name(name, "oryn-part", taken));
-    match join_parts(first, name, dir, &work, sink) {
+pub fn joined_name(first: &Path) -> &OsStr {
+    let file = first.file_name().unwrap_or_default();
+    first_part(file).unwrap_or(file)
+}
+
+pub fn join(
+    first: &Path,
+    dir: &Path,
+    on_clash: OverwritePolicy,
+    sink: &dyn ProgressSink,
+) -> BatchReport {
+    let name = joined_name(first);
+    match joined(first, dir, name, on_clash, sink) {
         Ok(note) => noted(note),
-        Err(e) => {
-            let _ = fs::remove_file(&work);
-            ended(name, "join", e, sink)
-        }
+        Err(e) => ended(name, "join", e, sink),
     }
 }
 
-fn join_parts(
+fn joined(
     first: &Path,
-    name: &str,
     dir: &Path,
-    work: &Path,
+    name: &OsStr,
+    on_clash: OverwritePolicy,
     sink: &dyn ProgressSink,
 ) -> io::Result<String> {
+    let shown = name.to_string_lossy();
     let parts = parts_of(first).map_err(io::Error::other)?;
+    let sum = sum_name(name);
+    let expected = listed_sum(&first.with_file_name(&sum), &shown)?;
+    let taken = |work: &str| dir.join(work).symlink_metadata().is_ok();
+    let work = dir.join(free_work_name(&shown, "oryn-part", taken));
+    let out = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&work)?;
+    let placed = write_joined(&parts, out, &shown, sink).and_then(|hex| {
+        if expected.as_ref().is_some_and(|e| *e != hex) {
+            return Err(io::Error::other(format!(
+                "It doesn't match {}, so it wasn't kept. A part may be damaged or missing.",
+                quoted(&sum)
+            )));
+        }
+        place(&work, dir, name, on_clash)
+    });
+    let target = placed.inspect_err(|_| {
+        let _ = fs::remove_file(&work);
+    })?;
+    sink.emit(json!({"type": "done", "path": shown}));
+    let check = match expected {
+        Some(_) => format!("It matches {}.", quoted(&sum)),
+        None => "There was no checksum to check it against.".into(),
+    };
+    Ok(format!(
+        "Joined {} into {}. {check}",
+        plural(parts.len(), "part"),
+        quoted(name_of(&target))
+    ))
+}
+
+fn write_joined(
+    parts: &[PathBuf],
+    mut out: File,
+    shown: &str,
+    sink: &dyn ProgressSink,
+) -> io::Result<String> {
     let total: u64 = parts
         .iter()
         .filter_map(|p| fs::metadata(p).ok())
         .map(|m| m.len())
         .sum();
-    let mut out = OpenOptions::new().write(true).create_new(true).open(work)?;
     sink.emit(json!({"type": "start", "files": 1, "bytes": total}));
-    let mut hasher = Sha256::new();
+    let mut hasher = Hasher::new(SUM);
     let mut buf = vec![0u8; BUF];
     let mut done = 0u64;
-    for part in &parts {
+    for part in parts {
         let mut input = File::open(part)?;
         loop {
             let read = next(&mut input, &mut buf, sink)?;
@@ -261,41 +336,38 @@ fn join_parts(
             hasher.update(&buf[..read]);
             out.write_all(&buf[..read])?;
             done += read as u64;
-            sink.emit(json!({"type": "file", "path": name, "bytes": done, "total": total}));
+            sink.emit(json!({"type": "file", "path": shown, "bytes": done, "total": total}));
         }
     }
-    drop(out);
-    let sum = sum_name(name);
-    let expected = listed_sum(&first.with_file_name(&sum), name);
-    if expected
-        .as_ref()
-        .is_some_and(|e| *e != hex::encode(hasher.finalize()))
-    {
-        return Err(io::Error::other(format!(
-            "It doesn't match \u{201c}{sum}\u{201d}, so it wasn't kept. A part may be damaged or missing."
-        )));
+    Ok(hasher.finish())
+}
+
+fn place(work: &Path, dir: &Path, name: &OsStr, on_clash: OverwritePolicy) -> io::Result<PathBuf> {
+    if on_clash == OverwritePolicy::Overwrite {
+        let target = dir.join(name);
+        fs::rename(work, &target)?;
+        return Ok(target);
     }
     let target = free_target(dir, name);
     rename_to_free_name(work, &target)?;
-    sink.emit(json!({"type": "done", "path": name}));
-    let check = match expected {
-        Some(_) => format!("It matches \u{201c}{sum}\u{201d}."),
-        None => "There was no checksum to check it against.".into(),
-    };
-    Ok(format!(
-        "Joined {} into \u{201c}{}\u{201d}. {check}",
-        plural(parts.len(), "part"),
-        name_of(&target)
-    ))
+    Ok(target)
 }
 
-fn free_target(dir: &Path, name: &str) -> PathBuf {
-    let taken = |n: &str| dir.join(n).symlink_metadata().is_ok();
-    dir.join(if taken(name) {
-        numbered_name(name, false, taken)
-    } else {
-        name.to_string()
-    })
+fn free_target(dir: &Path, name: &OsStr) -> PathBuf {
+    let taken = |n: &OsStr| dir.join(n).symlink_metadata().is_ok();
+    let path = Path::new(name);
+    let stem = path.file_stem().unwrap_or(name);
+    let mut candidate = name.to_owned();
+    let mut n = 2;
+    while taken(&candidate) {
+        candidate = suffixed(stem, &format!(" ({n})"));
+        if let Some(ext) = path.extension() {
+            candidate.push(".");
+            candidate.push(ext);
+        }
+        n += 1;
+    }
+    dir.join(candidate)
 }
 
 fn noted(note: String) -> BatchReport {
@@ -306,7 +378,7 @@ fn noted(note: String) -> BatchReport {
     }
 }
 
-fn ended(name: &str, verb: &str, e: io::Error, sink: &dyn ProgressSink) -> BatchReport {
+fn ended(name: &OsStr, verb: &str, e: io::Error, sink: &dyn ProgressSink) -> BatchReport {
     if sink.is_aborted() {
         return BatchReport {
             cancelled: true,
@@ -315,16 +387,14 @@ fn ended(name: &str, verb: &str, e: io::Error, sink: &dyn ProgressSink) -> Batch
         };
     }
     BatchReport {
-        failed: vec![(name.to_string(), e.to_string())],
-        note: Some(format!("Couldn't {verb} \u{201c}{name}\u{201d}.")),
+        failed: vec![(name.to_string_lossy().into_owned(), e.to_string())],
+        note: Some(format!("Couldn't {verb} {}.", quoted(name))),
         ..BatchReport::default()
     }
 }
 
-fn name_of(path: &Path) -> String {
-    path.file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default()
+fn name_of(path: &Path) -> &OsStr {
+    path.file_name().unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -332,6 +402,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use serde_json::Value;
+    use sha2::{Digest, Sha256};
 
     use super::*;
     use crate::batch::{BatchKind, Progress};
@@ -364,6 +435,8 @@ mod tests {
             self.0.load(Ordering::Relaxed)
         }
     }
+
+    const KEEP: OverwritePolicy = OverwritePolicy::KeepBoth;
 
     fn bytes(len: usize) -> Vec<u8> {
         (0..len).map(|i| (i * 7 % 251) as u8).collect()
@@ -438,11 +511,12 @@ mod tests {
 
     #[test]
     fn part_names_have_three_digits_and_grow_when_more_are_needed() {
-        assert_eq!(part_names("a.iso", 2), ["a.iso.001", "a.iso.002"]);
-        let many = part_names("a.iso", 1000);
+        let name = OsStr::new("a.iso");
+        assert_eq!(part_names(name, 2), ["a.iso.001", "a.iso.002"]);
+        let many = part_names(name, 1000);
         assert_eq!(
-            (many[0].as_str(), many[999].as_str()),
-            ("a.iso.0001", "a.iso.1000")
+            (&many[0], &many[999]),
+            (&"a.iso.0001".into(), &"a.iso.1000".into())
         );
     }
 
@@ -479,7 +553,7 @@ mod tests {
         let (_tmp, src, out, back) = setup(0);
         split_in_thousands(&src, &out);
         assert_eq!(sizes(&out), "data.bin.001=0 data.bin.sha256=75");
-        let report = join(&out.join("data.bin.001"), &back, &Progress::default());
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert_eq!(
             text(&report),
             "Joined 1 part into \u{201c}data.bin\u{201d}. It matches \u{201c}data.bin.sha256\u{201d}."
@@ -499,7 +573,7 @@ mod tests {
             "data.bin.001=1500000 data.bin.002=1500000 data.bin.003=158073 data.bin.sha256=75"
         );
         let progress = Progress::default();
-        let report = join(&out.join("data.bin.001"), &back, &progress);
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &progress);
         assert_eq!(
             text(&report),
             "Joined 3 parts into \u{201c}data.bin\u{201d}. It matches \u{201c}data.bin.sha256\u{201d}."
@@ -514,7 +588,7 @@ mod tests {
     fn sha256sum_accepts_the_checksum_after_joining() {
         let (_tmp, src, out, back) = setup(5000);
         split(&src, &out, 2048, &Progress::default());
-        join(&out.join("data.bin.001"), &back, &Progress::default());
+        join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         fs::copy(out.join("data.bin.sha256"), back.join("data.bin.sha256")).unwrap();
         let check = std::process::Command::new("sha256sum")
             .args(["-c", "data.bin.sha256"])
@@ -527,16 +601,20 @@ mod tests {
 
     #[test]
     fn only_a_first_part_starts_a_join() {
-        assert_eq!(first_part("movie.mkv.001"), Some("movie.mkv"));
-        assert_eq!(first_part("movie.mkv.0001"), Some("movie.mkv"));
+        let first = |name: &'static str| first_part(OsStr::new(name)).and_then(OsStr::to_str);
+        assert_eq!(first("movie.mkv.001"), Some("movie.mkv"));
+        assert_eq!(first("movie.mkv.0001"), Some("movie.mkv"));
         for name in [
             "movie.mkv.002",
             "movie.mkv.01",
             "movie.mkv.1",
             "movie.mkv",
             ".001",
+            "..001",
+            "...001",
+            "dir/a.001",
         ] {
-            assert_eq!(first_part(name), None, "{name}");
+            assert_eq!(first(name), None, "{name}");
         }
         assert_eq!(parts_of(Path::new("movie.mkv.002")), Err(FIRST_PART.into()));
     }
@@ -565,7 +643,7 @@ mod tests {
         fs::remove_file(out.join("data.bin.002")).unwrap();
         let missing = "\u{201c}data.bin.002\u{201d} is missing, so the parts can't be joined.";
         assert_eq!(parts_of(&out.join("data.bin.001")), Err(missing.into()));
-        let report = join(&out.join("data.bin.001"), &back, &Progress::default());
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert_eq!(text(&report), "Couldn't join \u{201c}data.bin\u{201d}.");
         assert_eq!(
             report.failed,
@@ -581,7 +659,7 @@ mod tests {
         let mut part = fs::read(out.join("data.bin.002")).unwrap();
         part[10] ^= 0xff;
         fs::write(out.join("data.bin.002"), part).unwrap();
-        let report = join(&out.join("data.bin.001"), &back, &Progress::default());
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert_eq!(
             failure(&report),
             "It doesn't match \u{201c}data.bin.sha256\u{201d}, so it wasn't kept. A part may be damaged or missing."
@@ -594,7 +672,7 @@ mod tests {
         let (_tmp, src, out, back) = setup(3000);
         split_in_thousands(&src, &out);
         fs::remove_file(out.join("data.bin.003")).unwrap();
-        let report = join(&out.join("data.bin.001"), &back, &Progress::default());
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert!(failure(&report).starts_with("It doesn't match"));
         assert_eq!(sizes(&back), "");
     }
@@ -603,14 +681,15 @@ mod tests {
     fn a_join_without_a_checksum_says_so() {
         let (_tmp, src, out, back) = setup(3000);
         split_in_thousands(&src, &out);
-        fs::write(out.join("data.bin.sha256"), "not a checksum line\n").unwrap();
-        let report = join(&out.join("data.bin.001"), &back, &Progress::default());
+        let other = format!("{}  other.bin\n", "0".repeat(64));
+        fs::write(out.join("data.bin.sha256"), other).unwrap();
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert_eq!(
             text(&report),
             "Joined 3 parts into \u{201c}data.bin\u{201d}. There was no checksum to check it against."
         );
         fs::remove_file(out.join("data.bin.sha256")).unwrap();
-        let report = join(&out.join("data.bin.001"), &back, &Progress::default());
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert!(text(&report).ends_with("There was no checksum to check it against."));
     }
 
@@ -621,7 +700,7 @@ mod tests {
         let hex = hex::encode_upper(Sha256::digest(bytes(3000)));
         let lines = format!("{hex}  other.bin\n{hex} *data.bin\r\n");
         fs::write(out.join("data.bin.sha256"), lines).unwrap();
-        let report = join(&out.join("data.bin.001"), &back, &Progress::default());
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert!(text(&report).ends_with("It matches \u{201c}data.bin.sha256\u{201d}."));
     }
 
@@ -630,7 +709,7 @@ mod tests {
         let (_tmp, src, out, back) = setup(3000);
         split_in_thousands(&src, &out);
         fs::write(back.join("data.bin"), "mine").unwrap();
-        let report = join(&out.join("data.bin.001"), &back, &Progress::default());
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert!(text(&report).starts_with("Joined 3 parts into \u{201c}data (2).bin\u{201d}."));
         assert_eq!(fs::read_to_string(back.join("data.bin")).unwrap(), "mine");
         assert_eq!(fs::read(back.join("data (2).bin")).unwrap(), bytes(3000));
@@ -691,7 +770,12 @@ mod tests {
     fn cancel_removes_the_half_joined_file() {
         let (_tmp, src, out, back) = setup(3000);
         split_in_thousands(&src, &out);
-        let report = join(&out.join("data.bin.001"), &back, &CancelOnFile::default());
+        let report = join(
+            &out.join("data.bin.001"),
+            &back,
+            KEEP,
+            &CancelOnFile::default(),
+        );
         assert!(report.cancelled);
         assert_eq!(sizes(&back), "");
     }
@@ -702,7 +786,7 @@ mod tests {
         split_in_thousands(&src, &out);
         fs::remove_file(out.join("data.bin.002")).unwrap();
         fs::create_dir(out.join("data.bin.002")).unwrap();
-        let report = join(&out.join("data.bin.001"), &back, &Progress::default());
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert_eq!(text(&report), "Couldn't join \u{201c}data.bin\u{201d}.");
         assert_eq!(sizes(&back), "");
     }
@@ -740,5 +824,105 @@ mod tests {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
         assert!(!writable(&locked));
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn a_huge_size_means_one_part_and_never_wraps() {
+        assert_eq!(parse_size("99999999999999999999"), Ok(u64::MAX));
+        assert_eq!(parse_size("18446744073709551615 GB"), Ok(u64::MAX));
+        assert_eq!(parse_size("1e9 GB"), Err(SIZE_HINT.to_string()));
+        assert_eq!(parse_size("0.5"), Ok(0));
+        assert_eq!(part_count(3000, u64::MAX), Ok(1));
+    }
+
+    #[test]
+    fn replace_puts_the_joined_file_over_the_old_one() {
+        let (_tmp, src, out, back) = setup(3000);
+        split_in_thousands(&src, &out);
+        fs::write(back.join("data.bin"), "mine").unwrap();
+        let first = out.join("data.bin.001");
+        let report = join(
+            &first,
+            &back,
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert!(text(&report).starts_with("Joined 3 parts into \u{201c}data.bin\u{201d}."));
+        assert_eq!(sizes(&back), "data.bin=3000");
+        fs::remove_file(back.join("data.bin")).unwrap();
+        fs::create_dir(back.join("data.bin")).unwrap();
+        let report = join(
+            &first,
+            &back,
+            OverwritePolicy::Overwrite,
+            &Progress::default(),
+        );
+        assert_eq!(text(&report), "Couldn't join \u{201c}data.bin\u{201d}.");
+        assert_eq!(sizes(&back), "data.bin=64");
+    }
+
+    #[test]
+    fn a_checksum_file_that_cannot_be_read_stops_the_join() {
+        let (_tmp, src, out, back) = setup(3000);
+        split_in_thousands(&src, &out);
+        fs::write(out.join("data.bin.sha256"), b"\xff\xfe").unwrap();
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
+        assert!(
+            failure(&report).starts_with("Couldn't read \u{201c}data.bin.sha256\u{201d}: "),
+            "{report:?}"
+        );
+        assert_eq!(sizes(&back), "");
+    }
+
+    #[test]
+    fn a_name_with_a_line_break_gets_an_escaped_checksum_line_and_joins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("two\nlines.txt");
+        fs::write(&src, bytes(1500)).unwrap();
+        split(&src, tmp.path(), 1000, &Progress::default());
+        let line = fs::read_to_string(tmp.path().join("two\nlines.txt.sha256")).unwrap();
+        assert!(
+            line.starts_with('\\') && line.ends_with("  two\\nlines.txt\n"),
+            "{line}"
+        );
+        let back = tmp.path().join("back");
+        fs::create_dir(&back).unwrap();
+        let first = tmp.path().join("two\nlines.txt.001");
+        let report = join(&first, &back, KEEP, &Progress::default());
+        assert!(text(&report).ends_with("It matches \u{201c}two\nlines.txt.sha256\u{201d}."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_takes_no_new_files_fails_the_join_and_leaves_the_parts() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, src, out, back) = setup(3000);
+        split_in_thousands(&src, &out);
+        fs::set_permissions(&back, fs::Permissions::from_mode(0o555)).unwrap();
+        let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
+        fs::set_permissions(&back, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(text(&report), "Couldn't join \u{201c}data.bin\u{201d}.");
+        assert_eq!(sizes(&back), "");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 4);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_name_that_is_not_utf8_splits_and_joins_byte_for_byte() {
+        use std::os::unix::ffi::OsStrExt;
+        let (_tmp, _, out, back) = setup(0);
+        let name = OsStr::from_bytes(b"odd-\xff.bin");
+        let src = out.join(name);
+        fs::write(&src, bytes(2500)).unwrap();
+        split_in_thousands(&src, &out);
+        let first = out.join(OsStr::from_bytes(b"odd-\xff.bin.001"));
+        assert_eq!(joined_name(&first), name);
+        assert_eq!(parts_of(&first).unwrap().len(), 3);
+        let report = join(&first, &back, KEEP, &Progress::default());
+        assert!(text(&report).ends_with("It matches \u{201c}odd-\u{fffd}.bin.sha256\u{201d}."));
+        assert_eq!(fs::read(back.join(name)).unwrap(), bytes(2500));
+        join(&first, &back, KEEP, &Progress::default());
+        let twice = back.join(OsStr::from_bytes(b"odd-\xff (2).bin"));
+        assert_eq!(fs::read(twice).unwrap(), bytes(2500));
     }
 }

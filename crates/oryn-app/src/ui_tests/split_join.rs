@@ -45,6 +45,8 @@ fn a_file_split_into_the_other_pane_joins_back_to_the_same_bytes(cx: &mut TestAp
     send(cx, window, crate::actions::SwitchPane);
     cursor_in(cx, &ws, 1, "data.bin.001");
     send(cx, window, crate::actions::JoinFiles);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("join-clash"));
+    click(cx, window, "dialog-Keep Both");
     cx.run_until_parked();
 
     assert_eq!(
@@ -214,5 +216,39 @@ fn cancel_leaves_no_parts_behind(cx: &mut TestAppContext) {
     assert_eq!(
         notice_of(cx, &ws, 1).as_deref(),
         Some("Cancelled. Nothing was kept.")
+    );
+}
+
+#[gpui_kit::test]
+fn joining_onto_a_file_that_is_there_asks_first(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(b.join("notes.txt.001"), "new").unwrap();
+    let (window, ws) = open(cx, &b, &a);
+    cursor_to(cx, &ws, "notes.txt.001");
+    send(cx, window, crate::actions::JoinFiles);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("join-clash"));
+    assert!(
+        cx.update(|cx| ws.read(cx).dialog_subtitle())
+            .starts_with("\u{201c}notes.txt\u{201d} is already in ")
+    );
+    click(cx, window, "dialog-Cancel");
+    cx.run_until_parked();
+    assert_eq!(listing(&a), ["notes.txt"]);
+    assert_eq!(
+        std::fs::read_to_string(a.join("notes.txt")).unwrap(),
+        "hello"
+    );
+
+    send(cx, window, crate::actions::JoinFiles);
+    click(cx, window, "dialog-Replace");
+    cx.run_until_parked();
+    assert_eq!(listing(&a), ["notes.txt"]);
+    assert_eq!(std::fs::read_to_string(a.join("notes.txt")).unwrap(), "new");
+    assert_eq!(
+        notice_of(cx, &ws, 0).as_deref(),
+        Some(
+            "Joined 1 part into \u{201c}notes.txt\u{201d}. There was no checksum to check it against."
+        )
     );
 }

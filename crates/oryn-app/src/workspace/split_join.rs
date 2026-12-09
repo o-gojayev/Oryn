@@ -35,7 +35,12 @@ impl Workspace {
         self.open_dialog(Dialog::Split { source, dest, len }, "100 MB", window, cx);
     }
 
-    pub(super) fn join_files(&mut self, _: &JoinFiles, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn join_files(
+        &mut self,
+        _: &JoinFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(first) = self.one_file(split_join::FIRST_PART, cx) else {
             return;
         };
@@ -43,13 +48,30 @@ impl Workspace {
             return self.report(text, cx);
         }
         let dest = self.parts_dest(&first, cx);
+        if dest
+            .join(split_join::joined_name(&first))
+            .symlink_metadata()
+            .is_ok()
+        {
+            return self.open_dialog(Dialog::JoinClash { first, dest }, "", window, cx);
+        }
+        self.start_join(first, dest, OverwritePolicy::KeepBoth, cx);
+    }
+
+    pub(super) fn start_join(
+        &mut self,
+        first: PathBuf,
+        dest: PathBuf,
+        on_clash: OverwritePolicy,
+        cx: &mut Context<Self>,
+    ) {
         let target = target_of(Some(&dest), std::slice::from_ref(&first));
         self.run_job(
             "Joining".into(),
             BatchKind::Copy,
-            OverwritePolicy::Skip,
+            on_clash,
             target,
-            move |p| split_join::join(&first, &dest, p),
+            move |p| split_join::join(&first, &dest, on_clash, p),
             cx,
         );
     }

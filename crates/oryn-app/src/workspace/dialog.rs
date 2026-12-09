@@ -93,6 +93,10 @@ pub enum Dialog {
         dest: PathBuf,
         len: u64,
     },
+    JoinClash {
+        first: PathBuf,
+        dest: PathBuf,
+    },
     SaveSearch {
         search: SavedSearch,
     },
@@ -319,6 +323,7 @@ impl Dialog {
             Dialog::SaveSearch { .. } => "Save Search".into(),
             Dialog::RenameSearch { .. } => "Rename Saved Search".into(),
             Dialog::TrashClash { .. } => "Restore".into(),
+            Dialog::JoinClash { .. } => "Join Files".into(),
             Dialog::KeyClash { stroke, .. } => {
                 format!("{} is already in use", oryn_core::keymap::pretty(stroke))
             }
@@ -337,6 +342,7 @@ impl Dialog {
             Dialog::Mask { .. } => "mask",
             Dialog::SetDate { .. } => "set-date",
             Dialog::Split { .. } => "split",
+            Dialog::JoinClash { .. } => "join-clash",
             Dialog::NewFolder { .. } => "new-folder",
             Dialog::NewFile { .. } => "new-file",
             Dialog::Rename { .. } => "rename",
@@ -426,6 +432,11 @@ impl Dialog {
             Dialog::Quit { .. } => {
                 "Running jobs are cancelled and waiting jobs are dropped.".into()
             }
+            Dialog::JoinClash { first, dest } => format!(
+                "\u{201c}{}\u{201d} is already in {}.",
+                split_join::joined_name(first).to_string_lossy(),
+                dest.display()
+            ),
             Dialog::TrashClash { names, .. } => format!(
                 "{} already exists in the original folder. Your choice applies to all {}.",
                 names_text(names),
@@ -477,6 +488,7 @@ impl Dialog {
             self,
             Dialog::Delete { .. }
                 | Dialog::TrashClash { .. }
+                | Dialog::JoinClash { .. }
                 | Dialog::KeyClash { .. }
                 | Dialog::TrashPurge { .. }
                 | Dialog::Download { .. }
@@ -562,6 +574,10 @@ impl Dialog {
             Dialog::Delete {
                 permanent: true, ..
             } => vec![("Delete".into(), Choice::Confirm, Tone::Danger)],
+            Dialog::JoinClash { .. } => vec![
+                ("Keep Both".into(), Choice::KeepBoth, Tone::Plain),
+                ("Replace".into(), Choice::Overwrite, Tone::Danger),
+            ],
             Dialog::TrashClash { .. } => vec![
                 ("Skip".into(), Choice::Skip, Tone::Plain),
                 ("Keep Both".into(), Choice::KeepBoth, Tone::Plain),
@@ -1084,6 +1100,14 @@ impl Workspace {
                 ..
             } => self.start_transfer(kind, sources, dest, dropped, window, cx),
             Dialog::TrashClash { entries, .. } => self.restore_chosen(entries, choice, window, cx),
+            Dialog::JoinClash { first, dest } => {
+                self.close_prompt(window, cx);
+                let on_clash = match choice {
+                    Choice::Overwrite => OverwritePolicy::Overwrite,
+                    _ => OverwritePolicy::KeepBoth,
+                };
+                self.start_join(first, dest, on_clash, cx);
+            }
             Dialog::KeyClash {
                 command,
                 other,

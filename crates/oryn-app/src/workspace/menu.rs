@@ -560,7 +560,7 @@ impl Workspace {
             && !on_dir
             && cursor
                 .as_ref()
-                .is_some_and(|(n, _)| oryn_core::split_join::first_part(n).is_some());
+                .is_some_and(|(n, _)| oryn_core::split_join::first_part(n.as_ref()).is_some());
         let fav_target = if on_dir {
             cursor.map(|(n, _)| pane.op_dir().join(n))
         } else if on_item {
