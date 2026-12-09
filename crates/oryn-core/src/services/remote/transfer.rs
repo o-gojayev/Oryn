@@ -289,7 +289,7 @@ impl Uploader<'_> {
             }
             step
         } else {
-            let step = self.stream(src, dir, &target)?;
+            let step = self.stream(src, dir, &target, names)?;
             names.insert(target, (false, None));
             match step {
                 Step::Sent => self.sent.files.push(src.to_path_buf()),
@@ -335,15 +335,14 @@ impl Uploader<'_> {
         self.sink.emit(json!({ "type": "skip", "path": name }));
     }
 
-    fn stream(&self, src: &Path, dir: &str, name: &str) -> Result<Step, String> {
+    fn stream(&self, src: &Path, dir: &str, name: &str, names: &Names) -> Result<Step, String> {
         let remote = join(dir, name);
         let mut local = File::open(src).map_err(|e| e.to_string())?;
         let total = local.metadata().map(|m| m.len()).unwrap_or(0);
         let session = self.session.lock();
-        let taken = |work: &str| session.lstat(Path::new(&join(dir, work))).is_ok();
         let part = join(
             dir,
-            &crate::fs_safe::free_work_name(name, "oryn-part", taken),
+            &crate::fs_safe::free_work_name(name, "oryn-part", |work| names.contains_key(work)),
         );
         let created = session.create(Path::new(&part));
         let mut out = created.map_err(|e| e.to_string())?;
