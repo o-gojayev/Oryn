@@ -381,9 +381,12 @@ impl Workspace {
         .detach();
         cx.on_app_quit(|this, _| {
             this.flush_window_place();
+            crate::opener::drop_copies(|_| true);
             async {}
         })
         .detach();
+        cx.background_spawn(async { crate::opener::drop_stale() })
+            .detach();
         cx.on_release(|this, _| this.flush_window_place()).detach();
         let mut this = Self {
             favorites: oryn_core::favorites::Favorites::load(&home_dir()),

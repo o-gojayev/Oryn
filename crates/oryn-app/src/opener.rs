@@ -37,6 +37,8 @@ pub fn launch(program: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+static COPIES: parking_lot::Mutex<Vec<(PathBuf, PathBuf)>> = parking_lot::Mutex::new(Vec::new());
+
 fn temp_root() -> PathBuf {
     std::env::temp_dir().join("oryn-archive")
 }
@@ -45,7 +47,8 @@ pub fn is_temp_copy(path: &Path) -> bool {
     path.starts_with(temp_root())
 }
 
-pub fn temp_copy(name: &str) -> Option<PathBuf> {
+pub fn temp_copy(source: &Path) -> Option<PathBuf> {
+    let name = source.file_name()?;
     let dir = temp_root();
     private_dir(&dir)?;
     let stamp = std::time::SystemTime::now()
@@ -54,7 +57,35 @@ pub fn temp_copy(name: &str) -> Option<PathBuf> {
         .unwrap_or_default();
     let sub = dir.join(stamp.to_string());
     private_dir(&sub)?;
+    COPIES.lock().push((source.to_path_buf(), sub.clone()));
     Some(sub.join(name))
+}
+
+pub fn drop_copies(gone: impl Fn(&Path) -> bool) {
+    COPIES
+        .lock()
+        .retain(|(source, dir)| !gone(source) || !removed(dir));
+}
+
+fn removed(dir: &Path) -> bool {
+    std::fs::remove_dir_all(dir).is_ok() || !dir.exists()
+}
+
+pub fn drop_stale() {
+    let day = std::time::Duration::from_secs(24 * 60 * 60);
+    drop_older(&temp_root(), std::time::SystemTime::now() - day);
+}
+
+fn drop_older(root: &Path, before: std::time::SystemTime) {
+    for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .is_ok_and(|at| at < before);
+        if old {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -70,4 +101,23 @@ fn private_dir(path: &Path) -> Option<()> {
 #[cfg(not(unix))]
 fn private_dir(path: &Path) -> Option<()> {
     std::fs::create_dir_all(path).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn only_copies_older_than_the_cut_are_swept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let copy = tmp.path().join("1").join("plan.txt");
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(&copy, b"plan").unwrap();
+
+        super::drop_older(tmp.path(), UNIX_EPOCH);
+        assert!(copy.exists());
+        super::drop_older(tmp.path(), SystemTime::now() + Duration::from_secs(60));
+        assert!(!tmp.path().join("1").exists());
+        super::drop_older(&tmp.path().join("gone"), SystemTime::now());
+    }
 }

@@ -528,6 +528,41 @@ fn copying_out_under_another_password_asks_for_it_and_leaves_no_partial_copy(
 }
 
 #[gpui_kit::test]
+fn decrypted_copies_go_when_the_zip_is_left_and_the_rest_go_at_quit(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let zip = a.join("vault.zip");
+    let password = made_up();
+    locked_zip(&zip, true, &password);
+    make_zip(&a.join("bundle.zip"));
+    let (window, ws) = open(cx, &a, &b);
+    double_click(cx, window, "row-vault.zip");
+    unlock_with(cx, window, &ws, &password);
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::OpenEntry);
+    cx.run_until_parked();
+    let copy = last_opened("top.txt");
+    assert!(crate::opener::is_temp_copy(&copy));
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "on top");
+
+    send(cx, window, crate::actions::GoParent);
+    assert_eq!(pane_path(cx, &ws, 0), a);
+    assert!(!copy.exists());
+    assert!(!copy.parent().unwrap().exists());
+
+    double_click(cx, window, "row-bundle.zip");
+    cursor_to(cx, &ws, "top.txt");
+    send(cx, window, crate::actions::OpenEntry);
+    cx.run_until_parked();
+    let kept = last_opened("top.txt");
+    assert_eq!(fs::read_to_string(&kept).unwrap(), "top");
+    send(cx, window, crate::actions::GoParent);
+    assert!(kept.exists());
+    cx.quit();
+    assert!(!kept.exists());
+}
+
+#[gpui_kit::test]
 fn a_locked_zip_opened_behind_a_dialog_leaves_that_dialog_alone(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();

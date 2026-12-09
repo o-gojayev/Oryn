@@ -121,10 +121,7 @@ pub fn materialize(path: &Path) -> anyhow::Result<PathBuf> {
     }
     use anyhow::Context as _;
     use oryn_core::vfs::{VfsRouter, VirtualFileSystem};
-    let dst = path
-        .file_name()
-        .and_then(|name| crate::opener::temp_copy(&name.to_string_lossy()))
-        .context("No room for a temporary copy.")?;
+    let dst = crate::opener::temp_copy(path).context("No room for a temporary copy.")?;
     VfsRouter::new().extract_to(&path.to_string_lossy(), &dst)?;
     Ok(dst)
 }
