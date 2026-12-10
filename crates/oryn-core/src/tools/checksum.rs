@@ -145,16 +145,82 @@ fn replaced() -> io::Error {
     io::Error::other("Replaced during the check")
 }
 
-#[cfg(unix)]
-fn same_file(a: &Metadata, b: &Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    (a.dev(), a.ino()) == (b.dev(), b.ino())
+struct Checked {
+    meta: Metadata,
+    id: FileId,
 }
 
-#[cfg(not(unix))]
-fn same_file(a: &Metadata, b: &Metadata) -> bool {
+#[cfg(unix)]
+type FileId = (u64, u64);
+
+#[cfg(windows)]
+type FileId = (u32, u64);
+
+#[cfg(unix)]
+fn id_of(meta: &Metadata) -> FileId {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
+}
+
+#[cfg(unix)]
+fn check(path: &Path, follow: bool) -> io::Result<Checked> {
+    let meta = if follow {
+        path.metadata()?
+    } else {
+        path.symlink_metadata()?
+    };
+    let id = id_of(&meta);
+    Ok(Checked { meta, id })
+}
+
+#[cfg(unix)]
+fn is_same(_: &File, meta: &Metadata, before: &Checked) -> io::Result<bool> {
+    Ok(id_of(meta) == before.id)
+}
+
+#[cfg(windows)]
+fn handle_id(file: &File) -> io::Result<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }?;
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    Ok((info.dwVolumeSerialNumber, index))
+}
+
+#[cfg(windows)]
+fn check(path: &Path, follow: bool) -> io::Result<Checked> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_ATTRIBUTES: u32 = 0x80;
+    const SHARE_ALL: u32 = 0x7;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let link = if follow { 0 } else { OPEN_REPARSE_POINT };
+    let handle = OpenOptions::new()
+        .access_mode(READ_ATTRIBUTES)
+        .share_mode(SHARE_ALL)
+        .custom_flags(BACKUP_SEMANTICS | link)
+        .open(path)?;
+    let meta = handle.metadata()?;
+    if !meta.is_file() {
+        return Ok(Checked { meta, id: (0, 0) });
+    }
+    let id = handle_id(&handle)?;
+    Ok(Checked { meta, id })
+}
+
+#[cfg(windows)]
+fn same_stamp(a: &Metadata, b: &Metadata) -> bool {
     let stamp = |m: &Metadata| (m.len(), m.modified().ok(), m.created().ok());
     stamp(a) == stamp(b)
+}
+
+#[cfg(windows)]
+fn is_same(file: &File, meta: &Metadata, before: &Checked) -> io::Result<bool> {
+    Ok(handle_id(file)? == before.id && same_stamp(&before.meta, meta))
 }
 
 #[cfg(unix)]
@@ -170,8 +236,8 @@ fn link_is_not_a_file(e: io::Error) -> io::Error {
     e
 }
 
-fn open_as(path: &Path, before: &Metadata, follow: bool) -> io::Result<(File, u64)> {
-    if !before.is_file() {
+fn open_as(path: &Path, before: &Checked, follow: bool) -> io::Result<(File, u64)> {
+    if !before.meta.is_file() {
         return Err(not_a_file());
     }
     let mut options = OpenOptions::new();
@@ -189,7 +255,7 @@ fn open_as(path: &Path, before: &Metadata, follow: bool) -> io::Result<(File, u6
     if !meta.is_file() {
         return Err(not_a_file());
     }
-    if !same_file(before, &meta) {
+    if !is_same(&file, &meta, before)? {
         return Err(replaced());
     }
     Ok((file, meta.len()))
@@ -231,7 +297,7 @@ pub fn hash_file_until(
     done: &AtomicU64,
     stop: impl Fn() -> bool,
 ) -> io::Result<Option<Sums>> {
-    let before = path.metadata()?;
+    let before = check(path, true)?;
     hash_open(open_as(path, &before, true)?, algos, done, &stop)
 }
 
@@ -536,7 +602,7 @@ pub const LIST_CAP: u64 = 64 << 20;
 pub fn read_list(path: &Path) -> io::Result<(Vec<Algo>, Vec<Listed>)> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut text = Vec::new();
-    open_as(path, &path.metadata()?, true)?
+    open_as(path, &check(path, true)?, true)?
         .0
         .take(LIST_CAP + 1)
         .read_to_end(&mut text)?;
@@ -580,7 +646,7 @@ fn status_of(e: io::Error) -> Status {
 
 struct Target {
     path: PathBuf,
-    meta: Metadata,
+    seen: Checked,
 }
 
 fn no_links(base: &Path, path: &Path) -> Result<PathBuf, Status> {
@@ -616,8 +682,8 @@ fn locate(
         (Some(_), Ok(_)) => return Err(Status::Invalid),
         _ => no_links(base, &path)?,
     };
-    let meta = real.symlink_metadata().map_err(status_of)?;
-    Ok(Target { path: real, meta })
+    let seen = check(&real, false).map_err(status_of)?;
+    Ok(Target { path: real, seen })
 }
 
 pub fn check_list(
@@ -649,15 +715,15 @@ pub fn check_list(
         found
             .iter()
             .flatten()
-            .filter(|t| t.meta.is_file())
-            .map(|t| t.meta.len())
+            .filter(|t| t.seen.meta.is_file())
+            .map(|t| t.seen.meta.len())
             .sum(),
         Ordering::Relaxed,
     );
     let mut algos = algos;
     for (line, found) in lines.iter().zip(found) {
         let read = |t: Target| {
-            let opened = open_as(&t.path, &t.meta, false)?;
+            let opened = open_as(&t.path, &t.seen, false)?;
             hash_open(opened, algos, done, &|| cancel.load(Ordering::Relaxed))
         };
         let status = match found.map(read) {
@@ -827,7 +893,7 @@ mod tests {
         let p = tmp.path().join("f");
         std::fs::write(&p, "abc").unwrap();
         std::fs::write(tmp.path().join("other"), "abd").unwrap();
-        let before = p.symlink_metadata().unwrap();
+        let before = check(&p, false).unwrap();
         let swap = |to: &dyn Fn(&Path)| {
             std::fs::remove_file(&p).unwrap();
             to(&p);
@@ -848,9 +914,40 @@ mod tests {
         assert_eq!(swap(&copy), "Replaced during the check");
         std::fs::remove_file(&p).unwrap();
         std::fs::write(&p, "abc").unwrap();
-        let before = p.symlink_metadata().unwrap();
+        let before = check(&p, false).unwrap();
         assert_eq!(open_as(&p, &before, false).unwrap().1, 3);
-        let dir = tmp.path().metadata().unwrap();
+        let dir = check(tmp.path(), true).unwrap();
+        let err = open_as(tmp.path(), &dir, true).map(|_| ()).unwrap_err();
+        assert_eq!(err.to_string(), "Not a file");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_same_size_file_with_the_same_times_swapped_in_is_not_hashed() {
+        use std::os::windows::fs::FileTimesExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("f");
+        let spare = tmp.path().join("spare");
+        std::fs::write(&p, "abc").unwrap();
+        std::fs::write(&spare, "abd").unwrap();
+        let old = p.metadata().unwrap();
+        let times = std::fs::FileTimes::new()
+            .set_modified(old.modified().unwrap())
+            .set_accessed(old.accessed().unwrap())
+            .set_created(old.created().unwrap());
+        let file = OpenOptions::new().write(true).open(&spare).unwrap();
+        file.set_times(times).unwrap();
+        drop(file);
+        let before = check(&p, false).unwrap();
+        std::fs::rename(&spare, &p).unwrap();
+        let new = p.metadata().unwrap();
+        let stamp = |m: &Metadata| (m.len(), m.modified().unwrap(), m.created().unwrap());
+        assert_eq!(stamp(&new), stamp(&old));
+        let err = open_as(&p, &before, false).map(|_| ()).unwrap_err();
+        assert_eq!(err.to_string(), "Replaced during the check");
+        let again = check(&p, false).unwrap();
+        assert_eq!(open_as(&p, &again, false).unwrap().1, 3);
+        let dir = check(tmp.path(), true).unwrap();
         let err = open_as(tmp.path(), &dir, true).map(|_| ()).unwrap_err();
         assert_eq!(err.to_string(), "Not a file");
     }
@@ -1308,7 +1405,7 @@ mod tests {
         let line = |name: &str| parse_line(format!("{ABC_SHA256}  {name}").as_bytes());
         let found = locate(None, base, &line("sub/a"), 64, fails).unwrap();
         assert_eq!(found.path, base.join("sub/a"));
-        assert_eq!(found.meta.len(), 3);
+        assert_eq!(found.seen.meta.len(), 3);
         let missing = locate(Some(base), base, &line("sub/b"), 64, fails);
         assert_eq!(missing.err(), Some(Status::Missing));
         #[cfg(unix)]
