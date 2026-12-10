@@ -38,6 +38,7 @@ mod instant;
 mod jobs;
 mod links;
 mod menu;
+mod pack;
 pub(crate) mod palette;
 mod paste_file;
 mod pinned;
@@ -2492,6 +2493,7 @@ impl Workspace {
             .on_action(cx.listener(Self::show_link_target))
             .on_action(cx.listener(Self::compress_zip))
             .on_action(cx.listener(Self::compress_zip_with_password))
+            .on_action(cx.listener(Self::compress_as))
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::split_file))
             .on_action(cx.listener(Self::join_files))

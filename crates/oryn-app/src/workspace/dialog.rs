@@ -15,6 +15,7 @@ use oryn_core::format::{fmt_size, time_text};
 use oryn_core::job_queue::JobId;
 use oryn_core::plain_error::plain_error;
 use oryn_core::saved_searches::SavedSearch;
+use oryn_core::services::archive_format::Packing;
 use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::{mount, transfer};
 use oryn_core::services::zip_lock::{self, Cipher, Locked, ZipLock};
@@ -133,6 +134,12 @@ pub enum Dialog {
         dir: PathBuf,
         cipher: Cipher,
     },
+    Compress {
+        sources: Vec<PathBuf>,
+        dir: PathBuf,
+        packing: Packing,
+        focus: Vec<FocusHandle>,
+    },
     Unlock {
         locked: Locked,
         then: Unlocked,
@@ -225,6 +232,7 @@ pub enum Choice {
     Recent(usize),
     QuitNow,
     Lock(Cipher),
+    Pack(Packing),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -362,6 +370,7 @@ impl Dialog {
                 if *jobs == 1 { "" } else { "s" }
             ),
             Dialog::ZipPassword { .. } => "Compress with password".into(),
+            Dialog::Compress { .. } => "Compress As".into(),
             Dialog::Unlock { locked, .. } => format!(
                 "Password for \u{201c}{}\u{201d}",
                 locked
@@ -400,6 +409,7 @@ impl Dialog {
             Dialog::TrashPurge { .. } => "trash-purge",
             Dialog::Quit { .. } => "quit",
             Dialog::ZipPassword { .. } => "zip-password",
+            Dialog::Compress { .. } => "compress",
             Dialog::Unlock { .. } => "unlock",
         }
     }
@@ -476,6 +486,9 @@ impl Dialog {
                 dest.display()
             ),
             Dialog::ZipPassword { .. } => "Type the password twice and pick a lock.".into(),
+            Dialog::Compress { sources, .. } => {
+                format!("Pick the format and compression for {}.", names(sources))
+            }
             Dialog::Unlock { .. } => {
                 "Oryn keeps the password in memory only until you close the archive.".into()
             }
@@ -541,6 +554,7 @@ impl Dialog {
                 | Dialog::Info { .. }
                 | Dialog::Update { .. }
                 | Dialog::Quit { .. }
+                | Dialog::Compress { .. }
                 | Dialog::Transfer {
                     conflicts: Some(_),
                     ..
@@ -681,7 +695,7 @@ impl Dialog {
                 .collect(),
             Dialog::SetEditor => vec![("Save".into(), Choice::Confirm, Tone::Primary)],
             Dialog::KeyClash { .. } => vec![("Replace".into(), Choice::Confirm, Tone::Primary)],
-            Dialog::ZipPassword { .. } => {
+            Dialog::ZipPassword { .. } | Dialog::Compress { .. } => {
                 vec![("Compress".into(), Choice::Confirm, Tone::Primary)]
             }
             Dialog::Unlock { .. } => vec![("Unlock".into(), Choice::Confirm, Tone::Primary)],
@@ -963,6 +977,24 @@ impl Workspace {
                 };
                 self.compress_locked(sources, dir, lock, cx);
             }
+            Dialog::Compress {
+                sources,
+                dir,
+                packing,
+                focus,
+            } => {
+                if let Choice::Pack(packing) = choice {
+                    self.dialog = Some(Dialog::Compress {
+                        sources,
+                        dir,
+                        packing,
+                        focus,
+                    });
+                    return cx.notify();
+                }
+                self.close_prompt(window, cx);
+                self.compress_packed(sources, dir, packing, cx);
+            }
             Dialog::SetDate { sources } => match set_date::parse_local(&value) {
                 Ok(time) => self.set_dates(sources, time, window, cx),
                 Err(e) => {
@@ -1174,7 +1206,8 @@ impl Workspace {
                     | Choice::Browse
                     | Choice::Recent(_)
                     | Choice::QuitNow
-                    | Choice::Lock(_) => {
+                    | Choice::Lock(_)
+                    | Choice::Pack(_) => {
                         let clashes = match mount::parse(&dest) {
                             Some((id, remote)) => match transfer::clashes(&id, &remote, &sources) {
                                 Ok(clashes) => clashes,
@@ -1611,6 +1644,28 @@ impl Workspace {
                                         _ => None,
                                     },
                                     |d, cipher| d.child(self.lock_fields(cipher, p, cx)),
+                                )
+                                .when_some(
+                                    match dialog {
+                                        Dialog::Compress {
+                                            sources,
+                                            dir,
+                                            packing,
+                                            focus,
+                                        } => Some((
+                                            *packing,
+                                            focus.clone(),
+                                            batch::archive_target_as(sources, dir, packing.format),
+                                        )),
+                                        _ => None,
+                                    },
+                                    |d, (packing, focus, target)| {
+                                        let name = target
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().into_owned())
+                                            .unwrap_or_default();
+                                        d.child(self.pack_fields(packing, &focus, name, p, cx))
+                                    },
                                 )
                                 .children(self.goto.iter().enumerate().map(|(i, path)| {
                                     let on = self.goto_sel == Some(i);

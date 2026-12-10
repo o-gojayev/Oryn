@@ -221,6 +221,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                     "",
                     CompressZipWithPassword,
                 ),
+                item("file-archive", "Compress As\u{2026}", "", CompressAs),
             ]);
             if m.archive {
                 v.push(item("package-open", "Extract Here", "", ExtractHere));

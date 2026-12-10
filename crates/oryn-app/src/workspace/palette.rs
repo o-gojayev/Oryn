@@ -69,6 +69,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("file-lock", "Compress with Password\u{2026}", "", || {
         Box::new(CompressZipWithPassword)
     }),
+    ("file-archive", "Compress As\u{2026}", "", || {
+        Box::new(CompressAs)
+    }),
     ("package-open", "Extract Here", "", || Box::new(ExtractHere)),
     ("scissors-line-dashed", "Split File", "", || {
         Box::new(SplitFile)
