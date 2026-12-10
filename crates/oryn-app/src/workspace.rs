@@ -40,6 +40,7 @@ mod links;
 mod menu;
 pub(crate) mod palette;
 mod paste_file;
+mod permissions;
 mod picture_batch;
 mod pinned;
 mod quick;
