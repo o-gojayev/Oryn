@@ -5462,6 +5462,7 @@ fn cancel_stops_a_job_that_is_waiting_to_start(cx: &mut TestAppContext) {
 }
 
 mod accent_text_contrast;
+mod age_files;
 mod closed_tabs;
 mod cloud;
 mod colored_icons;

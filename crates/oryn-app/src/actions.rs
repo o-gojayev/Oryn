@@ -69,6 +69,8 @@ actions!(
         CompressZip,
         CompressZipWithPassword,
         CompressAs,
+        EncryptFiles,
+        DecryptFiles,
         ExtractHere,
         SplitFile,
         JoinFiles,

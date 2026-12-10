@@ -28,6 +28,7 @@ pub enum QuickEvent {
 enum Next {
     Leave,
     Event(QuickEvent),
+    Load(PathBuf),
 }
 
 enum Body {
@@ -669,6 +670,14 @@ impl QuickView {
             .is_some_and(|e| e.read(cx).value().as_ref() != self.original.as_str())
     }
 
+    pub fn offer(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.dirty(cx) {
+            self.pending = Some(Next::Load(path));
+        } else {
+            self.load(path, cx);
+        }
+    }
+
     pub fn request(&mut self, event: QuickEvent, cx: &mut Context<Self>) {
         if self.dirty(cx) {
             self.pending = Some(Next::Event(event));
@@ -742,8 +751,10 @@ impl QuickView {
     }
 
     fn finish(&mut self, next: Option<Next>, cx: &mut Context<Self>) {
-        if let Some(Next::Event(event)) = next {
-            cx.emit(event);
+        match next {
+            Some(Next::Event(event)) => cx.emit(event),
+            Some(Next::Load(path)) => self.load(path, cx),
+            _ => {}
         }
     }
 
