@@ -65,7 +65,7 @@ pub(super) fn toggle_control(
         .into_any_element();
     Control {
         section: sec,
-        title: label,
+        title: label.into(),
         words: hint,
         el,
     }
@@ -111,7 +111,7 @@ pub(super) fn editor_control(ws: &Workspace, p: &Palette, cx: &mut Context<Works
         .into_any_element();
     Control {
         section: Section::Editor,
-        title: "Editor",
+        title: "Editor".into(),
         words: "Program used to open a file with F4",
         el,
     }

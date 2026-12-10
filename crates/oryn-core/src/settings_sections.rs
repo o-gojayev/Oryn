@@ -8,12 +8,13 @@ pub enum Section {
     Sidebar,
     Toolbar,
     Editor,
+    Commands,
     Keyboard,
     Updates,
 }
 
 impl Section {
-    pub const ALL: [Section; 10] = [
+    pub const ALL: [Section; 11] = [
         Section::Look,
         Section::Files,
         Section::Deleting,
@@ -22,6 +23,7 @@ impl Section {
         Section::Sidebar,
         Section::Toolbar,
         Section::Editor,
+        Section::Commands,
         Section::Keyboard,
         Section::Updates,
     ];
@@ -36,6 +38,7 @@ impl Section {
             Section::Sidebar => "Sidebar",
             Section::Toolbar => "Toolbar",
             Section::Editor => "Editor and terminal",
+            Section::Commands => "Commands",
             Section::Keyboard => "Keyboard",
             Section::Updates => "Updates",
         }
@@ -53,6 +56,7 @@ impl Section {
             Section::Sidebar => "Which groups the sidebar on the left shows. Pinned folders and Disks are always there.",
             Section::Toolbar => "Extra buttons for the top bar. New tab, dual pane, terminal and Settings are always there.",
             Section::Editor => "Programs Oryn opens files with.",
+            Section::Commands => "Your own programs, run on the selected files from the command palette.",
             Section::Keyboard => "Shortcuts for every command. Click a shortcut, then press the new keys.",
             Section::Updates => "How Oryn keeps itself up to date.",
         }
@@ -68,6 +72,7 @@ impl Section {
             Section::Sidebar => "panel-left",
             Section::Toolbar => "panel-top",
             Section::Editor => "square-terminal",
+            Section::Commands => "terminal",
             Section::Keyboard => "keyboard",
             Section::Updates => "refresh-cw",
         }
@@ -99,6 +104,7 @@ mod tests {
                 "Sidebar",
                 "Toolbar",
                 "Editor and terminal",
+                "Commands",
                 "Keyboard",
                 "Updates",
             ]

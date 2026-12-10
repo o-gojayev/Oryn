@@ -18,6 +18,7 @@ use crate::theme::{OrynTheme, Palette};
 
 mod choices;
 mod chrome;
+mod commands;
 mod shortcuts;
 mod toggles;
 
@@ -228,6 +229,7 @@ fn selector(section: Section) -> &'static str {
         Section::Sidebar => "section-sidebar",
         Section::Toolbar => "section-toolbar",
         Section::Editor => "section-editor",
+        Section::Commands => "section-commands",
         Section::Keyboard => "section-keyboard",
         Section::Updates => "section-updates",
     }
@@ -235,7 +237,7 @@ fn selector(section: Section) -> &'static str {
 
 struct Control {
     section: Section,
-    title: &'static str,
+    title: SharedString,
     words: &'static str,
     el: AnyElement,
 }
@@ -322,6 +324,7 @@ impl Workspace {
         self.settings_search = None;
         self.key_intercept = None;
         self.key_recording = None;
+        self.command_edit = None;
         self.focus_pane(self.active, window, cx);
     }
 
@@ -553,6 +556,7 @@ fn settings_controls(ws: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -
         controls.extend(after);
     }
     controls.push(toggles::editor_control(ws, p, cx));
+    controls.extend(commands::command_controls(ws, p, cx));
     controls.extend(shortcuts::shortcut_controls(ws, p, cx));
     controls
 }
@@ -567,7 +571,7 @@ fn visible_body(
     let mut cards: Vec<(Section, Vec<AnyElement>)> = Vec::new();
     for control in controls {
         let visible = if searching {
-            matches(query, &[control.title, control.words])
+            matches(query, &[&control.title, control.words])
         } else {
             control.section == section
         };
