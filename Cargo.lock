@@ -6632,6 +6632,7 @@ dependencies = [
  "globset",
  "hayro",
  "hex",
+ "image",
  "libc",
  "libunftp",
  "lzma-rust2",

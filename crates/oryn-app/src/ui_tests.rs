@@ -5510,6 +5510,7 @@ mod pane_paths;
 mod parent_row;
 mod paste_file;
 mod permissions;
+mod picture_batch;
 mod pinned_tabs;
 mod plain_error;
 mod plurals;

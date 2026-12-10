@@ -73,6 +73,7 @@ actions!(
         DecryptFiles,
         ExtractHere,
         SplitFile,
+        ConvertPictures,
         JoinFiles,
         NewFolder,
         NewFolderWithSelection,

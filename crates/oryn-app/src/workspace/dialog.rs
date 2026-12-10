@@ -31,6 +31,7 @@ use oryn_core::undo::Change;
 
 use super::Workspace;
 use super::permissions::{self, PermEdit};
+use super::picture_batch::{PictureClash, PictureForm};
 use super::seal::{SealWork, Unsealed};
 use crate::actions::*;
 use crate::pane::FilePane;
@@ -111,6 +112,8 @@ pub enum Dialog {
         first: PathBuf,
         dest: PathBuf,
     },
+    Pictures(PictureForm),
+    PictureClash(PictureClash),
     SaveSearch {
         search: SavedSearch,
     },
@@ -281,7 +284,7 @@ fn names(sources: &[PathBuf]) -> String {
     text
 }
 
-fn names_text(list: &[String]) -> String {
+pub(super) fn names_text(list: &[String]) -> String {
     names(&list.iter().map(PathBuf::from).collect::<Vec<_>>())
 }
 
@@ -323,6 +326,7 @@ impl Dialog {
                     names(std::slice::from_ref(source))
                 )
             }
+            Dialog::Pictures(_) | Dialog::PictureClash(_) => "Resize and Convert Pictures".into(),
             Dialog::NewFolder { .. } => "New folder".into(),
             Dialog::NewFile { .. } => "New file".into(),
             Dialog::Rename { old, .. } => format!("Rename \u{201c}{old}\u{201d}"),
@@ -417,6 +421,8 @@ impl Dialog {
             Dialog::SetDate { .. } => "set-date",
             Dialog::Split { .. } => "split",
             Dialog::JoinClash { .. } => "join-clash",
+            Dialog::Pictures(_) => "pictures",
+            Dialog::PictureClash(_) => "picture-clash",
             Dialog::NewFolder { .. } => "new-folder",
             Dialog::NewFile { .. } => "new-file",
             Dialog::Rename { .. } => "rename",
@@ -461,6 +467,8 @@ impl Dialog {
                 fmt_size(Some(*len)),
                 dest.display()
             ),
+            Dialog::Pictures(form) => form.subtitle(),
+            Dialog::PictureClash(clash) => clash.subtitle(),
             Dialog::NewFolder { .. }
             | Dialog::NewFile { .. }
             | Dialog::Rename { .. }
@@ -622,6 +630,7 @@ impl Dialog {
                 | Dialog::TrashClash { .. }
                 | Dialog::SealClash { .. }
                 | Dialog::JoinClash { .. }
+                | Dialog::PictureClash(_)
                 | Dialog::KeyClash { .. }
                 | Dialog::TrashPurge { .. }
                 | Dialog::Download { .. }
@@ -640,6 +649,12 @@ impl Dialog {
         match self {
             Dialog::SetDate { .. } => vec![("Set".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Split { .. } => vec![("Split".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::Pictures(_) => vec![("Convert".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::PictureClash(_) => vec![
+                ("Skip".into(), Choice::Skip, Tone::Plain),
+                ("Keep Both".into(), Choice::KeepBoth, Tone::Plain),
+                ("Replace".into(), Choice::Overwrite, Tone::Danger),
+            ],
             Dialog::Mask { selecting } => vec![(
                 if *selecting { "Select" } else { "Deselect" }.into(),
                 Choice::Confirm,
@@ -1125,6 +1140,8 @@ impl Workspace {
                     self.fail(e, cx);
                 }
             },
+            Dialog::Pictures(form) => self.choose_pictures(form, &value, window, cx),
+            Dialog::PictureClash(clash) => self.choose_picture_clash(clash, choice, window, cx),
             Dialog::Mask { selecting } => {
                 if !value.is_empty() {
                     self.active_pane()
@@ -1765,6 +1782,13 @@ impl Workspace {
                                 .when(matches!(dialog, Dialog::Split { .. }), |d| {
                                     d.child(self.size_presets(p, cx))
                                 })
+                                .when_some(
+                                    match dialog {
+                                        Dialog::Pictures(form) => Some(form),
+                                        _ => None,
+                                    },
+                                    |d, form| d.child(self.picture_fields(form, p, cx)),
+                                )
                                 .when_some(
                                     match dialog {
                                         Dialog::ZipPassword { cipher, .. } => Some(*cipher),
