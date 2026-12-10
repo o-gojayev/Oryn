@@ -141,6 +141,7 @@ pub(super) struct MenuCtx {
     pub can_paste: bool,
     pub can_paste_file: bool,
     pub first_part: bool,
+    pub picture: bool,
 }
 
 fn entries(m: &MenuCtx) -> Vec<Entry> {
@@ -235,6 +236,14 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
             }
             if m.first_part {
                 v.push(item("combine", "Join Files", "", JoinFiles));
+            }
+            if m.picture {
+                v.push(item(
+                    "image",
+                    "Resize and Convert Pictures\u{2026}",
+                    "",
+                    ConvertPictures,
+                ));
             }
             v.extend([
                 item("clipboard", "Copy Path", "", CopyPath),
@@ -576,6 +585,11 @@ impl Workspace {
             && cursor
                 .as_ref()
                 .is_some_and(|(n, _)| oryn_core::split_join::first_part(n.as_ref()).is_some());
+        let picture = on_item
+            && !on_dir
+            && cursor.as_ref().is_some_and(|(n, _)| {
+                oryn_core::picture_batch::is_picture(std::path::Path::new(n.as_str()))
+            });
         let fav_target = if on_dir {
             cursor.map(|(n, _)| pane.op_dir().join(n))
         } else if on_item {
@@ -597,6 +611,7 @@ impl Workspace {
             can_paste: self.clipboard.is_some() || pasteable,
             can_paste_file: pasteable,
             first_part,
+            picture,
         }
     }
 

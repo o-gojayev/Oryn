@@ -40,6 +40,7 @@ mod links;
 mod menu;
 pub(crate) mod palette;
 mod paste_file;
+mod picture_batch;
 mod pinned;
 mod quick;
 mod set_date;
@@ -2514,6 +2515,7 @@ impl Workspace {
             .on_action(cx.listener(Self::compress_zip_with_password))
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::split_file))
+            .on_action(cx.listener(Self::convert_pictures))
             .on_action(cx.listener(Self::join_files))
             .on_action(cx.listener(Self::new_folder))
             .on_action(cx.listener(Self::new_folder_with_selection))

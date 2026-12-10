@@ -83,6 +83,9 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
         Box::new(SplitFile)
     }),
     ("combine", "Join Files", "", || Box::new(JoinFiles)),
+    ("image", "Resize and Convert Pictures", "", || {
+        Box::new(ConvertPictures)
+    }),
     ("clipboard", "Copy Path", "", || Box::new(CopyPath)),
     ("clipboard", "Copy Contents", "", || Box::new(CopyContents)),
     ("clipboard", "Copy Path: Name", "", || {

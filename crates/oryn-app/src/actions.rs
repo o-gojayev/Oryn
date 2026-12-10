@@ -70,6 +70,7 @@ actions!(
         CompressZipWithPassword,
         ExtractHere,
         SplitFile,
+        ConvertPictures,
         JoinFiles,
         NewFolder,
         NewFolderWithSelection,
