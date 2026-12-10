@@ -4,7 +4,7 @@ use std::io::Read;
 use tar::Archive;
 
 use crate::services::archive_format::{kind_of, tar_stream, ArchiveKind};
-use crate::services::fs_archive::{each_tar_entry, Cancelled, Guard, Metered};
+use crate::services::fs_archive::{each_tar_entry, Cancelled, Exact, Guard, Metered};
 use crate::vfs::providers::listing::Listing;
 use crate::vfs::split_archive;
 use crate::vfs::types::{ArchiveEntry, FileItem, VirtualFileSystem};
@@ -73,9 +73,10 @@ impl VirtualFileSystem for TarProvider {
             }
             std::fs::create_dir_all(parent)?;
             let root = crate::fs_safe::SafeRoot::open(parent)?;
+            let size = entry.size();
             root.write_file(
                 std::path::Path::new(name),
-                entry,
+                &mut Exact::new(entry, size),
                 crate::vfs::types::MAX_VFS_EXTRACT_BYTES,
                 None,
             )?;

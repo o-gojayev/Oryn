@@ -120,7 +120,7 @@ fn a_cancel_in_the_middle_of_a_file_leaves_no_archive() {
         let asked = Cell::new(0);
         let cancelled = || {
             asked.set(asked.get() + 1);
-            asked.get() > 1
+            asked.get() > 2
         };
         let packing = Packing {
             format,
@@ -638,4 +638,127 @@ fn a_7z_link_whose_target_is_not_text_is_named() {
     let err = extract_archive(&path, &out).unwrap_err().to_string();
     assert!(err.starts_with("Not extracted: odd ("), "{err}");
     assert!(out.join("odd").symlink_metadata().is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_whose_target_walks_through_an_earlier_link_is_refused() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("through.tar.gz");
+    tar_as(
+        &path,
+        Codec::Gzip,
+        &[
+            Item::Link("a", "."),
+            Item::Link("b", "a/a/../x"),
+            Item::Link("c", "a"),
+        ],
+    );
+    let out = tmp.path().join("out");
+    let err = extract_archive(&path, &out).unwrap_err().to_string();
+    assert_eq!(
+        err,
+        "Not extracted: b (a link that points outside this folder)"
+    );
+    assert!(out.join("c").is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_selected_link_is_packed_as_a_link() {
+    let tmp = tempdir().unwrap();
+    fs::write(tmp.path().join("actual.txt"), b"real").unwrap();
+    let alias = tmp.path().join("alias");
+    std::os::unix::fs::symlink("actual.txt", &alias).unwrap();
+    let packed = tmp.path().join("alias.tar.gz");
+    let packing = Packing {
+        format: Format::TarGz,
+        level: Level::Fast,
+    };
+    compress_as(&[alias], &packed, packing, &|| false).unwrap();
+    let out = tmp.path().join("out");
+    extract_archive(&packed, &out).unwrap();
+    assert_eq!(
+        fs::read_link(out.join("alias")).unwrap(),
+        Path::new("actual.txt")
+    );
+}
+
+#[test]
+fn a_zip_with_too_many_items_writes_nothing() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("many.zip");
+    let mut zip = zip::ZipWriter::new(File::create(&path).unwrap());
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    for i in 0..=super::guard::MAX_EXTRACT_ENTRIES {
+        zip.start_file(format!("{i}"), options).unwrap();
+    }
+    zip.finish().unwrap();
+    let out = tmp.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let err = extract_archive(&path, &out).unwrap_err().to_string();
+    assert_eq!(err, "Stopped: the archive holds more than 50000 items");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 0);
+}
+
+fn raw_tar_gz(path: &Path, blocks: &[u8]) {
+    use std::io::Write;
+    let mut gz =
+        flate2::write::GzEncoder::new(File::create(path).unwrap(), flate2::Compression::fast());
+    gz.write_all(blocks).unwrap();
+    gz.finish().unwrap();
+}
+
+#[test]
+fn a_tar_item_cut_short_is_not_kept() {
+    use crate::vfs::types::VirtualFileSystem;
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("short.tar.gz");
+    let mut header = tar::Header::new_gnu();
+    header.set_path("cut.txt").unwrap();
+    header.set_size(20);
+    header.set_mode(0o644);
+    header.set_cksum();
+    let mut blocks = header.as_bytes().to_vec();
+    blocks.push(b'x');
+    raw_tar_gz(&path, &blocks);
+
+    let dst = tmp.path().join("cut.txt");
+    let err = crate::vfs::VfsRouter::new()
+        .extract_to(&format!("{}/cut.txt", path.display()), &dst)
+        .unwrap_err();
+    assert!(err.to_string().contains("ends inside"), "{err}");
+    assert!(!dst.exists());
+    let out = tmp.path().join("out");
+    assert!(extract_archive(&path, &out).is_err());
+    assert!(!out.exists());
+}
+
+#[test]
+fn a_sparse_tar_item_is_named_and_the_rest_extracts() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("sparse.tar.gz");
+    let mut sparse = tar::Header::new_gnu();
+    sparse.set_path("holes.bin").unwrap();
+    sparse.set_entry_type(tar::EntryType::GNUSparse);
+    sparse.set_size(0);
+    sparse.as_gnu_mut().unwrap().set_real_size(0);
+    sparse.set_mode(0o644);
+    sparse.set_cksum();
+    let mut plain = tar::Header::new_gnu();
+    plain.set_path("kept.txt").unwrap();
+    plain.set_size(1);
+    plain.set_mode(0o644);
+    plain.set_cksum();
+    let mut blocks = sparse.as_bytes().to_vec();
+    blocks.extend_from_slice(plain.as_bytes());
+    blocks.push(b'k');
+    blocks.resize(blocks.len() + 511 + 1024, 0);
+    raw_tar_gz(&path, &blocks);
+
+    let out = tmp.path().join("out");
+    let err = extract_archive(&path, &out).unwrap_err().to_string();
+    assert_eq!(err, "Not extracted: holes.bin (a special file)");
+    assert_eq!(fs::read(out.join("kept.txt")).unwrap(), b"k");
 }

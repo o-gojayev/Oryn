@@ -128,11 +128,13 @@ impl SafeRoot {
         rel.ancestors()
             .skip(1)
             .filter(|up| !up.as_os_str().is_empty())
-            .any(|up| {
-                self.dir
-                    .symlink_metadata(up)
-                    .is_ok_and(|meta| meta.file_type().is_symlink())
-            })
+            .any(|up| self.is_link(up))
+    }
+
+    pub fn is_link(&self, rel: &Path) -> bool {
+        self.dir
+            .symlink_metadata(rel)
+            .is_ok_and(|meta| meta.file_type().is_symlink())
     }
 
     fn free_part(&self, safe: &Path, name: &std::ffi::OsStr) -> PathBuf {

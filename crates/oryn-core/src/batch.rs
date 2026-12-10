@@ -1403,20 +1403,23 @@ mod tests {
         assert_eq!(compress_as(&[many], Some(&dst), packing, &quiet).done, 1);
         let p = Progress::default();
         let out = dst.join("many");
+        let done = std::sync::atomic::AtomicBool::new(false);
         let r = std::thread::scope(|scope| {
             scope.spawn(|| {
-                while !out.join("many").exists() {
+                while !out.join("many").exists() && !done.load(Ordering::SeqCst) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 p.cancel();
             });
-            run(
+            let r = run(
                 BatchKind::Extract,
                 std::slice::from_ref(&packed),
                 Some(&dst),
                 OverwritePolicy::Skip,
                 &p,
-            )
+            );
+            done.store(true, Ordering::SeqCst);
+            r
         });
         assert!(r.cancelled);
         assert!(r.failed.is_empty(), "{:?}", r.failed);

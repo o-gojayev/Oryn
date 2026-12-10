@@ -17,6 +17,11 @@ fn parts(path: &str) -> Result<(&str, String)> {
     Ok((host, inner.trim_matches('/').to_string()))
 }
 
+fn member(entry: &sevenz_rust2::ArchiveEntry) -> String {
+    let name = entry.name().replace('\\', "/");
+    name.trim_start_matches('/').to_string()
+}
+
 impl VirtualFileSystem for SevenZProvider {
     fn read_dir(&self, path: &str) -> Result<Vec<FileItem>> {
         let (host, inner) = parts(path)?;
@@ -26,7 +31,7 @@ impl VirtualFileSystem for SevenZProvider {
             if entry.is_anti_item() {
                 continue;
             }
-            let name = entry.name().replace('\\', "/");
+            let name = member(entry);
             listing.add(&name, entry.is_directory(), entry.size(), || {
                 modified(entry)
                     .map(|time| chrono::DateTime::<chrono::Utc>::from(time).to_rfc3339())
@@ -54,7 +59,7 @@ impl VirtualFileSystem for SevenZProvider {
         let root = SafeRoot::open(parent)?;
         let mut found = false;
         each(host, cancelled, |entry, data| {
-            if entry.is_directory() || entry.name().replace('\\', "/") != inner {
+            if entry.is_directory() || entry.is_anti_item() || member(entry) != inner {
                 return Ok(false);
             }
             root.write_file(
@@ -82,7 +87,7 @@ impl VirtualFileSystem for SevenZProvider {
         let (host, inner) = parts(src_path)?;
         let prefix = format!("{inner}/");
         each(host, cancelled, |entry, data| {
-            let name = entry.name().replace('\\', "/");
+            let name = member(entry);
             let Some(rel) = name.strip_prefix(&prefix) else {
                 return Ok(false);
             };
@@ -110,7 +115,7 @@ fn each(
     let walked = open(Path::new(host))?.for_each_entries_with_decision(|entry, data| {
         let mut data = guard.stream(data);
         let visited = guard
-            .check()
+            .entry()
             .and_then(|()| visit(entry, &mut data))
             .and_then(|stop| {
                 if !stop {
@@ -245,5 +250,32 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(err.to_string(), "disk full");
+    }
+
+    #[test]
+    fn a_rooted_name_is_browsed_and_an_anti_item_is_never_given_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pack = pack(tmp.path());
+        let rooted = tmp.path().join("rooted.7z");
+        seven_z(&rooted, &[Item::File("/abs/rooted.txt", b"r")]);
+        let rooted = rooted.display().to_string();
+        let router = VfsRouter::new();
+        assert_eq!(
+            names(&router.read_dir(&rooted).unwrap()),
+            [("abs", true, None)]
+        );
+        let dst = tmp.path().join("r.txt");
+        router
+            .extract_to(&format!("{rooted}/abs/rooted.txt"), &dst)
+            .unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"r");
+
+        let kept = tmp.path().join("gone.txt");
+        std::fs::write(&kept, b"mine").unwrap();
+        let err = router
+            .extract_to(&format!("{pack}/gone.txt"), &kept)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "File not found in 7z archive");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"mine");
     }
 }

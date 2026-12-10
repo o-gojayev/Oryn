@@ -53,9 +53,20 @@ impl<'a> Guard<'a> {
         }
     }
 
-    pub(crate) fn headers_only(&self) {
-        self.header_end
-            .set(self.written.get().saturating_add(MAX_HEADER_BYTES));
+    pub(crate) fn headers_only(&self, stored: u64) {
+        self.header_end.set(
+            self.written
+                .get()
+                .saturating_add(stored)
+                .saturating_add(MAX_HEADER_BYTES),
+        );
+    }
+
+    pub(crate) fn expect(&self, entries: usize) -> Result<()> {
+        if entries > MAX_EXTRACT_ENTRIES {
+            self.stop.set(Some(Stop::TooMany));
+        }
+        self.check()
     }
 
     pub(crate) fn any_size(&self) {
@@ -158,6 +169,31 @@ impl<R: Read> Read for Stoppable<'_, R> {
             return Err(io::Error::other(Cancelled));
         }
         self.inner.read(buf)
+    }
+}
+
+pub(crate) struct Exact<R> {
+    inner: R,
+    left: u64,
+}
+
+impl<R: Read> Exact<R> {
+    pub(crate) fn new(inner: R, size: u64) -> Self {
+        Self { inner, left: size }
+    }
+}
+
+impl<R: Read> Read for Exact<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n == 0 && self.left > 0 && !buf.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the archive ends inside this item",
+            ));
+        }
+        self.left = self.left.saturating_sub(n as u64);
+        Ok(n)
     }
 }
 

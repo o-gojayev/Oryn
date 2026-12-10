@@ -3,7 +3,7 @@ pub(crate) mod sevenz;
 mod tar_pack;
 
 pub use guard::Cancelled;
-pub(crate) use guard::{Guard, Metered, Stoppable, MAX_LINK_BYTES, MAX_SINGLE_ENTRY_BYTES};
+pub(crate) use guard::{Exact, Guard, Metered, Stoppable, MAX_LINK_BYTES, MAX_SINGLE_ENTRY_BYTES};
 
 use crate::fs_safe::SafeRoot;
 use crate::services::archive_format::{kind_of, tar_stream, ArchiveKind, Level, Packing};
@@ -69,7 +69,7 @@ fn write_archive(
 
     let file = File::create(destination)?;
     let written = write(file);
-    if written.is_err() {
+    if written.is_err() || cancelled() {
         let _ = fs::remove_file(destination);
         if cancelled() {
             return Err(anyhow!(Cancelled));
@@ -105,7 +105,10 @@ fn each_item(
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| "item".to_string());
 
-        if src.is_file() {
+        if src.is_symlink() {
+            let target = fs::read_link(src).map_err(|e| unreadable(src, e))?;
+            visit(&base_name, Item::Link(target))?;
+        } else if src.is_file() {
             visit(&base_name, Item::File(src))?;
         } else if src.is_dir() {
             let parent_dir = src.parent().unwrap_or(src);
@@ -258,9 +261,10 @@ pub fn extract_archive_with(
         return Err(anyhow!("Unsupported archive format: {:?}", archive_path));
     };
 
+    let archive_len = fs::metadata(archive_path)?.len();
     let fresh = destination_dir.symlink_metadata().is_err();
     fs::create_dir_all(destination_dir)?;
-    let guard = Guard::new(fs::metadata(archive_path)?.len(), cancelled);
+    let guard = Guard::new(archive_len, cancelled);
     let landed = SafeRoot::open(destination_dir)
         .and_then(|root| {
             let mut out = Landing::default();
@@ -276,6 +280,7 @@ pub fn extract_archive_with(
                 }
                 ArchiveKind::SevenZ => sevenz::extract(archive_path, &root, &mut out, &guard),
             }
+            .and_then(|()| guard.check())
             .map(|()| out)
         })
         .map_err(|error| guard.check().err().unwrap_or(error));
@@ -301,6 +306,7 @@ fn extract_zip(
 
     let mut dates = HashMap::new();
     let mut places = Places::default();
+    guard.expect(archive.len())?;
     for i in 0..archive.len() {
         guard.entry()?;
         let mut file = zip_lock::entry(&mut archive, archive_path, i, &keys)?;
@@ -411,7 +417,11 @@ impl Landing {
 
     fn link(&mut self, root: &SafeRoot, name: &str, rel: &Path, target: Result<String>) {
         match target {
-            Ok(target) if points_inside(rel, Path::new(&target)) && !root.passes_a_link(rel) => {
+            Ok(target)
+                if points_inside(rel, Path::new(&target))
+                    && !root.passes_a_link(rel)
+                    && !target_passes_a_link(root, rel, Path::new(&target)) =>
+            {
                 self.note(name, root.write_link(rel, Path::new(&target)));
             }
             Ok(_) => self
@@ -470,7 +480,9 @@ fn extract_tar_entries<R: Read>(
             #[cfg(not(unix))]
             let mode: Option<u32> = None;
 
-            let written = root.write_file(&rel, entry, MAX_SINGLE_ENTRY_BYTES, mode);
+            let size = entry.size();
+            let mut exact = Exact::new(&mut *entry, size);
+            let written = root.write_file(&rel, &mut exact, MAX_SINGLE_ENTRY_BYTES, mode);
             out.note(&name, written);
             dates.insert(plain(&rel), tar_modified(entry));
         } else if entry_type.is_symlink() {
@@ -492,8 +504,9 @@ pub(crate) fn each_tar_entry<R: Read>(
     mut visit: impl FnMut(&mut tar::Entry<'_, R>) -> Result<bool>,
 ) -> Result<()> {
     let mut entries = archive.entries()?;
+    let mut stored = 0;
     let walked = (|| loop {
-        guard.headers_only();
+        guard.headers_only(stored);
         let Some(entry) = entries.next() else {
             return Ok(());
         };
@@ -503,11 +516,39 @@ pub(crate) fn each_tar_entry<R: Read>(
         if visit(&mut entry)? {
             return Ok(());
         }
-        std::io::copy(&mut entry, &mut std::io::sink())?;
+        stored = 0;
+        if entry.header().entry_type().is_gnu_sparse() {
+            stored = entry.header().entry_size()?;
+        } else {
+            std::io::copy(&mut entry, &mut std::io::sink())?;
+        }
         guard.check()?;
     })();
     guard.any_size();
     walked
+}
+
+fn target_passes_a_link(root: &SafeRoot, rel: &Path, target: &Path) -> bool {
+    let mut at: Vec<_> = rel
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .collect();
+    let mut parts = target.components().peekable();
+    while let Some(part) = parts.next() {
+        match part {
+            Component::ParentDir => drop(at.pop()),
+            Component::Normal(_) => {
+                at.push(part);
+                let here: PathBuf = at.iter().collect();
+                if parts.peek().is_some() && root.is_link(&here) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn points_inside(rel: &Path, target: &Path) -> bool {
