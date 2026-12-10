@@ -114,8 +114,8 @@ pub enum Dialog {
         index: usize,
     },
     KeyClash {
-        command: usize,
-        other: usize,
+        command: String,
+        other: String,
         stroke: String,
     },
     TrashClash {
@@ -535,8 +535,8 @@ impl Dialog {
             Dialog::GoTo => "Type or paste a path. ~ stands for your home folder.".into(),
             Dialog::KeyClash { command, other, .. } => format!(
                 "It runs \u{201c}{}\u{201d}. Replace it to run \u{201c}{}\u{201d} instead.",
-                super::palette::COMMANDS[*other].1,
-                super::palette::COMMANDS[*command].1
+                super::palette::label_of(other),
+                super::palette::label_of(command)
             ),
             Dialog::Info { .. } | Dialog::OpenWith { .. } => String::new(),
             Dialog::SetEditor => {

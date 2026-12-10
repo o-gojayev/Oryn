@@ -1,5 +1,9 @@
-use gpui_kit::{App, Global, KeyBinding, Keystroke};
+use gpui_kit::{Action, App, Global, KeyBinding, Keystroke};
 use oryn_core::keymap::{self, Shortcuts};
+
+use crate::actions::RunCommand;
+
+const RUN: &str = "run:";
 
 pub(crate) struct Keys {
     base: Vec<KeyBinding>,
@@ -34,7 +38,11 @@ fn apply(cx: &mut App) {
             .cloned(),
     );
     for (name, strokes) in &custom {
-        let Ok(action) = cx.build_action(name, None) else {
+        let built = match user_command(name) {
+            Some(command) => Ok(RunCommand(command.into()).boxed_clone()),
+            None => cx.build_action(name, None),
+        };
+        let Ok(action) = built else {
             continue;
         };
         let mut contexts = Vec::new();
@@ -71,6 +79,14 @@ pub(crate) fn change(cx: &mut App, edit: impl FnOnce(&mut Shortcuts)) {
     edit(&mut cx.global_mut::<Keys>().custom);
     keymap::save(&cx.global::<Keys>().custom);
     apply(cx);
+}
+
+pub(crate) fn run_key(name: &str) -> String {
+    format!("{RUN}{name}")
+}
+
+pub(crate) fn user_command(key: &str) -> Option<&str> {
+    key.strip_prefix(RUN)
 }
 
 pub(crate) fn stroke(k: &Keystroke) -> String {
