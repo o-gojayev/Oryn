@@ -5508,6 +5508,7 @@ mod open_new_tab;
 mod pane_paths;
 mod parent_row;
 mod paste_file;
+mod permissions;
 mod pinned_tabs;
 mod plain_error;
 mod plurals;
