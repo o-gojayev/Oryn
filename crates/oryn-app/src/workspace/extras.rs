@@ -645,6 +645,7 @@ impl Workspace {
                 kind,
                 sources,
                 conflicts: None,
+                verify: self.settings.verify_copies,
             },
             &value,
             window,

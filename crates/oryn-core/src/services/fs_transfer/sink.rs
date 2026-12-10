@@ -9,4 +9,5 @@ pub trait ProgressSink: Send + Sync {
         false
     }
     fn copied(&self, _dst: &Path) {}
+    fn throttle(&self, _bytes: u64) {}
 }

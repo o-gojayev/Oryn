@@ -33,6 +33,8 @@ use crate::actions::*;
 use crate::pane::FilePane;
 use crate::theme::{DANGER, DANGER_HOVER, Palette, black_alpha, hex, with_alpha};
 
+const VERIFY_LOCAL_ONLY: &str = "Verify works only between folders on this computer.";
+
 pub enum Dialog {
     Mask {
         selecting: bool,
@@ -51,12 +53,14 @@ pub enum Dialog {
         kind: BatchKind,
         sources: Vec<PathBuf>,
         conflicts: Option<Conflicts>,
+        verify: bool,
     },
     TransferRename {
         kind: BatchKind,
         sources: Vec<PathBuf>,
         dest: PathBuf,
         source: PathBuf,
+        verify: bool,
     },
     Download {
         kind: BatchKind,
@@ -216,6 +220,7 @@ pub enum UpdateStage {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Choice {
     Confirm,
+    Verify,
     Overwrite,
     KeepBoth,
     Rename,
@@ -630,16 +635,31 @@ impl Dialog {
                 Choice::Confirm,
                 Tone::Primary,
             )],
-            Dialog::Transfer { kind, .. } => vec![(
-                if *kind == BatchKind::Copy {
+            Dialog::Transfer {
+                kind,
+                sources,
+                verify,
+                ..
+            } => {
+                let verb = if *kind == BatchKind::Copy {
                     "Copy"
                 } else {
                     "Move"
+                };
+                let mut buttons = Vec::new();
+                let local = sources
+                    .iter()
+                    .all(|s| !oryn_core::vfs::is_virtual(s) && mount::parse(s).is_none());
+                if !*verify && local {
+                    buttons.push((
+                        format!("{verb} and verify").into(),
+                        Choice::Verify,
+                        Tone::Plain,
+                    ));
                 }
-                .into(),
-                Choice::Confirm,
-                Tone::Primary,
-            )],
+                buttons.push((verb.into(), Choice::Confirm, Tone::Primary));
+                buttons
+            }
             Dialog::Download { .. } => vec![("Download".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Delete {
                 permanent: false, ..
@@ -782,6 +802,7 @@ impl Workspace {
             kind,
             sources,
             conflicts: None,
+            verify: self.settings.verify_copies,
         };
         self.open_dialog(dialog, &dest, window, cx);
         if dropped {
@@ -1107,7 +1128,9 @@ impl Workspace {
                 kind,
                 sources,
                 conflicts,
+                verify,
             } => {
+                let chosen = verify || choice == Choice::Verify;
                 let rename_source =
                     conflicts
                         .as_ref()
@@ -1130,6 +1153,7 @@ impl Workspace {
                         kind,
                         sources,
                         conflicts: None,
+                        verify,
                     });
                     return self.fail("That folder doesn't exist.", cx);
                 }
@@ -1138,8 +1162,18 @@ impl Workspace {
                         kind,
                         sources,
                         conflicts: None,
+                        verify,
                     });
                     return self.fail("Pick a different folder, or use Duplicate.", cx);
+                }
+                if choice == Choice::Verify && mount::parse(&dest).is_some() {
+                    self.dialog = Some(Dialog::Transfer {
+                        kind,
+                        sources,
+                        conflicts: None,
+                        verify,
+                    });
+                    return self.fail(VERIFY_LOCAL_ONLY, cx);
                 }
                 let policy = match choice {
                     Choice::Skip => OverwritePolicy::Skip,
@@ -1158,6 +1192,7 @@ impl Workspace {
                             kind,
                             sources,
                             conflicts,
+                            verify: chosen,
                         });
                         cx.notify();
                         return;
@@ -1174,6 +1209,7 @@ impl Workspace {
                                 sources,
                                 dest,
                                 source,
+                                verify: chosen,
                             },
                             &suggestion,
                             window,
@@ -1185,6 +1221,7 @@ impl Workspace {
                         return;
                     }
                     Choice::Confirm
+                    | Choice::Verify
                     | Choice::Browse
                     | Choice::Recent(_)
                     | Choice::QuitNow
@@ -1198,6 +1235,7 @@ impl Workspace {
                                         kind,
                                         sources,
                                         conflicts: None,
+                                        verify,
                                     });
                                     return self.fail(e.to_string(), cx);
                                 }
@@ -1210,6 +1248,7 @@ impl Workspace {
                                 kind,
                                 sources,
                                 conflicts: Some(found),
+                                verify: chosen,
                             });
                             window.focus(&self.dialog_focus, cx);
                             cx.notify();
@@ -1219,13 +1258,14 @@ impl Workspace {
                     }
                 };
                 self.close_prompt(window, cx);
-                self.start_batch(kind, sources, Some(dest), policy, cx);
+                self.start_batch_renamed(kind, sources, Some(dest), policy, Vec::new(), chosen, cx);
             }
             Dialog::TransferRename {
                 kind,
                 sources,
                 dest,
                 source,
+                verify,
             } => match validate_name(&value) {
                 Err(e) => {
                     self.dialog = Some(Dialog::TransferRename {
@@ -1233,6 +1273,7 @@ impl Workspace {
                         sources,
                         dest,
                         source,
+                        verify,
                     });
                     self.fail(e, cx);
                 }
@@ -1243,6 +1284,7 @@ impl Workspace {
                         sources,
                         dest,
                         source,
+                        verify,
                     });
                     self.fail(taken, cx);
                 }
@@ -1255,6 +1297,7 @@ impl Workspace {
                         Some(dest),
                         OverwritePolicy::Skip,
                         renames,
+                        verify,
                         cx,
                     );
                 }

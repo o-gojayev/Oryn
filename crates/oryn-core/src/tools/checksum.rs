@@ -124,7 +124,31 @@ pub fn hash_file(
     done: &AtomicU64,
     cancel: &AtomicBool,
 ) -> io::Result<Option<Sums>> {
+    hash_file_until(path, algos, done, || cancel.load(Ordering::Relaxed))
+}
+
+pub fn hash_file_until(
+    path: &Path,
+    algos: &[Algo],
+    done: &AtomicU64,
+    stop: impl Fn() -> bool,
+) -> io::Result<Option<Sums>> {
     let mut file = File::open(path)?;
+    if let [algo] = algos {
+        let mut state = State::new(*algo);
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            if stop() {
+                return Ok(None);
+            }
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                return Ok(Some(vec![(*algo, state.finish())]));
+            }
+            state.update(&buf[..n]);
+            done.fetch_add(n as u64, Ordering::Relaxed);
+        }
+    }
     std::thread::scope(|scope| {
         let mut senders = Vec::new();
         let mut workers = Vec::new();
@@ -140,7 +164,7 @@ pub fn hash_file(
             }));
         }
         loop {
-            if cancel.load(Ordering::Relaxed) {
+            if stop() {
                 return Ok(None);
             }
             let mut buf = vec![0u8; 1 << 20];
@@ -446,6 +470,21 @@ mod tests {
 
     fn sum(sums: &Sums, algo: Algo) -> &str {
         &sums.iter().find(|(a, _)| *a == algo).unwrap().1
+    }
+
+    #[test]
+    fn hashing_stops_when_its_check_says_so() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("a.bin");
+        std::fs::write(&p, b"data").unwrap();
+        let done = AtomicU64::new(0);
+        assert!(hash_file_until(&p, &[Algo::Blake3], &done, || true)
+            .unwrap()
+            .is_none());
+        let sums = hash_file_until(&p, &[Algo::Blake3], &done, || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(sums[0].1, blake3::hash(b"data").to_hex().as_str());
     }
 
     #[test]
