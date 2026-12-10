@@ -136,6 +136,7 @@ pub(super) struct MenuCtx {
     pub folders: bool,
     pub on_link: bool,
     pub archive: bool,
+    pub sealed: bool,
     pub inside_archive: bool,
     pub favorite: bool,
     pub can_paste: bool,
@@ -221,7 +222,11 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                     "",
                     CompressZipWithPassword,
                 ),
+                item("file-lock", "Encrypt\u{2026}", "", EncryptFiles),
             ]);
+            if m.sealed {
+                v.push(item("file-key", "Decrypt\u{2026}", "", DecryptFiles));
+            }
             if m.archive {
                 v.push(item("package-open", "Extract Here", "", ExtractHere));
             }
@@ -519,6 +524,11 @@ impl Workspace {
                 };
                 self.ask_password(locked.clone(), then, window, cx);
             }
+            PaneEvent::Sealed(path) => {
+                let dir = path.parent().unwrap_or(path).to_path_buf();
+                let then = super::seal::Unsealed::Open(pane.clone());
+                self.ask_key(vec![path.clone()], dir, then, window, cx);
+            }
             PaneEvent::Back => self.navigate_history(false, window, cx),
             PaneEvent::Forward => self.navigate_history(true, window, cx),
             PaneEvent::ContextMenu(position, on_item) => {
@@ -592,6 +602,10 @@ impl Workspace {
                 .targets()
                 .iter()
                 .any(|t| oryn_core::batch::is_archive(t)),
+            sealed: pane
+                .targets()
+                .iter()
+                .any(|t| oryn_core::services::age_lock::is_sealed(t)),
             inside_archive,
             favorite: fav_target.is_some_and(|p| self.favorites.contains(&p)),
             can_paste: self.clipboard.is_some() || pasteable,

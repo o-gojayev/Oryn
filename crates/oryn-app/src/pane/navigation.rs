@@ -175,6 +175,9 @@ impl FilePane {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         if !oryn_core::vfs::is_virtual(&target) {
+            if oryn_core::services::age_lock::is_sealed(&target) {
+                return cx.emit(PaneEvent::Sealed(target));
+            }
             cx.emit(PaneEvent::OpenedFile(target.clone()));
             return self.finish_open(Some(target), &name, cx);
         }
@@ -196,7 +199,12 @@ impl FilePane {
         .detach();
     }
 
-    fn finish_open(&mut self, path: Option<PathBuf>, name: &str, cx: &mut Context<Self>) {
+    pub(crate) fn finish_open(
+        &mut self,
+        path: Option<PathBuf>,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) {
         match path {
             Some(path) => {
                 crate::opener::open(&path);

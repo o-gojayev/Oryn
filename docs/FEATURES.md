@@ -27,6 +27,7 @@
 - Compress a selection to ZIP, and extract `.zip`, `.tar` and `.tar.gz` archives into a new folder.
 - Split a file into parts of 10 MB, 100 MB, 700 MB, 4 GB minus 1 byte (FAT32) or any size you type, with a `.sha256` file that `sha256sum -c` accepts. Join Files on the `.001` part puts them back together, checks the result against that file and asks before it replaces a file of the same name.
 - Compress with Password… locks a ZIP with AES-256 (the default) or ZipCrypto. A password-protected ZIP, from Oryn or another app, asks for its password once when you open, preview, copy out or extract it. A file locked with another password asks for that one by name and the stopped extract or copy runs again. Oryn keeps the passwords in memory only while the archive is open, never saves them, and deletes the files it unpacked to open or preview when you leave the archive.
+- Encrypt… and Decrypt… use the age format (`.age`) with a passphrase or with age and SSH (`ssh-ed25519`, `ssh-rsa`) public keys. Folders are packed into a `.tar` first. Opening or previewing a `.age` file decrypts a private copy that is deleted when you quit. A wrong key, a cancel or a damaged file leaves no output.
 - Select by mask, by extension, invert, or select all.
 
 ## Quick View

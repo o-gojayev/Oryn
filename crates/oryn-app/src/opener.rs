@@ -49,7 +49,10 @@ pub fn is_temp_copy(path: &Path) -> bool {
 }
 
 pub fn temp_copy(source: &Path) -> Option<PathBuf> {
-    let name = source.file_name()?;
+    temp_copy_as(source, source.file_name()?)
+}
+
+pub fn temp_copy_as(source: &Path, name: impl AsRef<std::ffi::OsStr>) -> Option<PathBuf> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let dir = temp_root();
     private_root(&dir)?;
@@ -63,7 +66,7 @@ pub fn temp_copy(source: &Path) -> Option<PathBuf> {
     COPIES
         .lock()
         .push((source.to_path_buf(), sub.clone(), false));
-    Some(sub.join(name))
+    Some(sub.join(name.as_ref()))
 }
 
 pub fn drop_copies(closed: &[PathBuf]) {
@@ -72,6 +75,16 @@ pub fn drop_copies(closed: &[PathBuf]) {
         *doomed |= closed.iter().any(|zip| source.starts_with(zip));
     }
     copies.retain(|(_, dir, doomed)| !doomed || !removed(dir));
+}
+
+pub fn drop_sealed_copies() {
+    let sealed: Vec<PathBuf> = COPIES
+        .lock()
+        .iter()
+        .map(|(source, ..)| source.clone())
+        .filter(|source| oryn_core::services::age_lock::is_sealed(source))
+        .collect();
+    drop_copies(&sealed);
 }
 
 fn removed(dir: &Path) -> bool {
