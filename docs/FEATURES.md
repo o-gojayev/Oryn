@@ -51,6 +51,7 @@ Press F3 or Ctrl+Y. Arrow keys step through the folder.
 - **Disk space** (Ctrl+Shift+S) shows what takes up room in a folder.
 - **Tags**: colour-tag files and list everything with a tag.
 - **SFTP, FTPS and FTP** (Ctrl+Shift+R): saved profiles, host key check on first SFTP connect, browse, download and upload. FTPS uses explicit TLS (AUTH TLS) and checks the server certificate against the built-in list of trusted roots; an untrusted certificate stops the connection before the password is sent. Plain FTP shows a warning that the password and files travel unencrypted. FTP and FTPS use passive mode and password login; the port follows the protocol (22 or 21).
+- **User commands** (Settings, Commands): run your own program on the selected files. In its arguments, `%f` is the file under the cursor, `%s` is each selected item as its own argument, `%d` is the active pane's folder, `%o` is the other pane's folder and `%%` is a percent sign. Each command is in the command palette as "Run: name" and can get its own keys on the Keyboard page. It runs in the active pane's folder without a shell, so names with spaces, quotes or `;` reach the program as they are. While a command runs, the palette has "Stop: name" to end it and anything it started. An error from the program shows in the status bar with the last lines it wrote. Commands are off inside archives and on servers.
 
 ## Terminal
 

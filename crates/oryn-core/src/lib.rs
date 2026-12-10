@@ -64,6 +64,7 @@ pub mod type_jump;
 pub mod ui;
 pub mod undo;
 pub mod update;
+pub mod user_commands;
 pub mod vfs;
 
 pub use services::fs_listing::{list_dir, ListItem};

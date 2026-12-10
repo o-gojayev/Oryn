@@ -153,7 +153,7 @@ fn sidebar(
             .items_center()
             .gap(px(9.0))
             .px(px(10.0))
-            .py(px(6.0))
+            .py(px(4.0))
             .rounded(px(7.0))
             .text_size(px(13.0))
             .cursor_pointer()
