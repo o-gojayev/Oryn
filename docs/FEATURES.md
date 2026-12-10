@@ -16,6 +16,7 @@
 
 - Enter or double-click opens a file in its default app. Archives (`.zip`, `.tar`, `.tar.gz`) open like folders; you can preview, open and copy out the files inside.
 - Cut, Copy and Paste (Ctrl+X, Ctrl+C, Ctrl+V), Swap Panes (Ctrl+U), Open in Terminal, and Properties (Alt+Enter).
+- Change Permissions in Properties on macOS and Linux: read, write and execute for owner, group and others, with the octal value, and Apply to the contents for a folder (folders get the permissions, files never gain execute, links are skipped). It runs in the background, can be cancelled and lists items it could not change. Setuid, setgid and sticky are kept. On Windows, Change Attributes sets Read-only and Hidden.
 - Copy or move to the other pane (F5, F6), drag and drop between panes and onto folders, duplicate, rename, new file and new folder.
 - Conflicts ask whether to skip or replace before anything is overwritten.
 - Long operations run in the background with a progress bar, Pause and Cancel buttons. A paused job shows Paused and can still be cancelled.
