@@ -44,6 +44,7 @@ mod permissions;
 mod picture_batch;
 mod pinned;
 mod quick;
+mod seal;
 mod set_date;
 pub(crate) mod settings_view;
 mod shelf;
@@ -136,6 +137,7 @@ pub struct Workspace {
     next_run: u64,
     tool: Option<tool_sheet::ToolHost>,
     quick: Option<(Entity<crate::quick_view::QuickView>, Subscription)>,
+    quick_ticket: u64,
     placeholder_for: SharedString,
     update: Option<oryn_core::update::Release>,
     installing: bool,
@@ -401,6 +403,7 @@ impl Workspace {
         cx.on_app_quit(|this, _| {
             this.flush_window_place();
             crate::opener::drop_copies(&oryn_core::services::zip_lock::keep_only(&[]));
+            crate::opener::drop_sealed_copies();
             async {}
         })
         .detach();
@@ -465,6 +468,7 @@ impl Workspace {
             next_run: 0,
             tool: None,
             quick: None,
+            quick_ticket: 0,
             placeholder_for: SharedString::default(),
             update: None,
             installing: false,
@@ -2514,6 +2518,8 @@ impl Workspace {
             .on_action(cx.listener(Self::show_link_target))
             .on_action(cx.listener(Self::compress_zip))
             .on_action(cx.listener(Self::compress_zip_with_password))
+            .on_action(cx.listener(Self::encrypt_files))
+            .on_action(cx.listener(Self::decrypt_files))
             .on_action(cx.listener(Self::extract_here))
             .on_action(cx.listener(Self::split_file))
             .on_action(cx.listener(Self::convert_pictures))

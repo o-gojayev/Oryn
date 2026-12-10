@@ -68,6 +68,8 @@ actions!(
         ShowLinkTarget,
         CompressZip,
         CompressZipWithPassword,
+        EncryptFiles,
+        DecryptFiles,
         ExtractHere,
         SplitFile,
         ConvertPictures,

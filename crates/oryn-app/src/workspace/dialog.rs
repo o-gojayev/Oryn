@@ -31,6 +31,7 @@ use oryn_core::undo::Change;
 use super::Workspace;
 use super::permissions::{self, PermEdit};
 use super::picture_batch::{PictureClash, PictureForm};
+use super::seal::{SealWork, Unsealed};
 use crate::actions::*;
 use crate::pane::FilePane;
 use crate::theme::{DANGER, DANGER_HOVER, Palette, black_alpha, hex, with_alpha};
@@ -143,6 +144,21 @@ pub enum Dialog {
         locked: Locked,
         then: Unlocked,
     },
+    Seal {
+        sources: Vec<PathBuf>,
+        dir: PathBuf,
+        keys: bool,
+    },
+    Unseal {
+        sealed: Vec<PathBuf>,
+        dir: PathBuf,
+        then: Unsealed,
+        passphrase: bool,
+    },
+    SealClash {
+        work: SealWork,
+        names: Vec<String>,
+    },
 }
 
 pub enum Unlocked {
@@ -231,6 +247,7 @@ pub enum Choice {
     Recent(usize),
     QuitNow,
     Lock(Cipher),
+    Keys(bool),
     Permissions,
 }
 
@@ -371,6 +388,13 @@ impl Dialog {
                 if *jobs == 1 { "" } else { "s" }
             ),
             Dialog::ZipPassword { .. } => "Compress with password".into(),
+            Dialog::Seal { sources, .. } => format!("Encrypt {}", names(sources)),
+            Dialog::Unseal { sealed, .. } => format!("Decrypt {}", names(sealed)),
+            Dialog::SealClash { names, .. } => format!(
+                "{} already exist{}",
+                count(names.len()),
+                if names.len() == 1 { "s" } else { "" }
+            ),
             Dialog::Unlock { locked, .. } => format!(
                 "Password for \u{201c}{}\u{201d}",
                 locked
@@ -413,6 +437,9 @@ impl Dialog {
             Dialog::Quit { .. } => "quit",
             Dialog::ZipPassword { .. } => "zip-password",
             Dialog::Unlock { .. } => "unlock",
+            Dialog::Seal { .. } => "seal",
+            Dialog::Unseal { .. } => "unseal",
+            Dialog::SealClash { .. } => "seal-clash",
         }
     }
 
@@ -493,6 +520,23 @@ impl Dialog {
             Dialog::Unlock { .. } => {
                 "Oryn keeps the password in memory only until you close the archive.".into()
             }
+            Dialog::Seal { keys: false, .. } => {
+                "Type the passphrase twice. Anyone with it can open the files.".into()
+            }
+            Dialog::Seal { keys: true, .. } => "Paste age or SSH public keys, or paths to files of keys, separated by commas. Only the matching private keys open the files.".into(),
+            Dialog::Unseal {
+                passphrase: true, ..
+            } => "Type the passphrase the files were encrypted with.".into(),
+            Dialog::Unseal {
+                passphrase: false,
+                ..
+            } => "Type the path of your age or SSH private key file, or choose it.".into(),
+            Dialog::SealClash { names, work } => format!(
+                "{} in {}. Your choice applies to all {}.",
+                names_text(names),
+                work.dir().display(),
+                count(names.len())
+            ),
             Dialog::TrashClash { names, .. } => format!(
                 "{} already exists in the original folder. Your choice applies to all {}.",
                 names_text(names),
@@ -542,7 +586,25 @@ impl Dialog {
     }
 
     fn secret(&self) -> bool {
-        matches!(self, Dialog::ZipPassword { .. } | Dialog::Unlock { .. })
+        matches!(
+            self,
+            Dialog::ZipPassword { .. }
+                | Dialog::Unlock { .. }
+                | Dialog::Seal { keys: false, .. }
+                | Dialog::Unseal {
+                    passphrase: true,
+                    ..
+                }
+        )
+    }
+
+    fn input_label(&self) -> Option<&'static str> {
+        match self {
+            _ if self.secret() => Some("Password"),
+            Dialog::Seal { .. } => Some("Public keys"),
+            Dialog::Unseal { .. } => Some("Key file"),
+            _ => None,
+        }
     }
 
     pub fn has_input(&self) -> bool {
@@ -553,6 +615,7 @@ impl Dialog {
             self,
             Dialog::Delete { .. }
                 | Dialog::TrashClash { .. }
+                | Dialog::SealClash { .. }
                 | Dialog::JoinClash { .. }
                 | Dialog::PictureClash(_)
                 | Dialog::KeyClash { .. }
@@ -717,6 +780,19 @@ impl Dialog {
                 vec![("Compress".into(), Choice::Confirm, Tone::Primary)]
             }
             Dialog::Unlock { .. } => vec![("Unlock".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::Seal { .. } => vec![("Encrypt".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::Unseal {
+                passphrase: true, ..
+            } => vec![("Decrypt".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::Unseal { .. } => vec![
+                ("Choose\u{2026}".into(), Choice::Browse, Tone::Plain),
+                ("Decrypt".into(), Choice::Confirm, Tone::Primary),
+            ],
+            Dialog::SealClash { .. } => vec![
+                ("Skip".into(), Choice::Skip, Tone::Plain),
+                ("Keep Both".into(), Choice::KeepBoth, Tone::Plain),
+                ("Replace".into(), Choice::Overwrite, Tone::Danger),
+            ],
         }
     }
 }
@@ -866,7 +942,7 @@ impl Workspace {
         self.close_prompt(window, cx);
     }
 
-    fn forget_typed_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn forget_typed_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [&self.dialog_input, &self.dialog_repeat] {
             input.update(cx, |s, cx| s.set_value("", window, cx));
         }
@@ -933,6 +1009,16 @@ impl Workspace {
         }
     }
 
+    pub(super) fn refusal(&self, typed: &str, cx: &App) -> Option<&'static str> {
+        if typed.is_empty() {
+            Some("Type a password.")
+        } else if typed != self.dialog_repeat.read(cx).value().as_ref() {
+            Some("The passwords don't match.")
+        } else {
+            None
+        }
+    }
+
     pub(super) fn fail(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text: SharedString = text.into();
         self.dialog_error = Some(plain_error(&text).into());
@@ -971,15 +1057,7 @@ impl Workspace {
                     });
                     return cx.notify();
                 }
-                let repeat = self.dialog_repeat.read(cx).value();
-                let refusal = if typed.is_empty() {
-                    Some("Type a password.")
-                } else if typed.as_str() != repeat.as_ref() {
-                    Some("The passwords don't match.")
-                } else {
-                    None
-                };
-                if let Some(refusal) = refusal {
+                if let Some(refusal) = self.refusal(&typed, cx) {
                     self.dialog = Some(Dialog::ZipPassword {
                         sources,
                         dir,
@@ -995,6 +1073,24 @@ impl Workspace {
                 };
                 self.compress_locked(sources, dir, lock, cx);
             }
+            Dialog::Seal { sources, dir, keys } => {
+                self.choose_seal(sources, dir, keys, choice, typed, value, window, cx)
+            }
+            Dialog::Unseal {
+                sealed,
+                dir,
+                then,
+                passphrase,
+            } => {
+                let asked = super::seal::Asked {
+                    sealed,
+                    dir,
+                    then,
+                    passphrase,
+                };
+                self.choose_unseal(asked, choice, typed, value, window, cx)
+            }
+            Dialog::SealClash { work, .. } => self.seal_chosen(work, choice, window, cx),
             Dialog::SetDate { sources } => match set_date::parse_local(&value) {
                 Ok(time) => self.set_dates(sources, time, window, cx),
                 Err(e) => {
@@ -1209,6 +1305,7 @@ impl Workspace {
                     | Choice::Recent(_)
                     | Choice::QuitNow
                     | Choice::Lock(_)
+                    | Choice::Keys(_)
                     | Choice::Permissions => {
                         let clashes = match mount::parse(&dest) {
                             Some((id, remote)) => match transfer::clashes(&id, &remote, &sources) {
@@ -1633,10 +1730,9 @@ impl Workspace {
                                 .when(dialog.has_input(), |d| {
                                     let input = Input::new(&self.dialog_input);
                                     d.child(input_box(
-                                        if dialog.secret() {
-                                            input.aria_label("Password")
-                                        } else {
-                                            input
+                                        match dialog.input_label() {
+                                            Some(label) => input.aria_label(label),
+                                            None => input,
                                         },
                                         p,
                                     ))
@@ -1666,6 +1762,13 @@ impl Workspace {
                                         _ => None,
                                     },
                                     |d, cipher| d.child(self.lock_fields(cipher, p, cx)),
+                                )
+                                .when_some(
+                                    match dialog {
+                                        Dialog::Seal { keys, .. } => Some(*keys),
+                                        _ => None,
+                                    },
+                                    |d, keys| d.child(self.seal_fields(keys, p, cx)),
                                 )
                                 .children(self.goto.iter().enumerate().map(|(i, path)| {
                                     let on = self.goto_sel == Some(i);
@@ -1764,9 +1867,48 @@ impl Workspace {
     }
 
     fn lock_fields(&self, cipher: Cipher, p: &Palette, cx: &mut Context<Self>) -> Div {
-        let choice = |id: &'static str, label: &'static str, value: Cipher| {
-            let on = cipher == value;
-            let focus = self.cipher_focus[value as usize].clone().tab_stop(on);
+        let options = [("cipher-aes", "AES-256"), ("cipher-zipcrypto", "ZipCrypto")];
+        let pick = |this: &mut Self, second: bool, w: &mut Window, cx: &mut Context<Self>| {
+            let cipher = if second {
+                Cipher::ZipCrypto
+            } else {
+                Cipher::Aes256
+            };
+            this.pick_cipher(cipher, w, cx)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .mt(px(10.0))
+            .child(input_box(
+                Input::new(&self.dialog_repeat).aria_label("Repeat password"),
+                p,
+            ))
+            .child(self.pair_picker(
+                ("zip-cipher", "Lock"),
+                options,
+                cipher == Cipher::ZipCrypto,
+                pick,
+                p,
+                cx,
+            ))
+            .child(hint("cipher-hint", cipher_hint(cipher), p))
+    }
+
+    pub(super) fn pair_picker(
+        &self,
+        (group, name): (&'static str, &'static str),
+        options: [(&'static str, &'static str); 2],
+        second: bool,
+        pick: fn(&mut Self, bool, &mut Window, &mut Context<Self>),
+        p: &Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let choice = |index: usize| {
+            let (id, label) = options[index];
+            let on = second == (index == 1);
+            let focus = self.cipher_focus[index].clone().tab_stop(on);
             div()
                 .id(id)
                 .debug_selector(move || id.to_string())
@@ -1784,49 +1926,35 @@ impl Workspace {
                 .text_color(if on { p.on_accent } else { p.text })
                 .when(on, |d| d.bg(p.accent))
                 .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
-                .on_click(cx.listener(move |this, _, w, cx| this.pick_cipher(value, w, cx)))
+                .on_click(cx.listener(move |this, _, w, cx| pick(this, index == 1, w, cx)))
                 .child(label)
         };
-        let aes = choice("cipher-aes", "AES-256", Cipher::Aes256);
-        let weak = choice("cipher-zipcrypto", "ZipCrypto", Cipher::ZipCrypto);
         div()
+            .id(group)
+            .key_context("CipherGroup")
+            .on_action(
+                cx.listener(move |this, _: &PickCipherBefore, w, cx| pick(this, false, w, cx)),
+            )
+            .on_action(cx.listener(move |this, _: &PickCipherAfter, w, cx| pick(this, true, w, cx)))
+            .role(Role::RadioGroup)
+            .aria_label(name)
             .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .mt(px(10.0))
-            .child(input_box(
-                Input::new(&self.dialog_repeat).aria_label("Repeat password"),
-                p,
-            ))
-            .child(
-                div()
-                    .id("zip-cipher")
-                    .key_context("CipherGroup")
-                    .on_action(cx.listener(|this, _: &PickCipherBefore, w, cx| {
-                        this.pick_cipher(Cipher::Aes256, w, cx)
-                    }))
-                    .on_action(cx.listener(|this, _: &PickCipherAfter, w, cx| {
-                        this.pick_cipher(Cipher::ZipCrypto, w, cx)
-                    }))
-                    .role(Role::RadioGroup)
-                    .aria_label("Lock")
-                    .flex()
-                    .gap(px(4.0))
-                    .p(px(3.0))
-                    .rounded(px(8.0))
-                    .bg(p.ink(0.05))
-                    .child(aes)
-                    .child(weak),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "cipher-hint".to_string())
-                    .text_size(px(12.0))
-                    .line_height(px(17.0))
-                    .text_color(p.text_muted)
-                    .child(cipher_hint(cipher)),
-            )
+            .gap(px(4.0))
+            .p(px(3.0))
+            .rounded(px(8.0))
+            .bg(p.ink(0.05))
+            .child(choice(0))
+            .child(choice(1))
     }
+}
+
+pub(super) fn hint(id: &'static str, text: &'static str, p: &Palette) -> Div {
+    div()
+        .debug_selector(move || id.to_string())
+        .text_size(px(12.0))
+        .line_height(px(17.0))
+        .text_color(p.text_muted)
+        .child(text)
 }
 
 pub(super) fn cipher_hint(cipher: Cipher) -> &'static str {
@@ -1838,7 +1966,7 @@ pub(super) fn cipher_hint(cipher: Cipher) -> &'static str {
     }
 }
 
-fn input_box(input: Input, p: &Palette) -> Div {
+pub(super) fn input_box(input: Input, p: &Palette) -> Div {
     div()
         .flex()
         .items_center()
