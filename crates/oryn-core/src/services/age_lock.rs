@@ -89,10 +89,7 @@ pub fn asks_passphrase(sealed: &Path) -> Result<bool> {
 pub fn sealer(lock: &Lock) -> Result<Sealer> {
     match lock {
         Lock::Passphrase(passphrase) => {
-            let mut recipient = age::scrypt::Recipient::new(secret(passphrase));
-            if let Some(quick) = test_work_factor() {
-                recipient.set_work_factor(quick);
-            }
+            let recipient = quick(age::scrypt::Recipient::new(secret(passphrase)));
             Ok(Sealer(vec![Box::new(recipient)]))
         }
         Lock::Keys(text) => {
@@ -181,12 +178,8 @@ fn identities(bytes: &[u8], path: &Path) -> Result<Unsealer> {
     }
     match age::ssh::Identity::from_buffer(bytes, None) {
         Ok(key @ age::ssh::Identity::Unencrypted(_)) => Ok(Unsealer(vec![Box::new(key)])),
-        Ok(age::ssh::Identity::Encrypted(_)) => Err(anyhow!(
-            "\u{201c}{}\u{201d} is locked with its own passphrase. Use a key without one.",
-            name_of(path)
-        )),
-        Ok(age::ssh::Identity::Unsupported(_)) => Err(anyhow!(
-            "Oryn can't use the kind of key in \u{201c}{}\u{201d}.",
+        Ok(_) => Err(anyhow!(
+            "Oryn can't use the key in \u{201c}{}\u{201d}. Use an age key or an SSH key without a passphrase.",
             name_of(path)
         )),
         Err(_) => Err(anyhow!(
@@ -280,8 +273,10 @@ fn run_all(
         }
         let dst = batch::destination(dir, &dst, &name, policy);
         match place(&dst, policy, |work| write(src, work)) {
-            Ok(true) => report.done += 1,
-            Ok(false) => report.skipped += 1,
+            Ok(placed) => {
+                report.done += usize::from(placed);
+                report.skipped += u64::from(!placed);
+            }
             Err(e) if io_cancelled(&e) => {
                 report.cancelled = true;
                 break;
@@ -337,7 +332,6 @@ fn put(work: &Path, dst: &Path, policy: OverwritePolicy) -> Result<bool> {
     let mut dst = dst.to_path_buf();
     loop {
         match crate::no_replace::rename_to_free_name(work, &dst) {
-            Ok(()) => return Ok(true),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 if policy != OverwritePolicy::KeepBoth {
                     return Ok(false);
@@ -346,7 +340,7 @@ fn put(work: &Path, dst: &Path, policy: OverwritePolicy) -> Result<bool> {
                 let dir = dst.parent().unwrap_or(Path::new(""));
                 dst = batch::destination(dir, &dst, &name, policy);
             }
-            Err(e) => return Err(e.into()),
+            done => return Ok(done.map(|()| true)?),
         }
     }
 }
@@ -374,6 +368,7 @@ pub fn seal(
             File::open(source).with_context(|| format!("Can't read {}", name_of(source)))?;
         io::copy(&mut file, &mut metered)?;
     }
+    metered.flush()?;
     metered.inner.finish()?;
     Ok(())
 }
@@ -388,12 +383,7 @@ pub fn unseal(
     let metered = BufReader::new(Metered::new(file, progress));
     let decryptor = age::Decryptor::new_buffered(metered).map_err(refused)?;
     let mut plain_text = decryptor.decrypt(unsealer.identities()).map_err(refused)?;
-    io::copy(&mut plain_text, out).map_err(|e| match e.kind() {
-        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => {
-            anyhow!("The file is damaged or was changed.")
-        }
-        _ => e.into(),
-    })?;
+    io::copy(&mut plain_text, out).map_err(damaged)?;
     Ok(())
 }
 
@@ -464,6 +454,15 @@ impl<T: Read> Read for Metered<'_, T> {
     }
 }
 
+fn damaged(e: io::Error) -> anyhow::Error {
+    match e.kind() {
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof => {
+            anyhow!("The file is damaged or was changed.")
+        }
+        _ => e.into(),
+    }
+}
+
 fn refused(e: DecryptError) -> anyhow::Error {
     match e {
         DecryptError::Io(e) => e.into(),
@@ -496,13 +495,14 @@ fn name_of(path: &Path) -> String {
 }
 
 #[cfg(any(test, feature = "test-support"))]
-fn test_work_factor() -> Option<u8> {
-    Some(10)
+fn quick(mut recipient: age::scrypt::Recipient) -> age::scrypt::Recipient {
+    recipient.set_work_factor(10);
+    recipient
 }
 
 #[cfg(not(any(test, feature = "test-support")))]
-fn test_work_factor() -> Option<u8> {
-    None
+fn quick(recipient: age::scrypt::Recipient) -> age::scrypt::Recipient {
+    recipient
 }
 
 #[cfg(test)]
@@ -627,7 +627,13 @@ mod tests {
         let sealed = out.join("plan.txt.age");
         let wrong = unsealer(&Key::Passphrase(word("wrong"))).unwrap();
         assert!(!opens(&sealed, &wrong).unwrap());
-        let report = unseal_all(&[sealed.clone()], &out, &wrong, Skip, &Progress::default());
+        let report = unseal_all(
+            std::slice::from_ref(&sealed),
+            &out,
+            &wrong,
+            Skip,
+            &Progress::default(),
+        );
         assert_eq!(
             report.failed,
             [(
@@ -728,7 +734,13 @@ mod tests {
         fs::write(src.join("locked"), ssh_key(SSH_LOCKED_BODY)).unwrap();
         assert_eq!(
             opener(&src.join("locked")),
-            "\u{201c}locked\u{201d} is locked with its own passphrase. Use a key without one."
+            "Oryn can't use the key in \u{201c}locked\u{201d}. Use an age key or an SSH key without a passphrase."
+        );
+        fs::write(src.join("odd.txt"), [0xff, 0xfe, b'\n']).unwrap();
+        let odd = src.join("odd.txt").display().to_string();
+        assert_eq!(
+            error(Lock::Keys(odd)),
+            "Can't read \u{201c}odd.txt\u{201d}."
         );
         assert!(asks_passphrase(&src.join("plan.txt")).is_err());
     }
@@ -807,7 +819,13 @@ mod tests {
         let unsealer = unsealer(&Key::Passphrase(word("pass"))).unwrap();
         let back = src.join("back");
         fs::create_dir(&back).unwrap();
-        let report = unseal_all(&[sealed.clone()], &back, &unsealer, Skip, &stopped);
+        let report = unseal_all(
+            std::slice::from_ref(&sealed),
+            &back,
+            &unsealer,
+            Skip,
+            &stopped,
+        );
         assert!(report.cancelled);
         let work = place(&back.join("big.bin"), Skip, |w| {
             unseal(&sealed, w, &unsealer, &stopped)
@@ -820,7 +838,7 @@ mod tests {
         bytes[end] ^= 1;
         fs::write(&sealed, &bytes).unwrap();
         let report = unseal_all(
-            &[sealed.clone()],
+            std::slice::from_ref(&sealed),
             &back,
             &unsealer,
             Skip,
@@ -831,7 +849,7 @@ mod tests {
         bytes.truncate(end);
         fs::write(&sealed, &bytes).unwrap();
         let report = unseal_all(
-            &[sealed.clone()],
+            std::slice::from_ref(&sealed),
             &back,
             &unsealer,
             Skip,
@@ -861,11 +879,72 @@ mod tests {
         assert_eq!(opened_name(Path::new("a/plan.txt.AGE")), "plan.txt");
         assert_eq!(opened_name(Path::new("a/.age")), ".age.out");
         assert_eq!(opened_name(Path::new("a/plain")), "plain.out");
+        assert_eq!(opened_name(Path::new("..")), "...out");
+        assert_eq!(Cancelled.to_string(), "cancelled");
+        let other = damaged(io::Error::other("disk full"));
+        assert_eq!(other.to_string(), "disk full");
         assert!(is_sealed(Path::new("x.Age")));
         assert!(!is_sealed(Path::new("x.page")));
         assert_eq!(
             targets(&[src.join("plan.txt")], &src, true),
             [src.join("plan.txt.age")]
         );
+    }
+
+    #[test]
+    fn a_broken_header_or_a_missing_folder_fails_plainly() {
+        let (_tmp, src, out) = tree();
+        let lock = Lock::Passphrase(word("pass"));
+        let missing = out.join("gone");
+        let report = seal_one(&src.join("plan.txt"), &missing, &lock);
+        assert!(report.failed[0].1.starts_with("Can't write in"));
+        seal_one(&src.join("plan.txt"), &out, &lock);
+        let sealed = out.join("plan.txt.age");
+        let mut bytes = fs::read(&sealed).unwrap();
+        let mac = bytes.windows(4).position(|w| w == b"--- ").unwrap() + 4;
+        bytes[mac] = if bytes[mac] == b'A' { b'B' } else { b'A' };
+        fs::write(&sealed, &bytes).unwrap();
+        let unsealer = unsealer(&Key::Passphrase(word("pass"))).unwrap();
+        assert!(opens(&sealed, &unsealer).is_err());
+        let report = unseal_one(&sealed, &out, &Key::Passphrase(word("pass")), Skip);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(names(&out), ["plan.txt.age"]);
+    }
+
+    #[test]
+    fn a_cancel_in_the_middle_of_a_file_stops_the_job() {
+        let (_tmp, src, out) = tree();
+        let sealer = sealer(&Lock::Passphrase(word("pass"))).unwrap();
+        let progress = Progress::default();
+        let report = run_all(
+            &[src.join("plan.txt")],
+            &out,
+            Skip,
+            &progress,
+            true,
+            |s, w| {
+                progress.cancel();
+                seal(s, w, &sealer, &progress)
+            },
+        );
+        assert!(report.cancelled);
+        assert_eq!(report.done, 0);
+        assert!(names(&out).is_empty());
+    }
+
+    #[test]
+    fn the_plain_batch_runner_leaves_age_work_to_its_own_jobs() {
+        let (_tmp, src, out) = tree();
+        for kind in [batch::BatchKind::Encrypt, batch::BatchKind::Decrypt] {
+            let report = batch::run(
+                kind,
+                &[src.join("plan.txt")],
+                Some(&out),
+                Skip,
+                &Progress::default(),
+            );
+            assert!(report.failed.is_empty());
+            assert!(names(&out).is_empty());
+        }
     }
 }

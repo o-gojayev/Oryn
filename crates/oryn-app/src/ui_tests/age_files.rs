@@ -246,6 +246,10 @@ fn public_keys_lock_a_file_that_only_the_matching_key_file_opens(cx: &mut TestAp
     assert_eq!(listed(&a), ["notes.txt.age"]);
 
     click(cx, window, "dialog-Choose\u{2026}");
+    cx.simulate_path_prompt_response(|_| None);
+    cx.run_until_parked();
+    assert_eq!(dialog_text(cx, &ws), wrong);
+    click(cx, window, "dialog-Choose\u{2026}");
     assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|_| Some(vec![mine.clone()]));
     cx.run_until_parked();
@@ -345,6 +349,84 @@ fn decrypt_refuses_a_selection_that_is_not_all_age_files(cx: &mut TestAppContext
     send(cx, window, crate::actions::DecryptFiles);
     assert_eq!(dialog_kind_of(cx, &ws), None);
     assert!(status_text(cx, &ws).starts_with("Can't decrypt \u{201c}fake.age\u{201d}"));
+}
+
+#[gpui_kit::test]
+fn encrypt_and_decrypt_need_a_selection_on_this_computer(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    make_zip(&a.join("pack.zip"));
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::SwitchPane);
+    send(cx, window, crate::actions::EncryptFiles);
+    send(cx, window, crate::actions::DecryptFiles);
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+    assert_eq!(status_text(cx, &ws), "Select a file or folder first.");
+
+    send(cx, window, crate::actions::SwitchPane);
+    double_click(cx, window, "row-pack.zip");
+    send(cx, window, crate::actions::EncryptFiles);
+    send(cx, window, crate::actions::DecryptFiles);
+    assert_eq!(dialog_kind_of(cx, &ws), None);
+}
+
+#[gpui_kit::test]
+fn a_damaged_age_file_says_so_and_writes_nothing(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    let passphrase = made_up();
+    encrypt_with_passphrase(cx, window, &ws, "notes.txt", &passphrase);
+    fs::remove_file(a.join("notes.txt")).unwrap();
+    let sealed = a.join("notes.txt.age");
+    let good = fs::read(&sealed).unwrap();
+
+    let mut body = good.clone();
+    let end = body.len() - 4;
+    body[end] ^= 1;
+    fs::write(&sealed, &body).unwrap();
+    send(cx, window, crate::actions::RefreshPanes);
+    double_click(cx, window, "row-notes.txt.age");
+    confirm_with(cx, window, &ws, &passphrase);
+    assert_eq!(
+        status_text(cx, &ws),
+        "Couldn't open \u{201c}notes.txt.age\u{201d}: The file is damaged or was changed."
+    );
+
+    let mut header = good.clone();
+    let mac = header.windows(4).position(|w| w == b"--- ").unwrap() + 4;
+    header[mac] = if header[mac] == b'A' { b'B' } else { b'A' };
+    fs::write(&sealed, &header).unwrap();
+    cursor_to(cx, &ws, "notes.txt.age");
+    send(cx, window, crate::actions::DecryptFiles);
+    confirm_with(cx, window, &ws, &passphrase);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("unseal"));
+    assert!(dialog_error(cx, &ws).is_some());
+    send(cx, window, crate::actions::CancelPrompt);
+    assert_eq!(listed(&a), ["notes.txt.age"]);
+}
+
+#[gpui_kit::test]
+fn a_wrong_key_found_while_another_dialog_is_open_is_only_reported(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    let passphrase = made_up();
+    encrypt_with_passphrase(cx, window, &ws, "notes.txt", &passphrase);
+    cursor_to(cx, &ws, "notes.txt.age");
+    send(cx, window, crate::actions::DecryptFiles);
+    type_into_dialog(cx, window, &ws, "wrong");
+    dispatch_now(cx, window, crate::actions::ConfirmPrompt);
+    dispatch_now(cx, window, crate::actions::GoToPath);
+    cx.run_until_parked();
+    assert_eq!(dialog_kind_of(cx, &ws), Some("goto"));
+    assert_eq!(status_text(cx, &ws), "Wrong passphrase. Try again.");
+    send(cx, window, crate::actions::CancelPrompt);
+
+    dispatch_now(cx, window, crate::actions::DecryptFiles);
+    dispatch_now(cx, window, crate::actions::GoToPath);
+    cx.run_until_parked();
+    assert_eq!(dialog_kind_of(cx, &ws), Some("goto"));
 }
 
 fn status_text(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {

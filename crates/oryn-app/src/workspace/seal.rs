@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use anyhow::Context as _;
+
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -122,16 +124,17 @@ impl Workspace {
         cx.spawn_in(window, async move |this, cx| {
             let asks = task.await;
             let _ = this.update_in(cx, |ws, window, cx| match asks {
-                Ok(passphrase) if ws.dialog.is_none() => {
+                Ok(passphrase) => {
                     let asked = Asked {
                         sealed,
                         dir,
                         then,
                         passphrase,
                     };
-                    ws.open_dialog(asked.dialog(), "", window, cx);
+                    if ws.dialog.is_none() {
+                        ws.open_dialog(asked.dialog(), "", window, cx);
+                    }
                 }
-                Ok(_) => {}
                 Err(e) => ws.notify_active(
                     format!("Can't decrypt \u{201c}{}\u{201d}: {e}", name_of(&sealed[0])),
                     cx,
@@ -252,15 +255,14 @@ impl Workspace {
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            let Ok(Ok(Some(paths))) = picked.await else {
+            let picked = picked.await.ok().and_then(Result::ok).flatten();
+            let Some(path) = picked.and_then(|paths| paths.into_iter().next()) else {
                 return;
             };
             let _ = this.update_in(cx, |ws, window, cx| {
-                if let Some(path) = paths.first() {
-                    let text = path.to_string_lossy().into_owned();
-                    ws.dialog_input
-                        .update(cx, |s, cx| s.set_value(text, window, cx));
-                }
+                let text = path.to_string_lossy().into_owned();
+                ws.dialog_input
+                    .update(cx, |s, cx| s.set_value(text, window, cx));
             });
         })
         .detach();
@@ -289,8 +291,8 @@ impl Workspace {
             let source = source.clone();
             async move {
                 let name = age_lock::opened_name(&source);
-                let copy = crate::opener::temp_copy_as(&source, &name)
-                    .ok_or_else(|| anyhow::anyhow!("No room for a temporary copy."))?;
+                let copy = crate::opener::temp_copy_as(&source, &name);
+                let copy = copy.context("No room for a temporary copy.")?;
                 age_lock::unseal_to(&source, &copy, &unsealer).map(|()| copy)
             }
         });
