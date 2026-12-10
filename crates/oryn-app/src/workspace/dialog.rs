@@ -301,8 +301,7 @@ impl Dialog {
                     names(std::slice::from_ref(source))
                 )
             }
-            Dialog::Pictures(_) => "Resize and Convert Pictures".into(),
-            Dialog::PictureClash(_) => "Resize and Convert Pictures".into(),
+            Dialog::Pictures(_) | Dialog::PictureClash(_) => "Resize and Convert Pictures".into(),
             Dialog::NewFolder { .. } => "New folder".into(),
             Dialog::NewFile { .. } => "New file".into(),
             Dialog::Rename { old, .. } => format!("Rename \u{201c}{old}\u{201d}"),

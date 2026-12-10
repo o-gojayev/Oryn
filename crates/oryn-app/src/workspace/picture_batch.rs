@@ -164,10 +164,8 @@ impl Workspace {
     }
 
     fn change_pictures(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut PictureForm)) {
-        if let Some(Dialog::Pictures(form)) = &mut self.dialog {
-            change(form);
-            cx.notify();
-        }
+        form_of(&mut self.dialog).map(change);
+        cx.notify();
     }
 
     pub(super) fn picture_fields(
@@ -269,5 +267,30 @@ impl Workspace {
             ))
             .child(row("Privacy", vec![strip]))
             .child(row("Save to", places))
+    }
+}
+
+fn form_of(dialog: &mut Option<Dialog>) -> Option<&mut PictureForm> {
+    match dialog {
+        Some(Dialog::Pictures(form)) => Some(form),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Dialog, Options, PictureForm, form_of};
+
+    #[test]
+    fn only_the_pictures_dialog_has_a_form() {
+        assert!(form_of(&mut None).is_none());
+        assert!(form_of(&mut Some(Dialog::GoTo)).is_none());
+        let form = PictureForm {
+            sources: Vec::new(),
+            other: None,
+            opts: Options::default(),
+            to_other: false,
+        };
+        assert!(form_of(&mut Some(Dialog::Pictures(form))).is_some());
     }
 }

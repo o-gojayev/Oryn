@@ -27,6 +27,7 @@ const MAX_ALLOC: u64 = 512 * 1024 * 1024;
 const MAX_WORKERS: usize = 8;
 const MEMORY: u64 = 2 * 1024 * 1024 * 1024;
 const WORKING_COPIES: u64 = 3;
+const WRITES: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 const READS: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 const SIZE_HINT: &str = "Type the largest size like 1920 or 1920x1080, or leave it empty.";
 pub const QUALITIES: [u8; 4] = [60, 75, 85, 95];
@@ -117,7 +118,7 @@ pub fn target_of(src: &Path, dir: Option<&Path>, format: Option<Format>) -> Path
     let format = format.unwrap_or_else(|| Format::of(src));
     let dir = dir.or_else(|| src.parent()).unwrap_or(Path::new(""));
     let stem = src.file_stem().unwrap_or_default();
-    let keeps_ext = format == Format::of(src) && READS[..4].contains(&ext_of(src).as_str());
+    let keeps_ext = format == Format::of(src) && WRITES.contains(&ext_of(src).as_str());
     let mut name = stem.to_owned();
     name.push(".");
     match src.extension().filter(|_| keeps_ext) {
@@ -152,15 +153,17 @@ struct Plan {
 
 fn plans(sources: &[PathBuf], dir: Option<&Path>, format: Option<Format>) -> Vec<Plan> {
     let mut claimed = HashSet::new();
+    let originals: HashSet<&PathBuf> = sources.iter().collect();
     sources
         .iter()
         .map(|src| {
             let mut target = target_of(src, dir, format);
-            if claimed.contains(&target) {
+            let anothers = target != *src && originals.contains(&target);
+            if anothers || claimed.contains(&target) {
                 let parent = target.parent().unwrap_or(Path::new("")).to_path_buf();
                 let free = numbered_name(&name_of(&target), false, |n| {
                     let p = parent.join(n);
-                    claimed.contains(&p) || p.symlink_metadata().is_ok()
+                    claimed.contains(&p) || originals.contains(&p) || p.symlink_metadata().is_ok()
                 });
                 target = parent.join(free);
             }
@@ -428,7 +431,6 @@ fn too_big() -> io::Error {
 fn unreadable(e: ImageError) -> io::Error {
     match e {
         ImageError::Limits(_) => too_big(),
-        ImageError::IoError(e) => e,
         e => io::Error::new(
             ErrorKind::InvalidData,
             format!("It isn't a picture Oryn can read: {e}"),
@@ -470,10 +472,7 @@ fn encode(
         ),
         Format::WebP => with_metadata(WebPEncoder::new_lossless(&mut out), pixels, icc, exif),
     };
-    written.map_err(|e| match e {
-        ImageError::IoError(e) => e,
-        e => io::Error::other(format!("Couldn't write it as {}: {e}", format.label())),
-    })?;
+    written.map_err(io::Error::other)?;
     out.into_inner().map_err(|e| e.into_error())?.sync_all()
 }
 
@@ -484,10 +483,14 @@ fn with_metadata(
     exif: Option<Vec<u8>>,
 ) -> image::ImageResult<()> {
     if let Some(icc) = icc {
-        let _ = encoder.set_icc_profile(icc);
+        encoder
+            .set_icc_profile(icc)
+            .map_err(ImageError::Unsupported)?;
     }
     if let Some(exif) = exif {
-        let _ = encoder.set_exif_metadata(exif);
+        encoder
+            .set_exif_metadata(exif)
+            .map_err(ImageError::Unsupported)?;
     }
     pixels.write_with_encoder(encoder)
 }
@@ -922,6 +925,23 @@ mod tests {
         let o = opts(None, Some(Format::WebP), true);
         go(&paths, Some(&out), o, OverwritePolicy::Overwrite);
         assert_eq!(names(&out), ["a (2).webp", "a.webp"]);
+    }
+
+    #[test]
+    fn replace_never_writes_over_another_picture_of_the_batch() {
+        let first = photo(8, 8, 1);
+        let (tmp, paths) = dir_with(&[("a.jpg", first.clone()), ("a.webp", vec![])]);
+        image::open(&paths[0])
+            .unwrap()
+            .save_with_format(&paths[1], image::ImageFormat::WebP)
+            .unwrap();
+        let o = opts(None, Some(Format::WebP), true);
+        let report = go(&paths, None, o, OverwritePolicy::Overwrite);
+        assert_eq!(report.done, 2);
+        assert_eq!(names(tmp.path()), ["a (2).webp", "a.jpg", "a.webp"]);
+        assert_eq!(fs::read(&paths[0]).unwrap(), first);
+        assert_eq!(opened(&paths[1]).width(), 8);
+        assert_ne!(fs::metadata(&paths[1]).unwrap().len(), 0);
     }
 
     #[test]

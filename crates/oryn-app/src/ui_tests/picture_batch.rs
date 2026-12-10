@@ -47,6 +47,49 @@ fn a_picture_is_resized_into_the_other_pane_and_the_original_stays(cx: &mut Test
     assert_eq!(listing(&b), ["photo.jpg"]);
     assert_eq!(size_of(&b.join("photo.jpg")), (100, 50));
     assert_eq!(std::fs::read(a.join("photo.jpg")).unwrap(), original);
+
+    ask(cx, window, &ws, "photo.jpg");
+    convert(cx, window);
+    assert_eq!(dialog_kind_of(cx, &ws), Some("picture-clash"));
+    assert_eq!(
+        cx.update(|cx| ws.read(cx).dialog_subtitle()),
+        "photo.jpg is already there."
+    );
+    click(cx, window, "dialog-Keep Both");
+    cx.run_until_parked();
+    assert_eq!(listing(&b), ["photo (2).jpg", "photo.jpg"]);
+}
+
+#[gpui_kit::test]
+fn nothing_selected_or_inside_an_archive_is_refused(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    make_zip(&a.join("bundle.zip"));
+    let (window, ws) = open(cx, &b, &a);
+    send(cx, window, crate::actions::ConvertPictures);
+    assert_eq!(
+        notice_of(cx, &ws, 0).as_deref(),
+        Some("Select a file or folder first.")
+    );
+    std::fs::write(b.join("photo.jpg"), photo(8, 8, 1)).unwrap();
+    send(cx, window, crate::actions::SwitchPane);
+    double_click(cx, window, "row-bundle.zip");
+    cursor_in(cx, &ws, 1, "top.txt");
+    send(cx, window, crate::actions::ConvertPictures);
+    assert!(
+        notice_of(cx, &ws, 1)
+            .unwrap()
+            .starts_with("This is inside an archive")
+    );
+
+    send(cx, window, crate::actions::SwitchPane);
+    send(cx, window, crate::actions::RefreshPanes);
+    cx.run_until_parked();
+    ask(cx, window, &ws, "photo.jpg");
+    assert!(!on_screen(cx, window, "picture-other"));
+    click(cx, window, "picture-format-png");
+    convert(cx, window);
+    assert_eq!(listing(&b), ["photo.jpg", "photo.png"]);
 }
 
 #[gpui_kit::test]
