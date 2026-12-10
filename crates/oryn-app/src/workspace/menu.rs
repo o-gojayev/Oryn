@@ -223,6 +223,7 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
                     "",
                     CompressZipWithPassword,
                 ),
+                item("file-archive", "Compress As\u{2026}", "", CompressAs),
                 item("file-lock", "Encrypt\u{2026}", "", EncryptFiles),
             ]);
             if m.sealed {

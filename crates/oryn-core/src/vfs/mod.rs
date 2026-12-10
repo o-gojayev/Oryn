@@ -1,8 +1,10 @@
 mod router;
 pub mod types;
 mod providers {
+    pub mod listing;
     pub mod local;
     pub mod remote;
+    pub mod sevenz;
     pub mod tar;
     pub mod zip;
 }

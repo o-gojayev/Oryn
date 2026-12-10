@@ -14,7 +14,7 @@
 
 ## File operations
 
-- Enter or double-click opens a file in its default app. Archives (`.zip`, `.tar`, `.tar.gz`) open like folders; you can preview, open and copy out the files inside.
+- Enter or double-click opens a file in its default app. Archives (`.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, `.tar.zst`) open like folders; you can preview, open and copy out the files inside.
 - Cut, Copy and Paste (Ctrl+X, Ctrl+C, Ctrl+V), Swap Panes (Ctrl+U), Open in Terminal, and Properties (Alt+Enter).
 - Change Permissions in Properties on macOS and Linux: read, write and execute for owner, group and others, with the octal value, and Apply to the contents for a folder (folders get the permissions, files never gain execute, links are skipped). It runs in the background, can be cancelled and lists items it could not change. Setuid, setgid and sticky are kept. On Windows, Change Attributes sets Read-only and Hidden.
 - Copy or move to the other pane (F5, F6), drag and drop between panes and onto folders, duplicate, rename, new file and new folder.
@@ -24,7 +24,7 @@
 - An optional speed limit (Settings, Copy and move: 10, 50 or 100 MB/s) for copies and moves between folders on this computer. Server transfers are not limited.
 - Move to Trash or delete permanently, with an optional confirmation.
 - Batch rename with a live preview.
-- Compress a selection to ZIP, and extract `.zip`, `.tar` and `.tar.gz` archives into a new folder.
+- Compress a selection to ZIP, or use Compress As… to pick ZIP, TAR.GZ, TAR.XZ or TAR.ZST and Fast, Normal or Smallest compression. Extract `.zip`, `.7z`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` and `.tar.zst` archives into a new folder. An extract stays inside that folder, refuses archives that unpack to far more than their size, and removes the folder when it fails or is cancelled.
 - Resize and Convert Pictures: fit PNG, JPEG, WebP, GIF and BMP pictures into a largest size, convert to PNG, JPEG (with a quality) or lossless WebP, and remove location and camera data. New files go to the other pane or next to the originals, which are never replaced unless you pick Replace.
 - Split a file into parts of 10 MB, 100 MB, 700 MB, 4 GB minus 1 byte (FAT32) or any size you type, with a `.sha256` file that `sha256sum -c` accepts. Join Files on the `.001` part puts them back together, checks the result against that file and asks before it replaces a file of the same name.
 - Compress with Password… locks a ZIP with AES-256 (the default) or ZipCrypto. A password-protected ZIP, from Oryn or another app, asks for its password once when you open, preview, copy out or extract it. A file locked with another password asks for that one by name and the stopped extract or copy runs again. Oryn keeps the passwords in memory only while the archive is open, never saves them, and deletes the files it unpacked to open or preview when you leave the archive.

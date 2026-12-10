@@ -1,6 +1,7 @@
 pub type ServiceResult<T> = anyhow::Result<T>;
 
 pub mod age_lock;
+pub mod archive_format;
 pub mod fs_archive;
 pub mod fs_config;
 pub mod fs_delete;

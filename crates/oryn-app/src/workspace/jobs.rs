@@ -23,8 +23,10 @@ use oryn_core::undo::{Change, Journal};
 use super::Workspace;
 use super::dialog::{Dialog, Unlocked};
 use super::extras::SERVER_FOLDER_NO_CHANGES;
+use super::pack::PACK_CHOICES;
 use crate::actions::*;
 use crate::theme::{Palette, black_alpha};
+use oryn_core::services::archive_format::Packing;
 
 const SERVER_BETWEEN_COPY: &str = "Copying between server folders is not supported yet.";
 const SERVER_ARCHIVE_UPLOAD: &str = "Extract the files first to copy them to a server.";
@@ -1192,6 +1194,46 @@ impl Workspace {
         self.open_dialog(dialog, "", window, cx);
     }
 
+    pub(super) fn compress_as(
+        &mut self,
+        _: &CompressAs,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.read_only(cx) {
+            return;
+        }
+        let Some(sources) = self.sources(cx) else {
+            return;
+        };
+        let dir = self.active_pane().read(cx).op_dir();
+        let dialog = Dialog::Compress {
+            sources,
+            dir,
+            packing: Packing::default(),
+            focus: (0..PACK_CHOICES).map(|_| cx.focus_handle()).collect(),
+        };
+        self.open_dialog(dialog, "", window, cx);
+    }
+
+    pub(super) fn compress_packed(
+        &mut self,
+        sources: Vec<PathBuf>,
+        dir: PathBuf,
+        packing: Packing,
+        cx: &mut Context<Self>,
+    ) {
+        let target = target_of(Some(&dir), &sources);
+        self.run_job(
+            BatchKind::Compress.verb().into(),
+            BatchKind::Compress,
+            OverwritePolicy::Skip,
+            target,
+            move |p| batch::compress_as(&sources, Some(&dir), packing, p),
+            cx,
+        );
+    }
+
     pub(super) fn compress_locked(
         &mut self,
         sources: Vec<PathBuf>,
@@ -1227,7 +1269,11 @@ impl Workspace {
             .filter(|s| batch::is_archive(s))
             .collect();
         if archives.is_empty() {
-            self.notify_active("Select a .zip, .tar or .tar.gz archive first.".into(), cx);
+            self.notify_active(
+                "Select a .zip, .7z, .tar, .tar.gz, .tar.bz2, .tar.xz or .tar.zst archive first."
+                    .into(),
+                cx,
+            );
             return;
         }
         let dir = self.active_pane().read(cx).op_dir();

@@ -124,6 +124,19 @@ impl SafeRoot {
         result
     }
 
+    pub fn passes_a_link(&self, rel: &Path) -> bool {
+        rel.ancestors()
+            .skip(1)
+            .filter(|up| !up.as_os_str().is_empty())
+            .any(|up| self.is_link(up))
+    }
+
+    pub fn is_link(&self, rel: &Path) -> bool {
+        self.dir
+            .symlink_metadata(rel)
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    }
+
     fn free_part(&self, safe: &Path, name: &std::ffi::OsStr) -> PathBuf {
         let taken = |work: &str| self.dir.symlink_metadata(safe.with_file_name(work)).is_ok();
         safe.with_file_name(free_work_name(&name.to_string_lossy(), "oryn-part", taken))
