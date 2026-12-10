@@ -4,6 +4,7 @@ use crate::scale::px;
 
 use super::Workspace;
 use super::dialog::Unlocked;
+use super::seal::Unsealed;
 use crate::actions::*;
 use crate::quick_view::{QuickEvent, QuickView};
 use crate::theme::black_alpha;
@@ -34,6 +35,11 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if oryn_core::services::age_lock::is_sealed(&source) && !oryn_core::vfs::is_virtual(&source)
+        {
+            let dir = source.parent().unwrap_or(&source).to_path_buf();
+            return self.ask_key(vec![source], dir, Unsealed::Preview, window, cx);
+        }
         let path = match crate::pane::materialize(&source) {
             Ok(path) => path,
             Err(err) => {
@@ -43,6 +49,15 @@ impl Workspace {
                 return;
             }
         };
+        self.show_quick(path, window, cx);
+    }
+
+    pub(super) fn show_quick(
+        &mut self,
+        path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some((view, _)) = &self.quick {
             let focus = view.update(cx, |v, cx| {
                 v.load(path, cx);
