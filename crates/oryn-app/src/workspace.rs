@@ -52,6 +52,7 @@ mod title_bar;
 mod tool_sheet;
 mod trash_bin;
 mod updates;
+pub(crate) mod user_commands;
 mod watch;
 
 #[cfg(test)]
@@ -124,8 +125,13 @@ pub struct Workspace {
     settings_section: oryn_core::settings_sections::Section,
     settings_search: Option<Entity<InputState>>,
     settings_rows: Vec<FocusHandle>,
-    key_recording: Option<usize>,
+    key_recording: Option<String>,
     key_intercept: Option<Subscription>,
+    commands: oryn_core::user_commands::UserCommands,
+    commands_locked: Option<String>,
+    command_edit: Option<user_commands::CommandEdit>,
+    running: Vec<(u64, oryn_core::user_commands::Running)>,
+    next_run: u64,
     tool: Option<tool_sheet::ToolHost>,
     quick: Option<(Entity<crate::quick_view::QuickView>, Subscription)>,
     placeholder_for: SharedString,
@@ -323,6 +329,15 @@ impl Workspace {
                 }
             });
         }
+        let (commands, commands_locked) = match oryn_core::user_commands::UserCommands::load() {
+            Ok(commands) => (commands, None),
+            Err(text) => {
+                l.update(cx, |p, _| p.report_after_load(text.clone()));
+                let kept =
+                    oryn_core::user_commands::UserCommands::path().is_some_and(|p| p.exists());
+                (Default::default(), kept.then_some(text))
+            }
+        };
         let search = cx.new(|cx| InputState::new(window, cx));
         cx.subscribe_in(
             &search,
@@ -441,6 +456,11 @@ impl Workspace {
             settings_rows: Vec::new(),
             key_recording: None,
             key_intercept: None,
+            commands,
+            commands_locked,
+            command_edit: None,
+            running: Vec::new(),
+            next_run: 0,
             tool: None,
             quick: None,
             placeholder_for: SharedString::default(),
@@ -2597,6 +2617,8 @@ impl Workspace {
             .on_action(cx.listener(Self::go_back_to))
             .on_action(cx.listener(Self::go_forward_to))
             .on_action(cx.listener(Self::clear_folder_history))
+            .on_action(cx.listener(Self::run_command))
+            .on_action(cx.listener(Self::stop_command))
             .flex()
             .size_full()
             .bg(p.bg)

@@ -4,6 +4,7 @@ use gpui_kit::*;
 use super::super::Workspace;
 use super::super::dialog::Dialog;
 use super::super::palette::COMMANDS;
+use super::super::user_commands::{RUN_ICON, run_label};
 use super::Control;
 use crate::icons::icon;
 use crate::keys;
@@ -22,8 +23,20 @@ impl Workspace {
         }));
     }
 
+    fn shortcut_targets(&self) -> Vec<(&'static str, String, String)> {
+        let user = self.commands.list.iter().map(|c| {
+            let key = keys::run_key(&c.name);
+            (RUN_ICON, run_label(&c.name), key)
+        });
+        COMMANDS
+            .iter()
+            .map(|&(icon, label, _, make)| (icon, label.to_string(), make().name().to_string()))
+            .chain(user)
+            .collect()
+    }
+
     fn record_key(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.key_recording.take() else {
+        let Some(key) = self.key_recording.take() else {
             return;
         };
         cx.stop_propagation();
@@ -32,15 +45,15 @@ impl Workspace {
             return;
         }
         let stroke = keys::stroke(k);
-        let name = (COMMANDS[ix].3)().name();
-        let other = COMMANDS.iter().position(|c| {
-            let other = (c.3)().name();
-            other != name && keys::strokes(other, cx).contains(&stroke)
-        });
+        let other = self
+            .shortcut_targets()
+            .into_iter()
+            .map(|(_, _, other)| other)
+            .find(|other| *other != key && keys::strokes(other, cx).contains(&stroke));
         match other {
             Some(other) => self.open_dialog(
                 Dialog::KeyClash {
-                    command: ix,
+                    command: key,
                     other,
                     stroke,
                 },
@@ -49,29 +62,33 @@ impl Workspace {
                 cx,
             ),
             None => keys::change(cx, |s| {
-                s.insert(name.into(), vec![stroke]);
+                s.insert(key, vec![stroke]);
             }),
         }
     }
 
     pub(in crate::workspace) fn replace_key(
         &mut self,
-        command: usize,
-        other: usize,
+        command: String,
+        other: String,
         stroke: String,
         cx: &mut Context<Self>,
     ) {
-        let other = (COMMANDS[other].3)().name();
-        let mut rest = keys::strokes(other, cx);
+        let mut rest = keys::strokes(&other, cx);
         rest.retain(|s| *s != stroke);
         keys::change(cx, |s| {
-            s.insert(other.into(), rest);
-            s.insert((COMMANDS[command].3)().name().into(), vec![stroke]);
+            s.insert(other, rest);
+            s.insert(command, vec![stroke]);
         });
     }
 }
 
-fn button(p: &Palette, id: impl Into<ElementId>, sel: String, label: String) -> Stateful<Div> {
+pub(super) fn button(
+    p: &Palette,
+    id: impl Into<ElementId>,
+    sel: String,
+    label: String,
+) -> Stateful<Div> {
     div()
         .id(id)
         .debug_selector(move || sel)
@@ -132,14 +149,13 @@ pub(super) fn shortcut_controls(
         .into_any_element();
     let mut controls = vec![Control {
         section: Section::Keyboard,
-        title: "Reset all shortcuts",
+        title: "Reset all shortcuts".into(),
         words: WORDS,
         el: reset_all,
     }];
-    for (ix, (name, label, _, make)) in COMMANDS.iter().enumerate() {
-        let action = make().name();
-        let strokes = keys::strokes(action, cx);
-        let text = if ws.key_recording == Some(ix) {
+    for (ix, (name, label, action)) in ws.shortcut_targets().into_iter().enumerate() {
+        let strokes = keys::strokes(&action, cx);
+        let text = if ws.key_recording.as_ref() == Some(&action) {
             "Press keys\u{2026}".to_string()
         } else if strokes.is_empty() {
             "None".to_string()
@@ -161,9 +177,10 @@ pub(super) fn shortcut_controls(
                     .min_w_0()
                     .text_size(px(13.0))
                     .text_color(p.text_strong)
-                    .child(*label),
+                    .child(label.clone()),
             )
-            .when(keys::is_custom(action, cx), |d| {
+            .when(keys::is_custom(&action, cx), |d| {
+                let reset = action.clone();
                 d.child(
                     button(
                         p,
@@ -173,7 +190,7 @@ pub(super) fn shortcut_controls(
                     )
                     .on_click(cx.listener(move |_, _, _, cx| {
                         keys::change(cx, |s| {
-                            s.remove(action);
+                            s.remove(&reset);
                         })
                     })),
                 )
@@ -181,7 +198,7 @@ pub(super) fn shortcut_controls(
             .child(
                 button(p, ("keys", ix), format!("keys-{action}"), text).on_click(cx.listener(
                     move |this, _, _, cx| {
-                        this.key_recording = Some(ix);
+                        this.key_recording = Some(action.clone());
                         cx.notify();
                     },
                 )),
@@ -189,7 +206,7 @@ pub(super) fn shortcut_controls(
             .into_any_element();
         controls.push(Control {
             section: Section::Keyboard,
-            title: label,
+            title: label.into(),
             words: WORDS,
             el,
         });
