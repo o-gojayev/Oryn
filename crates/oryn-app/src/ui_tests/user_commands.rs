@@ -1,8 +1,53 @@
 use super::*;
-use crate::actions::{MarkAll, OpenPalette, OpenSettings, RunCommand, sec};
+use crate::actions::{MarkAll, OpenPalette, OpenSettings, RunCommand, StopCommand, sec};
+use crate::workspace::user_commands::POLL;
 use oryn_core::user_commands::{UserCommand, UserCommands};
 
 const MARKER: &str = "oryn-test-args";
+const SLEEP: &str = "oryn-test-sleep";
+
+#[test]
+fn sleep_for_tests() {
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(at) = args.iter().position(|a| a == SLEEP) {
+        std::thread::sleep(Duration::from_secs(args[at + 1].parse().unwrap()));
+    }
+}
+
+fn sleep_command(name: &str, seconds: &str) -> UserCommand {
+    let test = module_path!().split_once("::").unwrap().1;
+    UserCommand {
+        name: name.into(),
+        program: std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+        args: vec![
+            "--exact".into(),
+            format!("{test}::sleep_for_tests"),
+            "--".into(),
+            SLEEP.into(),
+            seconds.into(),
+        ],
+    }
+}
+
+fn running(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    cx.update(|cx| ws.read(cx).running_commands())
+}
+
+fn settle(cx: &mut TestAppContext, ws: &Entity<Workspace>) {
+    let begun = std::time::Instant::now();
+    loop {
+        cx.executor().advance_clock(POLL);
+        cx.run_until_parked();
+        if running(cx, ws).is_empty() {
+            return;
+        }
+        assert!(begun.elapsed() < Duration::from_secs(60), "still running");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 const BLOCKED: &str = "Commands can't run inside an archive or on a server.";
 
 #[test]
@@ -128,9 +173,7 @@ fn hostile_names() -> Vec<&'static str> {
         "100%d %s.txt",
         "-rf",
     ];
-    if cfg!(unix) {
-        names.push("say \"hi\".txt");
-    }
+    names.extend(cfg!(unix).then_some("say \"hi\".txt"));
     names
 }
 
@@ -160,6 +203,7 @@ fn a_command_added_in_settings_gets_each_selected_name_as_one_argument(cx: &mut 
     let keys = cx.update(|cx| ws.read(cx).palette_keys(cx));
     assert_eq!(keys[0], ("Run: Show args".to_string(), String::new()));
     press(cx, window, "enter");
+    settle(cx, &ws);
 
     let mut got = seen(&out);
     assert!(same_folder(&got.remove(0), &a));
@@ -177,6 +221,10 @@ fn a_command_added_in_settings_gets_each_selected_name_as_one_argument(cx: &mut 
     assert_eq!(got, want);
     assert!(!a.join("pwned").exists());
     assert_eq!(notice(cx, &ws), None);
+
+    commands_page(cx, window);
+    click(cx, window, "command-remove-Show args");
+    assert_eq!(saved(), []);
 }
 
 #[cfg(unix)]
@@ -218,6 +266,7 @@ fn a_failing_command_shows_the_end_of_its_error_output(cx: &mut TestAppContext) 
     .unwrap();
     let (window, ws) = open(cx, &a, &b);
     press(cx, window, "f12");
+    settle(cx, &ws);
     assert_eq!(
         status(cx, &ws),
         "\u{201c}Fail\u{201d} ended with error 4: first / last line"
@@ -264,6 +313,7 @@ fn a_command_shortcut_follows_a_rename_and_goes_with_a_removal(cx: &mut TestAppC
 
     cursor_to(cx, &ws, "notes.txt");
     press(cx, window, "f12");
+    settle(cx, &ws);
     let got = seen(&out);
     assert!(same_folder(&got[0], &a));
     let dir = pane_path(cx, &ws, 0);
@@ -286,6 +336,7 @@ fn a_command_shortcut_follows_a_rename_and_goes_with_a_removal(cx: &mut TestAppC
     assert!(overlays(cx, &ws).is_empty());
     std::fs::remove_file(&out).unwrap();
     press(cx, window, "f12");
+    settle(cx, &ws);
     assert!(out.exists());
 
     commands_page(cx, window);
@@ -297,6 +348,7 @@ fn a_command_shortcut_follows_a_rename_and_goes_with_a_removal(cx: &mut TestAppC
     std::fs::remove_file(&out).unwrap();
     press(cx, window, "f12");
     send(cx, window, RunCommand("Args two".into()));
+    settle(cx, &ws);
     assert!(!out.exists());
     assert_eq!(notice(cx, &ws), None);
 }
@@ -365,4 +417,166 @@ fn a_broken_commands_file_is_set_aside_with_a_message(cx: &mut TestAppContext) {
     );
     assert!(data_dir().join("commands.json.bad").exists());
     assert!(!data_dir().join("commands.json").exists());
+}
+
+#[gpui_kit::test]
+fn a_running_command_can_be_stopped_from_the_palette(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    save(vec![
+        sleep_command("Wait", "120"),
+        sleep_command("Other", "120"),
+        sleep_command("Quick", "0"),
+    ]);
+    let (window, ws) = open(cx, &a, &b);
+    palette(cx, window, "Stop: Wait");
+    let labels = cx.update(|cx| ws.read(cx).palette_matches(cx));
+    assert!(!labels.iter().any(|l| l.starts_with("Stop:")), "{labels:?}");
+    press(cx, window, "escape");
+
+    send(cx, window, RunCommand("Wait".into()));
+    send(cx, window, RunCommand("Other".into()));
+    send(cx, window, RunCommand("Wait".into()));
+    send(cx, window, RunCommand("Quick".into()));
+    let names = running(cx, &ws);
+    assert!(
+        names.starts_with(&["Wait".into(), "Other".into(), "Wait".into()]),
+        "{names:?}"
+    );
+
+    palette(cx, window, "Stop: Wait");
+    let keys = cx.update(|cx| ws.read(cx).palette_keys(cx));
+    assert_eq!(keys[0], ("Stop: Wait (1)".to_string(), String::new()));
+    assert_eq!(keys[1].0, "Stop: Wait (2)");
+    press(cx, window, "down");
+    frame(cx, window);
+    press(cx, window, "enter");
+    until(cx, &ws, |names| {
+        names.iter().filter(|n| *n == "Wait").count() == 1
+    });
+    assert_eq!(status(cx, &ws), "Stopped \u{201c}Wait\u{201d}.");
+    palette(cx, window, "Stop: Wait");
+    let labels = cx.update(|cx| ws.read(cx).palette_matches(cx));
+    assert_eq!(labels[0], "Stop: Wait");
+    frame(cx, window);
+    press(cx, window, "enter");
+    until(cx, &ws, |names| !names.contains(&"Wait".to_string()));
+    assert!(running(cx, &ws).contains(&"Other".to_string()));
+    assert_eq!(status(cx, &ws), "Stopped \u{201c}Wait\u{201d}.");
+
+    let other = cx.update(|cx| ws.read(cx).running_ids())[0];
+    send(cx, window, StopCommand(other));
+    settle(cx, &ws);
+    assert_eq!(status(cx, &ws), "Stopped \u{201c}Other\u{201d}.");
+}
+
+fn until(cx: &mut TestAppContext, ws: &Entity<Workspace>, done: impl Fn(&[String]) -> bool) {
+    let begun = std::time::Instant::now();
+    while !done(&running(cx, ws)) {
+        assert!(begun.elapsed() < Duration::from_secs(60), "timed out");
+        cx.executor().advance_clock(POLL);
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[gpui_kit::test]
+fn a_stop_row_that_ends_while_the_palette_is_open_stops_nothing_else(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    save(vec![
+        sleep_command("First", "120"),
+        sleep_command("Second", "120"),
+    ]);
+    let (window, ws) = open(cx, &a, &b);
+    palette(cx, window, "Stop:");
+    send(cx, window, RunCommand("First".into()));
+    let labels = cx.update(|cx| ws.read(cx).palette_matches(cx));
+    assert!(!labels.iter().any(|l| l.starts_with("Stop:")), "{labels:?}");
+    press(cx, window, "escape");
+    send(cx, window, RunCommand("Second".into()));
+    let ids = cx.update(|cx| ws.read(cx).running_ids());
+
+    palette(cx, window, "Stop:");
+    let labels = cx.update(|cx| ws.read(cx).palette_matches(cx));
+    assert_eq!(labels[..2], ["Stop: First", "Stop: Second"]);
+    send(cx, window, StopCommand(ids[0]));
+    until(cx, &ws, |names| names == ["Second"]);
+    assert_eq!(status(cx, &ws), "Stopped \u{201c}First\u{201d}.");
+    let labels = cx.update(|cx| ws.read(cx).palette_matches(cx));
+    assert_eq!(labels[..2], ["Stop: First", "Stop: Second"]);
+
+    press(cx, window, "enter");
+    cx.executor().advance_clock(POLL * 3);
+    cx.run_until_parked();
+    assert_eq!(running(cx, &ws), ["Second"]);
+    assert!(overlays(cx, &ws).is_empty());
+
+    send(cx, window, StopCommand(ids[1]));
+    settle(cx, &ws);
+    assert_eq!(status(cx, &ws), "Stopped \u{201c}Second\u{201d}.");
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_commands_file_others_can_change_is_not_loaded(cx: &mut TestAppContext) {
+    use std::os::unix::fs::PermissionsExt;
+    let _serial = serial();
+    let file = data_dir().join("commands.json");
+    save(vec![sleep_command("Wait", "0")]);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    assert_eq!(
+        status(cx, &ws),
+        "commands.json or its folder can be changed by other users, so your commands were not loaded. Make them writable only by you."
+    );
+    assert!(file.exists());
+    palette(cx, window, "Run: Wait");
+    let labels = cx.update(|cx| ws.read(cx).palette_matches(cx));
+    assert!(!labels.iter().any(|l| l.starts_with("Run:")), "{labels:?}");
+    press(cx, window, "escape");
+
+    let before = std::fs::read(&file).unwrap();
+    commands_page(cx, window);
+    click(cx, window, "commands-add");
+    type_into(cx, window, "command-name", "New");
+    type_into(cx, window, "command-line", "echo %s");
+    click(cx, window, "command-save");
+    let error = cx.update(|cx| ws.read(cx).command_error()).unwrap();
+    assert!(error.starts_with("commands.json or its folder"), "{error}");
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+}
+
+#[gpui_kit::test]
+fn a_command_that_cannot_be_saved_says_so_and_keeps_the_old_list(cx: &mut TestAppContext) {
+    let _serial = serial();
+    save(vec![sleep_command("Wait", "0")]);
+    let blocker = data_dir().join("commands.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    commands_page(cx, window);
+    click(cx, window, "command-remove-Wait");
+    let text = status(cx, &ws);
+    assert!(
+        text.starts_with("Your commands could not be saved: "),
+        "{text}"
+    );
+    assert!(shown(cx, window, "command-edit-Wait"));
+
+    click(cx, window, "commands-add");
+    type_into(cx, window, "command-name", "New");
+    type_into(cx, window, "command-line", "echo %s");
+    click(cx, window, "command-save");
+    let error = cx.update(|cx| ws.read(cx).command_error()).unwrap();
+    assert!(
+        error.starts_with("Your commands could not be saved: "),
+        "{error}"
+    );
+    assert!(shown(cx, window, "command-name"));
+    std::fs::remove_dir(&blocker).unwrap();
+    assert_eq!(saved(), [sleep_command("Wait", "0")]);
+    click(cx, window, "command-save");
+    assert_eq!(saved().len(), 2);
 }

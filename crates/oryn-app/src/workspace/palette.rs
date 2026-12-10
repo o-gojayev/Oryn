@@ -12,16 +12,24 @@ use oryn_core::ui::arrange::fuzzy_score;
 use super::Workspace;
 use super::dialog::virtual_dir;
 use super::history_list::HistoryList;
-use super::user_commands::{RUN_ICON, run_label};
+use super::user_commands::{RUN_ICON, STOP_ICON, run_label, stop_label};
 use crate::actions::*;
 use crate::icons::icon;
 use crate::theme::{Palette, black_alpha};
 
 type Make = fn() -> Box<dyn Action>;
 
+#[derive(Clone)]
+enum Hit {
+    Builtin(usize),
+    Run(String),
+    Stop(u64, String),
+}
+
 pub struct CommandPalette {
     input: Entity<InputState>,
     selected: usize,
+    hits: Option<(String, Vec<Hit>)>,
     focus: FocusHandle,
     jump: Option<Vec<PathBuf>>,
     history: Option<HistoryList>,
@@ -353,6 +361,7 @@ impl Workspace {
                         p.selected = 0;
                     }
                     this.refresh_jump(cx);
+                    this.refresh_hits(cx);
                     cx.notify();
                 }
                 InputEvent::PressEnter { .. } => this.run_palette(window, cx),
@@ -367,11 +376,13 @@ impl Workspace {
         self.palette = Some(CommandPalette {
             input,
             selected: 0,
+            hits: None,
             focus: cx.focus_handle(),
             jump: jump.then(Vec::new),
             history,
         });
         self.refresh_jump(cx);
+        self.refresh_hits(cx);
         cx.notify();
     }
 
@@ -394,27 +405,45 @@ impl Workspace {
         cx.notify();
     }
 
-    fn matches(&self, cx: &App) -> Vec<usize> {
+    fn refresh_hits(&mut self, cx: &App) {
+        let hits = self.matches(cx);
+        if let Some(p) = &mut self.palette {
+            p.hits = Some((p.input.read(cx).value().to_string(), hits));
+        }
+    }
+
+    fn matches(&self, cx: &App) -> Vec<Hit> {
         let Some(p) = &self.palette else {
             return Vec::new();
         };
         let query = p.input.read(cx).value().to_string();
-        let user: Vec<String> = self
-            .commands
-            .list
-            .iter()
-            .map(|c| run_label(&c.name))
+        if let Some((built, hits)) = &p.hits
+            && *built == query
+        {
+            return hits.clone();
+        }
+        let all: Vec<(Hit, String)> = (0..COMMANDS.len())
+            .map(|i| (Hit::Builtin(i), COMMANDS[i].1.to_string()))
+            .chain(
+                self.commands
+                    .list
+                    .iter()
+                    .map(|c| (Hit::Run(c.name.clone()), run_label(&c.name))),
+            )
+            .chain(
+                self.running_rows()
+                    .into_iter()
+                    .map(|(id, name)| (Hit::Stop(id, name.clone()), stop_label(&name))),
+            )
             .collect();
-        let mut hits: Vec<(i64, usize)> = COMMANDS
+        let mut scored: Vec<(i64, usize)> = all
             .iter()
-            .map(|c| c.1)
-            .chain(user.iter().map(String::as_str))
             .enumerate()
-            .map(|(i, label)| (fuzzy_score(label, &query), i))
+            .map(|(i, (_, label))| (fuzzy_score(label, &query), i))
             .filter(|(s, _)| query.is_empty() || *s > 0)
             .collect();
-        hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        hits.into_iter().map(|(_, i)| i).collect()
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, i)| all[i].0.clone()).collect()
     }
 
     fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -443,35 +472,40 @@ impl Workspace {
         self.goto.clone()
     }
 
-    fn palette_row(&self, ix: usize, cx: &App) -> (&'static str, String, String, bool) {
-        let Some(&(icon, label, ..)) = COMMANDS.get(ix) else {
-            let name = &self.commands.list[ix - COMMANDS.len()].name;
-            let keys = crate::keys::hint(&crate::keys::run_key(name), String::new(), cx);
-            let blocked = self.command_blocked(cx);
-            return (
-                RUN_ICON,
-                run_label(name),
-                blocked.map_or(keys, String::from),
-                blocked.is_some(),
-            );
-        };
-        (icon, label.to_string(), command_keys(ix, cx), false)
+    fn palette_row(&self, hit: &Hit, cx: &App) -> (&'static str, String, String, bool) {
+        match hit {
+            Hit::Builtin(ix) => {
+                let (icon, label, ..) = COMMANDS[*ix];
+                (icon, label.to_string(), command_keys(*ix, cx), false)
+            }
+            Hit::Run(name) => {
+                let keys = crate::keys::hint(&crate::keys::run_key(name), String::new(), cx);
+                let blocked = self.command_blocked(cx);
+                (
+                    RUN_ICON,
+                    run_label(name),
+                    blocked.map_or(keys, String::from),
+                    blocked.is_some(),
+                )
+            }
+            Hit::Stop(_, name) => (STOP_ICON, stop_label(name), String::new(), false),
+        }
     }
 
     #[cfg(test)]
     pub fn palette_matches(&self, cx: &App) -> Vec<String> {
         self.matches(cx)
-            .into_iter()
-            .map(|i| self.palette_row(i, cx).1)
+            .iter()
+            .map(|hit| self.palette_row(hit, cx).1)
             .collect()
     }
 
     #[cfg(test)]
     pub fn palette_keys(&self, cx: &App) -> Vec<(String, String)> {
         self.matches(cx)
-            .into_iter()
-            .map(|i| {
-                let (_, label, keys, _) = self.palette_row(i, cx);
+            .iter()
+            .map(|hit| {
+                let (_, label, keys, _) = self.palette_row(hit, cx);
                 (label, keys)
             })
             .collect()
@@ -522,17 +556,14 @@ impl Workspace {
             }
             return;
         }
-        let selected = p.selected;
-        let Some(ix) = self.matches(cx).get(selected).copied() else {
+        let Some(hit) = self.matches(cx).get(p.selected).cloned() else {
             return;
         };
         self.close_palette(window, cx);
-        let action = match COMMANDS.get(ix) {
-            Some(command) => (command.3)(),
-            None => {
-                let name = self.commands.list[ix - COMMANDS.len()].name.clone();
-                Box::new(RunCommand(name))
-            }
+        let action: Box<dyn Action> = match hit {
+            Hit::Builtin(ix) => (COMMANDS[ix].3)(),
+            Hit::Run(name) => Box::new(RunCommand(name)),
+            Hit::Stop(id, _) => Box::new(StopCommand(id)),
         };
         window.dispatch_action(action, cx);
     }
@@ -706,12 +737,12 @@ impl Workspace {
             hits.iter()
                 .take(12)
                 .enumerate()
-                .map(|(row, &ix)| {
-                    let (name, label, keys, blocked) = self.palette_row(ix, cx);
+                .map(|(row, hit)| {
+                    let (name, label, keys, blocked) = self.palette_row(hit, cx);
                     let label = self.command_label(&label);
                     let on = row == pal.selected;
                     div()
-                        .id(("cmd", ix))
+                        .id(("cmd", row))
                         .role(Role::ListBoxOption)
                         .aria_label(label.clone())
                         .aria_selected(on)

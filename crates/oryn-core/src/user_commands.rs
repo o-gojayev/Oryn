@@ -1,20 +1,22 @@
 use std::ffi::{OsStr, OsString};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStderr, Command, Stdio};
+use std::process::{Child, ChildStderr, Command, ExitStatus, Stdio};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::bookmarks::check_name;
-use crate::json_store;
 use crate::tools::launch::split_command;
 
 const NOTHING: &str = "Select a file or folder first.";
 const NO_OTHER: &str = "The other pane is inside an archive or on a server.";
 const BROKEN: &str =
     "Your commands could not be read, so commands.json was kept as commands.json.bad.";
+#[cfg(unix)]
+const OPEN_TO_OTHERS: &str = "commands.json or its folder can be changed by other users, so your commands were not loaded. Make them writable only by you.";
+const UNREADABLE: &str = "Your commands could not be read";
 const TAIL_BYTES: usize = 2048;
 const TAIL_LINES: usize = 3;
 
@@ -81,16 +83,36 @@ fn quote(word: &str) -> String {
     format!("\"{}\"", word.replace('"', "\"'\"'\""))
 }
 
-fn keep_tail(stderr: Option<ChildStderr>) -> mpsc::Receiver<Vec<u8>> {
+#[cfg(unix)]
+fn trusted(file: &std::fs::File, path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let me = unsafe { libc::geteuid() };
+    let safe = |meta: std::io::Result<std::fs::Metadata>, owners: &[u32], mask: u32| {
+        meta.is_ok_and(|m| owners.contains(&m.uid()) && m.mode() & mask == 0)
+    };
+    let dir = std::fs::metadata(path.parent().unwrap_or(Path::new(".")));
+    let plain = file.metadata().is_ok_and(|m| m.is_file());
+    if plain && safe(file.metadata(), &[me], 0o022) && safe(dir, &[me, 0], 0o002) {
+        Ok(())
+    } else {
+        Err(OPEN_TO_OTHERS.into())
+    }
+}
+
+#[cfg(not(unix))]
+fn trusted(_: &std::fs::File, _: &Path) -> Result<(), String> {
+    Ok(())
+}
+
+fn keep_tail(stderr: ChildStderr) -> mpsc::Receiver<Vec<u8>> {
     let (send, done) = mpsc::channel();
     std::thread::spawn(move || {
         let mut tail = Vec::new();
         let mut chunk = [0; 4096];
-        if let Some(mut stderr) = stderr {
-            while let Ok(n @ 1..) = stderr.read(&mut chunk) {
-                tail.extend_from_slice(&chunk[..n]);
-                tail.drain(..tail.len().saturating_sub(TAIL_BYTES));
-            }
+        let mut stderr = stderr;
+        while let Ok(n @ 1..) = stderr.read(&mut chunk) {
+            tail.extend_from_slice(&chunk[..n]);
+            tail.drain(..tail.len().saturating_sub(TAIL_BYTES));
         }
         let _ = send.send(tail);
     });
@@ -145,7 +167,7 @@ impl UserCommand {
         Ok(out)
     }
 
-    pub fn run(&self, at: &Place, wait: Duration) -> Result<(), String> {
+    pub fn start(&self, at: &Place) -> Result<Running, String> {
         let args = self.expand(at)?;
         let mut command = Command::new(&self.program);
         command
@@ -154,6 +176,11 @@ impl UserCommand {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -162,25 +189,92 @@ impl UserCommand {
         let mut child = command
             .spawn()
             .map_err(|e| format!("Could not start \u{201c}{}\u{201d}: {e}", self.program))?;
-        let tail = keep_tail(child.stderr.take());
-        let deadline = Instant::now() + wait;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(10))
-                }
-                _ => {
-                    std::thread::spawn(move || child.wait());
-                    return Ok(());
-                }
-            }
-        };
-        if status.success() {
-            return Ok(());
+        let tail = keep_tail(child.stderr.take().expect("stderr is piped"));
+        Ok(Running {
+            name: self.name.clone(),
+            #[cfg(windows)]
+            job: Job::around(&child),
+            child,
+            tail,
+            status: None,
+            stopped: false,
+        })
+    }
+}
+
+#[cfg(windows)]
+struct Job(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for Job {}
+
+#[cfg(windows)]
+impl Job {
+    fn around(child: &Child) -> Option<Self> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        let job = Self(unsafe { CreateJobObjectW(None, windows::core::PCWSTR::null()) }.ok()?);
+        unsafe { AssignProcessToJobObject(job.0, HANDLE(child.as_raw_handle())) }.ok()?;
+        Some(job)
+    }
+
+    fn end(&self) {
+        let _ = unsafe { windows::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
+pub struct Running {
+    name: String,
+    #[cfg(windows)]
+    job: Option<Job>,
+    child: Child,
+    tail: mpsc::Receiver<Vec<u8>>,
+    status: Option<ExitStatus>,
+    stopped: bool,
+}
+
+impl Running {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn ended(&mut self) -> bool {
+        let found = self.child.try_wait();
+        self.status = found.as_ref().ok().copied().flatten();
+        !matches!(found, Ok(None))
+    }
+
+    pub fn stop(&mut self) {
+        if self.ended() {
+            return;
         }
+        self.stopped = true;
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL)
+        };
+        #[cfg(windows)]
+        self.job.iter().for_each(Job::end);
+        let _ = self.child.kill();
+    }
+
+    pub fn finish(self) -> Option<String> {
+        let name = &self.name;
+        if self.stopped {
+            return Some(format!("Stopped \u{201c}{name}\u{201d}."));
+        }
+        let status = self.status.filter(|s| !s.success())?;
         let lines = last_lines(
-            &tail
+            &self
+                .tail
                 .recv_timeout(Duration::from_millis(500))
                 .unwrap_or_default(),
         );
@@ -188,8 +282,7 @@ impl UserCommand {
             Some(code) => format!("ended with error {code}"),
             None => "was stopped".to_string(),
         };
-        let name = &self.name;
-        Err(if lines.is_empty() {
+        Some(if lines.is_empty() {
             format!("\u{201c}{name}\u{201d} {how}.")
         } else {
             format!("\u{201c}{name}\u{201d} {how}: {lines}")
@@ -205,26 +298,45 @@ impl UserCommands {
     }
 
     pub fn load_from(path: &Path) -> Result<Self, String> {
-        let found = path.exists();
-        match json_store::load::<Self>(path, |_| true) {
-            Some(commands) => Ok(commands),
-            None if found => Err(BROKEN.into()),
-            None => Ok(Self::default()),
-        }
+        let mut open = std::fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(&mut open, libc::O_NONBLOCK);
+        let mut file = match open.open(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            found => found.map_err(|e| format!("{UNREADABLE}: {e}"))?,
+        };
+        trusted(&file, path)?;
+        let mut text = String::new();
+        let read = file.read_to_string(&mut text).map_err(|e| e.to_string());
+        read.and_then(|_| serde_json::from_str(&text).map_err(|e| e.to_string()))
+            .map_err(|_| {
+                let _ = std::fs::rename(path, path.with_extension("json.bad"));
+                BROKEN.to_string()
+            })
     }
 
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        json_store::save(path, self)
+        path.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+        let text = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
+        let tmp = path.with_extension("json.tmp");
+        let _ = std::fs::remove_file(&tmp);
+        let mut open = std::fs::OpenOptions::new();
+        open.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+        open.open(&tmp)?.write_all(&text)?;
+        std::fs::rename(tmp, path)
     }
 
     pub fn load() -> Result<Self, String> {
         Self::path().map_or(Ok(Self::default()), |p| Self::load_from(&p))
     }
 
-    pub fn save(&self) {
-        if let Some(p) = Self::path() {
-            let _ = self.save_to(&p);
-        }
+    pub fn save(&self) -> Result<(), String> {
+        Self::path()
+            .map_or(Ok(()), |p| self.save_to(&p))
+            .map_err(|e| format!("Your commands could not be saved: {e}"))
     }
 
     pub fn put(&mut self, index: Option<usize>, name: &str, line: &str) -> Result<usize, String> {
@@ -315,12 +427,34 @@ mod tests {
         }
     }
 
-    fn start(program: &UserCommand, wait: Duration) -> Result<(), String> {
+    fn eventually(mut done: impl FnMut() -> bool) {
+        let begun = std::time::Instant::now();
+        while !done() {
+            assert!(begun.elapsed() < Duration::from_secs(60), "timed out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn wait_end(running: &mut Running) {
+        eventually(|| running.ended());
+    }
+
+    fn outcome_in(program: &UserCommand, at: &Place) -> Option<String> {
+        match program.start(at) {
+            Err(text) => Some(text),
+            Ok(mut running) => {
+                wait_end(&mut running);
+                running.finish()
+            }
+        }
+    }
+
+    fn outcome(program: &UserCommand) -> Option<String> {
         let at = Place {
             dir: std::env::temp_dir(),
             ..Place::default()
         };
-        program.run(&at, wait)
+        outcome_in(program, &at)
     }
 
     #[test]
@@ -343,14 +477,22 @@ mod tests {
                 }
                 std::process::exit(1);
             }
-            "sleep" => std::thread::sleep(Duration::from_secs(1)),
-            "where" => {
+            "sleep" => std::thread::sleep(Duration::from_secs(args[at + 2].parse().unwrap())),
+            "parent" => {
+                let sleeper = test_program("sleep", &[&args[at + 3]]);
+                let mut child = Command::new(&sleeper.program)
+                    .args(&sleeper.args)
+                    .spawn()
+                    .unwrap();
+                fs::write(&args[at + 2], child.id().to_string()).unwrap();
+                child.wait().unwrap();
+            }
+            _ => {
                 let mut input = String::new();
                 std::io::stdin().read_to_string(&mut input).unwrap();
                 let cwd = std::env::current_dir().unwrap();
                 fs::write(&args[at + 2], format!("{}|{input}", cwd.display())).unwrap();
             }
-            _ => {}
         }
     }
 
@@ -405,8 +547,9 @@ mod tests {
             dir: dir.clone(),
             other: None,
         };
-        let want: Vec<String> = std::iter::once("/work/-rf".to_string())
-            .chain(names.iter().map(|n| format!("/work/{n}")))
+        let want: Vec<String> = std::iter::once("-rf")
+            .chain(names)
+            .map(|n| dir.join(n).to_string_lossy().into_owned())
             .collect();
         assert_eq!(expanded(&["%f", "%s"], &at).unwrap(), want);
     }
@@ -564,7 +707,7 @@ mod tests {
             program: "oryn-no-such-program".into(),
             ..command(&[])
         };
-        let err = start(&missing, Duration::from_secs(5)).unwrap_err();
+        let err = outcome(&missing).unwrap();
         assert!(
             err.starts_with("Could not start \u{201c}oryn-no-such-program\u{201d}: "),
             "{err}"
@@ -573,44 +716,62 @@ mod tests {
 
     #[test]
     fn a_failing_program_reports_its_code_and_its_last_lines_of_errors() {
-        let err = start(&test_program("fail", &[]), Duration::from_secs(60)).unwrap_err();
         assert_eq!(
-            err,
+            outcome(&test_program("fail", &[])).unwrap(),
             "\u{201c}Test\u{201d} ended with error 3: three / four / five"
         );
     }
 
     #[test]
     fn a_failing_program_with_no_error_text_reports_only_its_code() {
-        let err = start(&test_program("quiet", &[]), Duration::from_secs(60)).unwrap_err();
-        assert_eq!(err, "\u{201c}Test\u{201d} ended with error 2.");
+        assert_eq!(
+            outcome(&test_program("quiet", &[])).unwrap(),
+            "\u{201c}Test\u{201d} ended with error 2."
+        );
     }
 
     #[test]
     fn a_flood_of_error_text_is_read_while_it_runs_and_cut_to_the_end() {
-        let err = start(&test_program("flood", &[]), Duration::from_secs(60)).unwrap_err();
         assert_eq!(
-            err,
+            outcome(&test_program("flood", &[])).unwrap(),
             "\u{201c}Test\u{201d} ended with error 1: line 9998 / line 9999 / line 10000"
         );
     }
 
     #[test]
     fn a_program_that_ends_well_reports_nothing() {
+        assert_eq!(outcome(&test_program("sleep", &["0"])), None);
+    }
+
+    #[test]
+    fn stop_after_the_end_keeps_the_real_outcome() {
+        let at = Place {
+            dir: std::env::temp_dir(),
+            ..Place::default()
+        };
+        let mut running = test_program("quiet", &[]).start(&at).unwrap();
+        wait_end(&mut running);
+        running.stop();
         assert_eq!(
-            start(&test_program("none", &[]), Duration::from_secs(60)),
-            Ok(())
+            running.finish().unwrap(),
+            "\u{201c}Test\u{201d} ended with error 2."
         );
     }
 
     #[test]
-    fn a_program_still_running_after_the_wait_is_left_to_run() {
-        let begun = Instant::now();
-        assert_eq!(
-            start(&test_program("sleep", &[]), Duration::from_millis(50)),
-            Ok(())
-        );
-        assert!(begun.elapsed() < Duration::from_millis(900));
+    fn a_running_program_can_be_stopped() {
+        let begun = std::time::Instant::now();
+        let at = Place {
+            dir: std::env::temp_dir(),
+            ..Place::default()
+        };
+        let mut running = test_program("sleep", &["60"]).start(&at).unwrap();
+        assert_eq!(running.name(), "Test");
+        assert!(!running.ended());
+        running.stop();
+        wait_end(&mut running);
+        assert_eq!(running.finish().unwrap(), "Stopped \u{201c}Test\u{201d}.");
+        assert!(begun.elapsed() < Duration::from_secs(30));
     }
 
     #[test]
@@ -622,7 +783,7 @@ mod tests {
             dir: tmp.path().to_path_buf(),
             ..Place::default()
         };
-        program.run(&at, Duration::from_secs(60)).unwrap();
+        assert_eq!(outcome_in(&program, &at), None);
         let text = fs::read_to_string(&out).unwrap();
         let (cwd, input) = text.split_once('|').unwrap();
         assert_eq!(
@@ -632,6 +793,93 @@ mod tests {
         assert_eq!(input, "");
     }
 
+    #[test]
+    fn stopping_a_program_also_stops_what_it_started() {
+        use sysinfo::{Pid, ProcessStatus, ProcessesToUpdate, System};
+        let tmp = tempfile::tempdir().unwrap();
+        let pid_file = tmp.path().join("pid");
+        let at = Place {
+            dir: tmp.path().to_path_buf(),
+            ..Place::default()
+        };
+        let pid_path = pid_file.to_string_lossy();
+        let quick = test_program("parent", &[&pid_path, "0"]);
+        assert_eq!(outcome_in(&quick, &at), None);
+        fs::remove_file(&pid_file).unwrap();
+        let parent = test_program("parent", &[&pid_path, "300"]);
+        let mut running = parent.start(&at).unwrap();
+        let mut pid = 0;
+        eventually(|| {
+            let found = fs::read_to_string(&pid_file).ok();
+            found
+                .and_then(|t| t.trim().parse().ok())
+                .map(|n| pid = n)
+                .is_some()
+        });
+        let pid = Pid::from_u32(pid);
+        let mut system = System::new().unwrap();
+        let alive = |system: &mut System| {
+            system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+            system
+                .process(pid)
+                .is_some_and(|p| p.status() != ProcessStatus::Zombie)
+        };
+        assert!(alive(&mut system));
+        running.stop();
+        wait_end(&mut running);
+        eventually(|| !alive(&mut system));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_commands_file_that_cannot_be_opened_is_kept_and_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("commands.json");
+        UserCommands::default().save_to(&file).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        let err = UserCommands::load_from(&file).unwrap_err();
+        assert!(err.starts_with(UNREADABLE), "{err}");
+        assert!(file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_the_commands_file_is_refused_without_waiting() {
+        use std::os::unix::ffi::OsStrExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("commands.json");
+        let name = std::ffi::CString::new(file.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_eq!(UserCommands::load_from(&file), Err(OPEN_TO_OTHERS.into()));
+        assert!(file.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_commands_file_others_can_change_is_not_loaded() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("commands.json");
+        let mut list = UserCommands::default();
+        list.put(None, "Zip", "zip %s").unwrap();
+        list.save_to(&file).unwrap();
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(UserCommands::load_from(&file), Ok(list.clone()));
+        for open in [0o620, 0o602] {
+            fs::set_permissions(&file, fs::Permissions::from_mode(open)).unwrap();
+            assert_eq!(UserCommands::load_from(&file), Err(OPEN_TO_OTHERS.into()));
+            assert!(file.exists());
+        }
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(UserCommands::load_from(&file), Err(OPEN_TO_OTHERS.into()));
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o770)).unwrap();
+        assert_eq!(UserCommands::load_from(&file), Ok(list));
+        fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_program_stopped_by_a_signal_says_it_was_stopped() {
@@ -639,7 +887,9 @@ mod tests {
             program: "sh".into(),
             ..command(&["-c", "echo bye >&2; kill -9 $$"])
         };
-        let err = start(&killed, Duration::from_secs(60)).unwrap_err();
-        assert_eq!(err, "\u{201c}Test\u{201d} was stopped: bye");
+        assert_eq!(
+            outcome(&killed).unwrap(),
+            "\u{201c}Test\u{201d} was stopped: bye"
+        );
     }
 }
