@@ -143,3 +143,19 @@ fn the_edit_footer_names_the_save_key(cx: &mut TestAppContext) {
 const SAVE_KEY: &str = "\u{2318}S";
 #[cfg(not(target_os = "macos"))]
 const SAVE_KEY: &str = "Ctrl+S";
+
+#[gpui_kit::test]
+fn a_late_preview_waits_for_unsaved_edits(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (tmp, window, ws, view) = quick_text(cx, b"hello\n");
+    let other = tmp.path().join("other.txt");
+    std::fs::write(&other, "other").unwrap();
+    send(cx, window, crate::actions::EditText);
+    VisualTestContext::from_window(window, cx).simulate_input("x");
+    cx.run_until_parked();
+    cx.update(|cx| view.update(cx, |v, cx| v.offer(other.clone(), cx)));
+    assert!(cx.update(|cx| view.read(cx).prompting()));
+    assert!(cx.update(|cx| view.read(cx).editing()));
+    click(cx, window, "qv-unsaved-discard");
+    assert_eq!(cx.update(|cx| ws.read(cx).quick_path(cx)), Some(other));
+}

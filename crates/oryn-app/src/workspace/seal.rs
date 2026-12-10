@@ -22,7 +22,7 @@ use crate::theme::Palette;
 pub enum Unsealed {
     Save,
     Open(Entity<FilePane>),
-    Preview,
+    Preview(u64),
 }
 
 pub enum SealWork {
@@ -309,7 +309,10 @@ impl Workspace {
                         p.finish_open(Some(copy), &name, cx)
                     });
                 }
-                (Ok(copy), _) => ws.show_quick(copy, window, cx),
+                (Ok(copy), Unsealed::Preview(ticket)) if ticket == ws.quick_ticket => {
+                    ws.show_quick(copy, window, cx)
+                }
+                (Ok(_), _) => {}
                 (Err(e), _) => ws.notify_active(
                     format!("Couldn't open \u{201c}{}\u{201d}: {e}", name_of(&source)),
                     cx,

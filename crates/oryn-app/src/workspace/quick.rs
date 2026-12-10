@@ -35,10 +35,17 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.quick_ticket += 1;
         if oryn_core::services::age_lock::is_sealed(&source) && !oryn_core::vfs::is_virtual(&source)
         {
             let dir = source.parent().unwrap_or(&source).to_path_buf();
-            return self.ask_key(vec![source], dir, Unsealed::Preview, window, cx);
+            return self.ask_key(
+                vec![source],
+                dir,
+                Unsealed::Preview(self.quick_ticket),
+                window,
+                cx,
+            );
         }
         let path = match crate::pane::materialize(&source) {
             Ok(path) => path,
@@ -60,7 +67,7 @@ impl Workspace {
     ) {
         if let Some((view, _)) = &self.quick {
             let focus = view.update(cx, |v, cx| {
-                v.load(path, cx);
+                v.offer(path, cx);
                 cx.notify();
                 v.focus.clone()
             });
@@ -88,6 +95,7 @@ impl Workspace {
 
     fn close_quick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quick = None;
+        self.quick_ticket += 1;
         self.focus_pane(self.active, window, cx);
     }
 

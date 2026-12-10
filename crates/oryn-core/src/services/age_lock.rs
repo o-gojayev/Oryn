@@ -11,7 +11,7 @@ use serde_json::json;
 use zeroize::Zeroizing;
 
 use crate::batch::{self, BatchReport, Progress};
-use crate::services::fs_size::path_size;
+use crate::services::fs_size::folder_size;
 use crate::services::fs_transfer::sink::ProgressSink;
 use crate::services::fs_transfer::OverwritePolicy;
 
@@ -245,6 +245,8 @@ pub fn unseal_all(
     })
 }
 
+const TAR_BLOCK: u64 = 512;
+
 fn run_all(
     sources: &[PathBuf],
     dir: &Path,
@@ -256,10 +258,12 @@ fn run_all(
     let sizes: Vec<u64> = sources
         .iter()
         .map(|src| {
-            if sealing {
-                path_size(src).bytes
-            } else {
-                fs::metadata(src).map_or(0, |m| m.len())
+            let tar = (sealing && src.is_dir())
+                .then(|| folder_size(src, progress.abort_flag()))
+                .flatten();
+            match tar {
+                Some(s) => s.bytes + (s.files + s.dirs + 2) * TAR_BLOCK,
+                None => fs::metadata(src).map_or(0, |m| m.len()),
             }
         })
         .collect();
@@ -357,7 +361,7 @@ fn put(work: &Path, dst: &Path, policy: OverwritePolicy) -> Result<bool> {
     }
     let mut dst = dst.to_path_buf();
     loop {
-        match crate::no_replace::rename_to_free_name(work, &dst) {
+        match install_new(work, &dst) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 if policy != OverwritePolicy::KeepBoth {
                     return Ok(false);
@@ -369,6 +373,13 @@ fn put(work: &Path, dst: &Path, policy: OverwritePolicy) -> Result<bool> {
             done => return Ok(done.map(|()| true)?),
         }
     }
+}
+
+fn install_new(work: &Path, dst: &Path) -> io::Result<()> {
+    OpenOptions::new().write(true).create_new(true).open(dst)?;
+    fs::rename(work, dst).inspect_err(|_| {
+        let _ = fs::remove_file(dst);
+    })
 }
 
 pub fn seal(
@@ -1062,5 +1073,30 @@ mod tests {
         let mut metered = Metered::new(Vec::new(), &p);
         metered.write_all(&[0; 30]).unwrap();
         assert_eq!(p.bytes_done(), 10);
+    }
+
+    #[test]
+    fn a_failed_install_leaves_no_placeholder_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dst = tmp.path().join("plan.txt");
+        assert!(install_new(&tmp.path().join("gone"), &dst).is_err());
+        assert!(!dst.exists());
+        fs::write(&dst, "theirs").unwrap();
+        fs::write(tmp.path().join("work"), "ours").unwrap();
+        let taken = install_new(&tmp.path().join("work"), &dst).unwrap_err();
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn a_cancelled_folder_is_not_measured_or_sealed() {
+        let (_tmp, src, out) = tree();
+        let sealer = sealer(&Lock::Passphrase(word("pass"))).unwrap();
+        let p = Progress::default();
+        p.cancel();
+        let report = seal_all(&[src.clone()], &out, &sealer, Skip, &p);
+        assert!(report.cancelled);
+        assert_eq!(p.fraction(), 0.0);
+        assert!(names(&out).is_empty());
     }
 }

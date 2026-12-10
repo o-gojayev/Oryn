@@ -247,6 +247,10 @@ impl Progress {
         (self.done.load(Ordering::Relaxed) as f32 / total as f32).min(1.0)
     }
 
+    pub(crate) fn abort_flag(&self) -> &AtomicBool {
+        &self.abort
+    }
+
     pub(crate) fn file_total(&self) -> u64 {
         self.file_total.load(Ordering::Relaxed)
     }
