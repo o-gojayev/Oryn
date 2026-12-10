@@ -6061,6 +6061,7 @@ dependencies = [
  "globset",
  "hayro",
  "hex",
+ "image",
  "libc",
  "libunftp",
  "matroska",
