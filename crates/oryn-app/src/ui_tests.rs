@@ -3860,6 +3860,7 @@ mod long_menus;
 
 mod sync;
 mod trash;
+mod verified_transfers;
 fn run_command(cx: &mut TestAppContext, window: AnyWindowHandle, label: &str) {
     let make = crate::workspace::palette::COMMANDS
         .iter()

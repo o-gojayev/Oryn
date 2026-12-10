@@ -75,6 +75,29 @@ pub fn time_left(remaining: u64, speed: u64) -> Option<Duration> {
     Some(Duration::from_secs(remaining.div_ceil(speed)))
 }
 
+struct Bucket {
+    rate: f64,
+    tokens: f64,
+    last: Instant,
+}
+
+impl Bucket {
+    fn new(bytes_per_sec: u64, now: Instant) -> Self {
+        Self {
+            rate: bytes_per_sec as f64,
+            tokens: 0.0,
+            last: now,
+        }
+    }
+
+    fn take(&mut self, bytes: u64, now: Instant) -> Duration {
+        let refill = now.saturating_duration_since(self.last).as_secs_f64() * self.rate;
+        self.tokens = (self.tokens + refill).min(self.rate) - bytes as f64;
+        self.last = now;
+        Duration::from_secs_f64((-self.tokens).max(0.0) / self.rate)
+    }
+}
+
 struct Gate {
     started: Instant,
     paused_at: Option<Instant>,
@@ -106,6 +129,7 @@ pub struct Progress {
     gate: Mutex<Gate>,
     resumed: Condvar,
     copied_hook: Mutex<Option<CopiedHook>>,
+    bucket: Mutex<Option<Bucket>>,
 }
 
 impl Default for Progress {
@@ -128,6 +152,7 @@ impl Default for Progress {
             }),
             resumed: Condvar::new(),
             copied_hook: Mutex::new(None),
+            bucket: Mutex::new(None),
         }
     }
 }
@@ -185,6 +210,11 @@ impl Progress {
 
     pub fn set_verify(&self, on: bool) {
         self.verify.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_limit(&self, mb_per_sec: u32) {
+        *self.bucket.lock() = (mb_per_sec > 0)
+            .then(|| Bucket::new(u64::from(mb_per_sec) * 1024 * 1024, Instant::now()));
     }
 
     pub fn is_verifying(&self) -> bool {
@@ -258,6 +288,21 @@ impl ProgressSink for Progress {
     fn copied(&self, dst: &Path) {
         if let Some(hook) = &*self.copied_hook.lock() {
             hook(dst);
+        }
+    }
+
+    fn throttle(&self, bytes: u64) {
+        let Some(wait) = self
+            .bucket
+            .lock()
+            .as_mut()
+            .map(|b| b.take(bytes, Instant::now()))
+        else {
+            return;
+        };
+        let mut gate = self.gate.lock();
+        if !wait.is_zero() && !self.is_cancelled() {
+            self.resumed.wait_for(&mut gate, wait);
         }
     }
 }
@@ -1429,6 +1474,69 @@ mod tests {
     }
 
     #[test]
+    fn a_bucket_starts_empty_refills_at_its_rate_and_holds_at_most_one_second() {
+        let start = Instant::now();
+        let mut bucket = Bucket::new(1_000, start);
+        assert_eq!(bucket.take(500, start), Duration::from_millis(500));
+        assert_eq!(
+            bucket.take(0, start + Duration::from_millis(500)),
+            Duration::ZERO
+        );
+        assert_eq!(
+            bucket.take(2_000, start + Duration::from_secs(60)),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn a_speed_limit_slows_the_copy_and_none_leaves_it_alone() {
+        let p = Progress::default();
+        let quick = Instant::now();
+        p.throttle(1 << 30);
+        assert!(quick.elapsed() < Duration::from_millis(50));
+
+        p.set_limit(1);
+        let slow = Instant::now();
+        p.throttle(100 * 1024);
+        assert!(slow.elapsed() >= Duration::from_millis(80));
+
+        p.set_limit(0);
+        let off = Instant::now();
+        p.throttle(1 << 30);
+        assert!(off.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn the_largest_limit_and_the_largest_chunk_neither_overflow_nor_stall() {
+        let p = Progress::default();
+        p.set_limit(u32::MAX);
+        let quick = Instant::now();
+        p.throttle(64 << 20);
+        assert!(quick.elapsed() < Duration::from_millis(50));
+        let start = Instant::now();
+        let mut bucket = Bucket::new(1 << 20, start);
+        let wait = bucket.take(u64::MAX, start);
+        assert!(wait > Duration::from_secs(1 << 40));
+    }
+
+    #[test]
+    fn cancel_cuts_a_speed_limit_wait_short() {
+        let p = Arc::new(Progress::default());
+        p.set_limit(1);
+        let waiter = {
+            let p = p.clone();
+            std::thread::spawn(move || p.throttle(100 << 20))
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!waiter.is_finished());
+        p.cancel();
+        waiter.join().unwrap();
+        let after = Instant::now();
+        p.throttle(100 << 20);
+        assert!(after.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
     fn wait_if_paused_blocks_until_resume_and_returns_at_once_when_running() {
         let p = Arc::new(Progress::default());
         p.wait_if_paused();
@@ -1798,6 +1906,78 @@ mod tests {
             fs::read_to_string(dst.join("folder/b.txt")).unwrap(),
             "data of b.txt"
         );
+    }
+
+    fn flip_a_byte_after_copy(p: &Progress) {
+        p.on_copied(|dst| {
+            let mut bytes = fs::read(dst).unwrap();
+            let middle = bytes.len() / 2;
+            bytes[middle] ^= 1;
+            fs::write(dst, bytes).unwrap();
+        });
+    }
+
+    fn one_big_file() -> (tempfile::TempDir, PathBuf, PathBuf, Vec<u8>) {
+        let (tmp, src, dst) = flat(&[]);
+        let body: Vec<u8> = (0..3 << 20).map(|i| (i % 253) as u8).collect();
+        fs::write(src.join("folder/big.bin"), &body).unwrap();
+        (tmp, src, dst, body)
+    }
+
+    #[test]
+    fn verify_catches_one_flipped_byte_and_leaves_no_copy() {
+        let (_tmp, src, dst, _) = one_big_file();
+        let p = Progress::default();
+        p.set_verify(true);
+        flip_a_byte_after_copy(&p);
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &p,
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(report.failed[0].1, "the copy does not match the original");
+        assert_eq!(fs::read_dir(dst.join("folder")).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_failed_verify_leaves_the_old_target_in_place() {
+        let (_tmp, src, dst, _) = one_big_file();
+        fs::write(dst.join("folder/big.bin"), "old").unwrap();
+        let p = Progress::default();
+        p.set_verify(true);
+        flip_a_byte_after_copy(&p);
+        let report = run(
+            BatchKind::Copy,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &p,
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(fs::read(dst.join("folder/big.bin")).unwrap(), b"old");
+        assert_eq!(fs::read_dir(dst.join("folder")).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_move_with_one_flipped_byte_keeps_the_source() {
+        let (_tmp, src, dst, body) = one_big_file();
+        fs::write(dst.join("folder/keep.txt"), "keep").unwrap();
+        let p = Progress::default();
+        p.set_verify(true);
+        flip_a_byte_after_copy(&p);
+        let report = run(
+            BatchKind::Move,
+            &[src.join("folder")],
+            Some(&dst),
+            OverwritePolicy::Overwrite,
+            &p,
+        );
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(fs::read(src.join("folder/big.bin")).unwrap(), body);
+        assert!(!dst.join("folder/big.bin").exists());
     }
 
     #[test]
