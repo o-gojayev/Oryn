@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use gpui_kit::component::input::InputState;
 use oryn_core::format::{fmt_size, plural};
@@ -14,7 +15,9 @@ use super::*;
 use crate::icons::file_icon;
 use crate::theme::{mono_font, palette};
 
-type Snapshot = (PathBuf, u64, Option<Result<Sums, String>>);
+type Outcome = Option<Result<Sums, String>>;
+type Snapshot = (PathBuf, u64, Outcome);
+type Stamp = (u64, Option<SystemTime>);
 const WORDS: [&str; 5] = ["OK", "failed", "missing", "unreadable", "invalid lines"];
 
 #[derive(Default)]
@@ -38,14 +41,111 @@ fn slot(status: &Status) -> usize {
 struct Item {
     path: PathBuf,
     size: u64,
-    sums: Option<Result<Sums, String>>,
+    stamp: Option<Stamp>,
+    sums: Outcome,
+}
+
+impl Item {
+    fn has(&self) -> Vec<Algo> {
+        match &self.sums {
+            Some(Ok(sums)) => sums.iter().map(|(a, _)| *a).collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn shown(sums: &Outcome, wanted: &[Algo]) -> Outcome {
+    match sums {
+        Some(Ok(sums)) => wanted
+            .iter()
+            .map(|w| sums.iter().find(|(a, _)| a == w).cloned())
+            .collect::<Option<Sums>>()
+            .map(Ok),
+        other => other.clone(),
+    }
+}
+
+#[derive(Clone, Default)]
+struct Run {
+    done: Arc<AtomicU64>,
+    total: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+}
+
+struct Job {
+    ix: usize,
+    path: PathBuf,
+    stamp: Option<Stamp>,
+    algos: Vec<Algo>,
+    keep: bool,
+}
+
+fn plan(items: &Mutex<Vec<Item>>, algos: &[Algo], run: &Run) -> Vec<Job> {
+    let known: Vec<(PathBuf, Option<Stamp>, Vec<Algo>)> = items
+        .lock()
+        .iter()
+        .map(|i| (i.path.clone(), i.stamp, i.has()))
+        .collect();
+    let mut jobs = Vec::new();
+    for (ix, (path, old, has)) in known.into_iter().enumerate() {
+        let stamp = path.metadata().ok().map(|m| (m.len(), m.modified().ok()));
+        let keep = stamp.is_some() && stamp == old;
+        let algos: Vec<Algo> = match keep {
+            true => algos.iter().filter(|a| !has.contains(a)).copied().collect(),
+            false => algos.to_vec(),
+        };
+        if algos.is_empty() {
+            continue;
+        }
+        if let (Some((len, _)), false) = (stamp, not_downloaded(&path)) {
+            run.total.fetch_add(len, Ordering::Relaxed);
+        }
+        jobs.push(Job {
+            ix,
+            path,
+            stamp,
+            algos,
+            keep,
+        });
+    }
+    jobs
+}
+
+fn hash_items(items: &Mutex<Vec<Item>>, algos: &[Algo], run: &Run) {
+    let jobs = plan(items, algos, run);
+    let live = || {
+        let held = items.lock();
+        (!run.cancel.load(Ordering::Relaxed)).then_some(held)
+    };
+    let Some(mut held) = live() else { return };
+    for job in jobs.iter().filter(|j| !j.keep) {
+        held[job.ix].sums = None;
+    }
+    drop(held);
+    for job in jobs {
+        let res = match not_downloaded(&job.path) {
+            true => Err("Not downloaded".to_string()),
+            false => hash_file(&job.path, &job.algos, &run.done, &run.cancel)
+                .map(Option::unwrap_or_default)
+                .map_err(|e| e.to_string()),
+        };
+        let Some(mut held) = live() else { return };
+        let item = &mut held[job.ix];
+        item.size = job.stamp.map_or(item.size, |(len, _)| len);
+        item.stamp = job.stamp;
+        item.sums = Some(match (res, job.keep, item.sums.take()) {
+            (Ok(new), true, Some(Ok(mut old))) => {
+                old.extend(new);
+                Ok(old)
+            }
+            (res, ..) => res,
+        });
+    }
 }
 
 pub struct ChecksumTool {
     items: Arc<Mutex<Vec<Item>>>,
-    done: Arc<AtomicU64>,
-    total: Arc<AtomicU64>,
-    cancel: Arc<AtomicBool>,
+    run: Run,
     expected: Entity<InputState>,
     busy: bool,
     task: Option<Task<()>>,
@@ -87,23 +187,17 @@ impl ChecksumTool {
             .map(|p| Item {
                 path: p.clone(),
                 size: p.metadata().map(|m| m.len()).unwrap_or(0),
+                stamp: None,
                 sums: None,
             })
             .collect();
-        let total = items
-            .iter()
-            .filter(|i| !not_downloaded(&i.path))
-            .map(|i| i.size)
-            .sum();
         let list = match ctx.targets.as_slice() {
             [one] if one.is_file() && is_list(&name_of(one)) => Some(one.clone()),
             _ => None,
         };
         let mut tool = Self {
             items: Arc::new(Mutex::new(items)),
-            done: Arc::default(),
-            total: Arc::new(AtomicU64::new(total)),
-            cancel: Arc::default(),
+            run: Run::default(),
             expected,
             busy: false,
             task: None,
@@ -144,60 +238,38 @@ impl ChecksumTool {
             return;
         }
         self.hashed = wanted;
-        self.cancel.store(true, Ordering::Relaxed);
-        self.cancel = Arc::default();
-        self.done.store(0, Ordering::Relaxed);
-        for item in self.items.lock().iter_mut() {
-            item.sums = None;
-        }
-        self.start(cx);
-    }
-
-    fn start(&mut self, cx: &mut Context<Self>) {
         if self.items.lock().is_empty() {
             return;
         }
         let algos = self.hashed.clone();
         let items = self.items.clone();
-        let done = self.done.clone();
-        let cancel = self.cancel.clone();
+        let run = self.fresh_run();
         self.busy = true;
         self.task = Some(run_bg(
             cx,
-            move || {
-                let n = items.lock().len();
-                for i in 0..n {
-                    let path = items.lock()[i].path.clone();
-                    if not_downloaded(&path) {
-                        items.lock()[i].sums = Some(Err("Not downloaded".to_string()));
-                        continue;
-                    }
-                    let res = match hash_file(&path, &algos, &done, &cancel) {
-                        Ok(Some(s)) => Ok(s),
-                        Ok(None) => return,
-                        Err(e) => Err(e.to_string()),
-                    };
-                    items.lock()[i].sums = Some(res);
-                }
-            },
+            move || hash_items(&items, &algos, &run),
             |t, _, _| t.busy = false,
         ));
+    }
+
+    fn fresh_run(&mut self) -> Run {
+        self.run.cancel.store(true, Ordering::Relaxed);
+        self.run = Run::default();
+        self.run.clone()
     }
 
     fn create(&mut self, cx: &mut Context<Self>) {
         let out = list_path(&self.dir, &self.targets, self.algo);
         let targets = self.targets.clone();
         let algo = self.algo;
-        let (done, total, cancel) = (self.done.clone(), self.total.clone(), self.cancel.clone());
-        done.store(0, Ordering::Relaxed);
-        total.store(0, Ordering::Relaxed);
+        let run = self.fresh_run();
         self.busy = true;
         self.creating = true;
         self.made = None;
         self.task = Some(run_bg(
             cx,
             move || {
-                create_list(&out, &targets, algo, &done, &total, &cancel)
+                create_list(&out, &targets, algo, &run.done, &run.total, &run.cancel)
                     .map(|n| format!("Saved {} with {}.", name_of(&out), plural(n, "file")))
                     .map_err(|e| e.to_string())
             },
@@ -215,8 +287,7 @@ impl ChecksumTool {
 
     fn verify(&mut self, list: PathBuf, cx: &mut Context<Self>) {
         let checked = self.checked.clone();
-        let done = self.done.clone();
-        let cancel = self.cancel.clone();
+        let run = self.fresh_run();
         self.busy = true;
         self.task = Some(run_bg(
             cx,
@@ -225,10 +296,18 @@ impl ChecksumTool {
                 let (algos, lines) = read_list(&list).map_err(|e| e.to_string())?;
                 {
                     let mut c = checked.lock();
-                    c.names = lines.iter().map(|l| l.name.clone()).collect();
+                    c.names = lines
+                        .iter()
+                        .map(|l| l.name.to_string_lossy().into_owned())
+                        .collect();
                     c.algo = algos.first().copied();
                 }
-                check_list(base, &algos, &lines, &done, &cancel, |algo, status| {
+                let Run {
+                    done,
+                    total,
+                    cancel,
+                } = &run;
+                check_list(base, &algos, &lines, done, total, cancel, |algo, status| {
                     let mut c = checked.lock();
                     c.algo = Some(algo);
                     c.counts[slot(&status)] += 1;
@@ -245,6 +324,25 @@ impl ChecksumTool {
                 }
             },
         ));
+    }
+
+    fn progress_bar(&self, p: &Palette) -> Div {
+        let done = self.run.done.load(Ordering::Relaxed);
+        let fraction = done as f32 / self.run.total.load(Ordering::Relaxed).max(1) as f32;
+        div()
+            .debug_selector(|| "checksum-progress".into())
+            .h(px(4.0))
+            .w_full()
+            .flex_none()
+            .rounded_full()
+            .bg(p.ink(0.08))
+            .overflow_hidden()
+            .child(
+                div()
+                    .h_full()
+                    .bg(p.accent)
+                    .w(relative(fraction.clamp(0.02, 1.0))),
+            )
     }
 
     fn copy(&mut self, text: String, cx: &mut Context<Self>) {
@@ -419,6 +517,7 @@ impl ChecksumTool {
             .flex_col()
             .gap(px(12.0))
             .child(header("Checksums", subtitle, p))
+            .when(self.busy, |d| d.child(self.progress_bar(p)))
             .child(
                 list_box(p).child(
                     uniform_list(
@@ -459,7 +558,7 @@ impl ChecksumTool {
             .iter()
             .map(|i| {
                 let name = i.path.file_name().unwrap().to_string_lossy().into_owned();
-                let sum = i.sums.clone().map(|r| r.map(|s| s[0].1.clone()));
+                let sum = shown(&i.sums, &self.hashed).map(|r| r.map(|s| s[0].1.clone()));
                 (name, sum)
             })
             .collect()
@@ -479,9 +578,7 @@ impl ChecksumTool {
     }
 
     pub fn hashed(&self) -> Vec<Algo> {
-        self.items.lock()[0]
-            .sums
-            .clone()
+        shown(&self.items.lock()[0].sums, &self.hashed)
             .and_then(Result::ok)
             .map(|s| s.into_iter().map(|(a, _)| a).collect())
             .unwrap_or_default()
@@ -490,11 +587,18 @@ impl ChecksumTool {
     pub fn list_error(&self) -> Option<String> {
         self.list_error.clone()
     }
+
+    pub fn progress(&self) -> (u64, u64) {
+        (
+            self.run.done.load(Ordering::Relaxed),
+            self.run.total.load(Ordering::Relaxed),
+        )
+    }
 }
 
 impl Drop for ChecksumTool {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.run.cancel.store(true, Ordering::Relaxed);
     }
 }
 
@@ -508,18 +612,11 @@ impl Render for ChecksumTool {
                 .child(self.render_verify(&list, &p, cx));
         }
         let expected = value(&self.expected, cx);
-        let done = self.done.load(Ordering::Relaxed);
-        let total = self.total.load(Ordering::Relaxed);
-        let fraction = if total == 0 {
-            1.0
-        } else {
-            done as f32 / total as f32
-        };
         let rows: Vec<Snapshot> = self
             .items
             .lock()
             .iter()
-            .map(|i| (i.path.clone(), i.size, i.sums.clone()))
+            .map(|i| (i.path.clone(), i.size, shown(&i.sums, &self.hashed)))
             .collect();
         let verdict = rows.iter().find_map(|(_, _, s)| match s {
             Some(Ok(s)) => matches(s, &expected).filter(|m| !m.is_empty()),
@@ -615,22 +712,7 @@ impl Render for ChecksumTool {
                 let (text, error) = made.map_or_else(|e| (e, true), |s| (s, false));
                 d.child(status_line(text, error, &p).debug_selector(|| "checksum-made".into()))
             })
-            .when(self.busy, |d| {
-                d.child(
-                    div()
-                        .h(px(4.0))
-                        .w_full()
-                        .rounded_full()
-                        .bg(p.ink(0.08))
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .h_full()
-                                .bg(p.accent)
-                                .w(relative(fraction.clamp(0.02, 1.0))),
-                        ),
-                )
-            })
+            .when(self.busy, |d| d.child(self.progress_bar(&p)))
             .child(if empty_state {
                 list_box(&p).child(empty("hash", hint, &p))
             } else {
@@ -666,5 +748,43 @@ impl Render for ChecksumTool {
                     ),
                 })
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Algo, Item, Mutex, Run, hash_items};
+    use std::path::Path;
+    use std::sync::atomic::Ordering;
+
+    fn items(paths: &[&Path]) -> Mutex<Vec<Item>> {
+        let item = |p: &&Path| Item {
+            path: p.to_path_buf(),
+            size: 0,
+            stamp: None,
+            sums: None,
+        };
+        Mutex::new(paths.iter().map(item).collect())
+    }
+
+    #[test]
+    fn a_cancelled_run_leaves_the_items_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a");
+        std::fs::write(&a, "abc").unwrap();
+        let list = items(&[&a]);
+        let run = Run::default();
+        run.cancel.store(true, Ordering::Relaxed);
+        hash_items(&list, &[Algo::Sha256], &run);
+        assert!(list.lock()[0].sums.is_none());
+        assert_eq!(run.total.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_shows_the_error() {
+        let tmp = tempfile::tempdir().unwrap();
+        let list = items(&[tmp.path()]);
+        hash_items(&list, &[Algo::Sha256], &Run::default());
+        assert_eq!(list.lock()[0].sums, Some(Err("Not a file".to_string())));
     }
 }
