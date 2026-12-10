@@ -161,7 +161,10 @@ impl Workspace {
             return self.open_dialog(dialog, "", window, cx);
         }
         let lock = if keys {
-            Ok(Lock::Keys(value))
+            Ok(Lock::Keys {
+                text: value,
+                dir: dir.clone(),
+            })
         } else {
             self.refusal(&typed, cx)
                 .map_or(Ok(Lock::Passphrase(typed)), Err)

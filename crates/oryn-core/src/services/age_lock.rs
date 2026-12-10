@@ -1,9 +1,10 @@
 use anyhow::{anyhow, Context, Result};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
+use age::armor::ArmoredReader;
 use age::secrecy::SecretString;
 use age::DecryptError;
 use serde_json::json;
@@ -19,7 +20,7 @@ const KEY_FILE_LIMIT: u64 = 1024 * 1024;
 
 pub enum Lock {
     Passphrase(Zeroizing<String>),
-    Keys(String),
+    Keys { text: String, dir: PathBuf },
 }
 
 pub enum Key {
@@ -82,7 +83,7 @@ fn target_name(source: &Path, sealing: bool) -> String {
 
 pub fn asks_passphrase(sealed: &Path) -> Result<bool> {
     let file = File::open(sealed)?;
-    let decryptor = age::Decryptor::new_buffered(BufReader::new(file)).map_err(plain)?;
+    let decryptor = age::Decryptor::new_buffered(ArmoredReader::new(file)).map_err(plain)?;
     Ok(decryptor.is_scrypt())
 }
 
@@ -92,11 +93,11 @@ pub fn sealer(lock: &Lock) -> Result<Sealer> {
             let recipient = quick(age::scrypt::Recipient::new(secret(passphrase)));
             Ok(Sealer(vec![Box::new(recipient)]))
         }
-        Lock::Keys(text) => {
+        Lock::Keys { text, dir } => {
             let mut keys = Vec::new();
             for item in text.split([',', '\n']).map(str::trim) {
                 if !item.is_empty() {
-                    add_recipients(item, &mut keys)?;
+                    add_recipients(item, dir, &mut keys)?;
                 }
             }
             if keys.is_empty() {
@@ -107,12 +108,17 @@ pub fn sealer(lock: &Lock) -> Result<Sealer> {
     }
 }
 
-fn add_recipients(item: &str, keys: &mut Vec<Box<dyn age::Recipient + Send>>) -> Result<()> {
+fn add_recipients(
+    item: &str,
+    dir: &Path,
+    keys: &mut Vec<Box<dyn age::Recipient + Send>>,
+) -> Result<()> {
     if let Some(key) = recipient(item) {
         keys.push(key);
         return Ok(());
     }
-    let path = Path::new(item);
+    let path = dir.join(item);
+    let path = path.as_path();
     if !path.is_file() {
         return Err(anyhow!(
             "\u{201c}{}\u{201d} is not a public key or a file of keys.",
@@ -191,7 +197,7 @@ fn identities(bytes: &[u8], path: &Path) -> Result<Unsealer> {
 
 pub fn opens(sealed: &Path, unsealer: &Unsealer) -> Result<bool> {
     let file = File::open(sealed)?;
-    let decryptor = age::Decryptor::new_buffered(BufReader::new(file)).map_err(plain)?;
+    let decryptor = age::Decryptor::new_buffered(ArmoredReader::new(file)).map_err(plain)?;
     match decryptor.decrypt(unsealer.identities()) {
         Ok(_) => Ok(true),
         Err(DecryptError::NoMatchingKeys | DecryptError::DecryptionFailed) => Ok(false),
@@ -312,6 +318,7 @@ fn place(
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
+        .private()
         .open(&work)
         .with_context(|| format!("Can't write in {}", dir.display()))?;
     let mut out = BufWriter::new(file);
@@ -380,7 +387,7 @@ pub fn unseal(
     progress: &Progress,
 ) -> Result<()> {
     let file = File::open(sealed).with_context(|| format!("Can't read {}", name_of(sealed)))?;
-    let metered = BufReader::new(Metered::new(file, progress));
+    let metered = ArmoredReader::new(Metered::new(file, progress));
     let decryptor = age::Decryptor::new_buffered(metered).map_err(refused)?;
     let mut plain_text = decryptor.decrypt(unsealer.identities()).map_err(refused)?;
     io::copy(&mut plain_text, out).map_err(damaged)?;
@@ -397,6 +404,22 @@ pub fn unseal_to(sealed: &Path, dst: &Path, unsealer: &Unsealer) -> Result<()> {
             .then_some(())
             .ok_or_else(|| anyhow!("{} already exists", dst.display()))
     })
+}
+
+trait Private {
+    fn private(&mut self) -> &mut Self;
+}
+
+impl Private for OpenOptions {
+    #[cfg(unix)]
+    fn private(&mut self) -> &mut Self {
+        std::os::unix::fs::OpenOptionsExt::mode(self, 0o600)
+    }
+
+    #[cfg(not(unix))]
+    fn private(&mut self) -> &mut Self {
+        self
+    }
 }
 
 struct Metered<'a, T> {
@@ -524,6 +547,13 @@ mod tests {
             text.push('\n');
         }
         text + &format!("-----END {} PRIVATE KEY-----\n", "OPENSSH")
+    }
+
+    fn keys_in(text: String, dir: &Path) -> Lock {
+        Lock::Keys {
+            text,
+            dir: dir.to_path_buf(),
+        }
     }
 
     fn word(text: &str) -> Zeroizing<String> {
@@ -665,8 +695,8 @@ mod tests {
         );
         let list = src.join("team.txt");
         fs::write(&list, format!("# team\n\n{}\n", two.to_public())).unwrap();
-        let keys = format!("{}, {}\n{SSH_PUBLIC}", one.to_public(), list.display());
-        let report = seal_one(&src.join("plan.txt"), &out, &Lock::Keys(keys));
+        let keys = format!("{}, team.txt\n{SSH_PUBLIC}", one.to_public());
+        let report = seal_one(&src.join("plan.txt"), &out, &keys_in(keys, &src));
         assert_eq!(report.done, 1, "{:?}", report.failed);
         let sealed = out.join("plan.txt.age");
         assert!(!asks_passphrase(&sealed).unwrap());
@@ -687,7 +717,7 @@ mod tests {
             assert_eq!(report.done, 1, "{:?}", report.failed);
             assert_eq!(fs::read(back.join("plan.txt")).unwrap(), b"the plan");
         }
-        assert!(sealer(&Lock::Keys(RSA_PUBLIC.into())).is_ok());
+        assert!(sealer(&keys_in(RSA_PUBLIC.into(), &src)).is_ok());
     }
 
     #[test]
@@ -695,16 +725,16 @@ mod tests {
         let (_tmp, src, _out) = tree();
         let error = |lock| sealer(&lock).err().unwrap().to_string();
         assert_eq!(
-            error(Lock::Keys(" , ".into())),
+            error(keys_in(" , ".into(), &src)),
             "Type at least one public key."
         );
         assert_eq!(
-            error(Lock::Keys("age1nope".into())),
+            error(keys_in("age1nope".into(), &src)),
             "\u{201c}age1nope\u{201d} is not a public key or a file of keys."
         );
         let long = "x".repeat(60);
         assert_eq!(
-            error(Lock::Keys(long)),
+            error(keys_in(long, &src)),
             format!(
                 "\u{201c}{}\u{2026}\u{201d} is not a public key or a file of keys.",
                 "x".repeat(40)
@@ -713,7 +743,7 @@ mod tests {
         fs::write(src.join("bad.txt"), "# ok\nnot a key\n").unwrap();
         let bad = src.join("bad.txt").display().to_string();
         assert_eq!(
-            error(Lock::Keys(bad)),
+            error(keys_in(bad, &src)),
             "Line 2 of \u{201c}bad.txt\u{201d} is not a public key."
         );
 
@@ -739,7 +769,7 @@ mod tests {
         fs::write(src.join("odd.txt"), [0xff, 0xfe, b'\n']).unwrap();
         let odd = src.join("odd.txt").display().to_string();
         assert_eq!(
-            error(Lock::Keys(odd)),
+            error(keys_in(odd, &src)),
             "Can't read \u{201c}odd.txt\u{201d}."
         );
         assert!(asks_passphrase(&src.join("plan.txt")).is_err());
@@ -945,6 +975,43 @@ mod tests {
             );
             assert!(report.failed.is_empty());
             assert!(names(&out).is_empty());
+        }
+    }
+
+    #[test]
+    fn an_armored_file_decrypts_and_results_are_private() {
+        let (_tmp, src, out) = tree();
+        let sealer = sealer(&Lock::Passphrase(word("pass"))).unwrap();
+        let recipients = sealer
+            .0
+            .iter()
+            .map(|key| key.as_ref() as &dyn age::Recipient);
+        let armored = out.join("plan.txt.age");
+        let file = File::create(&armored).unwrap();
+        let writer =
+            age::armor::ArmoredWriter::wrap_output(file, age::armor::Format::AsciiArmor).unwrap();
+        let mut sealed = age::Encryptor::with_recipients(recipients)
+            .unwrap()
+            .wrap_output(writer)
+            .unwrap();
+        sealed.write_all(b"armored plan").unwrap();
+        sealed.finish().unwrap().finish().unwrap();
+        assert!(fs::read(&armored).unwrap().starts_with(b"-----BEGIN AGE"));
+
+        let key = Key::Passphrase(word("pass"));
+        assert!(asks_passphrase(&armored).unwrap());
+        let back = src.join("back");
+        fs::create_dir(&back).unwrap();
+        assert_eq!(unseal_one(&armored, &back, &key, Skip).done, 1);
+        assert_eq!(fs::read(back.join("plan.txt")).unwrap(), b"armored plan");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(back.join("plan.txt"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
         }
     }
 }
