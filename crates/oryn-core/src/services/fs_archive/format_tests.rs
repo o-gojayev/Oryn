@@ -248,14 +248,17 @@ fn a_7z_names_items_it_could_not_write_and_keeps_the_rest() {
             Item::File("../escape.txt", b"x"),
             Item::File("kept.txt", b"k"),
             Item::File("/abs/rooted.txt", b"r"),
+            Item::File("twin", b"1"),
+            Item::File("./twin", b"2"),
         ],
     );
     let out = tmp.path().join("out");
     let err = extract_archive(&path, &out).unwrap_err().to_string();
     assert_eq!(
         err,
-        "Not extracted: ../escape.txt (a name this disk cannot store)"
+        "Not extracted: ../escape.txt (a name this disk cannot store), ./twin (the same name as twin on this disk)"
     );
+    assert_eq!(fs::read(out.join("twin")).unwrap(), b"1");
     assert!(!tmp.path().join("escape.txt").exists());
     assert_eq!(fs::read(out.join("kept.txt")).unwrap(), b"k");
     assert_eq!(fs::read(out.join("abs/rooted.txt")).unwrap(), b"r");
@@ -652,6 +655,8 @@ fn a_link_whose_target_walks_through_an_earlier_link_is_refused() {
             Item::Link("a", "."),
             Item::Link("b", "a/a/../x"),
             Item::Link("c", "a"),
+            Item::Dir("d/"),
+            Item::Link("d/up", "../c"),
         ],
     );
     let out = tmp.path().join("out");
@@ -661,6 +666,7 @@ fn a_link_whose_target_walks_through_an_earlier_link_is_refused() {
         "Not extracted: b (a link that points outside this folder)"
     );
     assert!(out.join("c").is_symlink());
+    assert!(out.join("d/up").is_symlink());
 }
 
 #[cfg(unix)]
