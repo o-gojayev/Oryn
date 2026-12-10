@@ -170,8 +170,8 @@ fn write_parts(
             sink.emit(json!({"type": "file", "path": shown, "bytes": done, "total": len}));
         }
     }
-    let line = checksum::list_line(&hasher.finish(), &shown);
-    create(&dir.join(sum_name(name)), made)?.write_all(line.as_bytes())?;
+    let line = checksum::list_line(&hasher.finish(), name);
+    create(&dir.join(sum_name(name)), made)?.write_all(&line)?;
     sink.emit(json!({"type": "done", "path": shown}));
     Ok(parts.len())
 }
@@ -873,7 +873,8 @@ mod tests {
     fn a_checksum_file_that_cannot_be_read_stops_the_join() {
         let (_tmp, src, out, back) = setup(3000);
         split_in_thousands(&src, &out);
-        fs::write(out.join("data.bin.sha256"), b"\xff\xfe").unwrap();
+        fs::remove_file(out.join("data.bin.sha256")).unwrap();
+        fs::create_dir(out.join("data.bin.sha256")).unwrap();
         let report = join(&out.join("data.bin.001"), &back, KEEP, &Progress::default());
         assert!(
             failure(&report).starts_with("Couldn't read \u{201c}data.bin.sha256\u{201d}: "),
