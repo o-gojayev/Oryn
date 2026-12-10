@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Files of 64 MB or more are written to disk before they get their final name, so a crash or power loss cannot leave an empty file in place. (#413)
 
 ### Fixed
+- Checksums hashes many small files about four times faster, and checking a checksum file reads each file once, even when the list could be SHA-256 or BLAKE3. Picking SHA-1 or MD5 hashes only that algorithm, and only files that changed are hashed again.
+- Checksum files keep file names that are not UTF-8 byte for byte, so such files check out instead of showing as missing. More list names are read, such as `SHA256SUMS.txt`, `*.sha256sum`, `*.blake3` and `BLAKE3SUMS`.
+- Checking a checksum file shows a progress bar measured against the listed files. A file that is swapped for a pipe or a link while it is being checked is reported instead of read, and on Windows a folder whose path cannot be resolved is still checked.
 - Download in the server tool writes to a work file first, so a download that fails or breaks off keeps the local file it would replace. Before, that file was emptied at the start.
 
 ## [0.0.18] - 2026-12-05

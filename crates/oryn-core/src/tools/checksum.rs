@@ -1,4 +1,5 @@
-use std::fs::{File, OpenOptions};
+use std::ffi::{OsStr, OsString};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -61,10 +62,26 @@ impl Algo {
         }
     }
 
+    fn tags(self) -> &'static [&'static str] {
+        match self {
+            Algo::Sha256 => &["sha256"],
+            Algo::Sha512 => &["sha512"],
+            Algo::Blake3 => &["b3", "blake3"],
+            Algo::Sha1 => &["sha1"],
+            Algo::Md5 => &["md5"],
+        }
+    }
+
     fn from_name(name: &str) -> Option<Algo> {
-        let name = name.to_ascii_lowercase();
+        let lower = name.to_ascii_lowercase();
+        let name = lower.strip_suffix(".txt").unwrap_or(&lower);
         Algo::ALL.into_iter().find(|a| {
-            name.ends_with(&format!(".{}", a.ext())) || name == format!("{}sums", a.ext())
+            a.tags().iter().any(|tag| {
+                ["", "sum", "sums"].into_iter().any(|end| {
+                    let word = format!("{tag}{end}");
+                    name.ends_with(&format!(".{word}")) || (!end.is_empty() && name == word)
+                })
+            })
         })
     }
 }
@@ -118,6 +135,87 @@ impl Hasher {
 
 pub type Sums = Vec<(Algo, String)>;
 
+const CHUNK: usize = 1 << 20;
+
+fn not_a_file() -> io::Error {
+    io::Error::new(ErrorKind::InvalidInput, "Not a file")
+}
+
+fn replaced() -> io::Error {
+    io::Error::other("Replaced during the check")
+}
+
+#[cfg(unix)]
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    let stamp = |m: &Metadata| (m.len(), m.modified().ok(), m.created().ok());
+    stamp(a) == stamp(b)
+}
+
+#[cfg(unix)]
+fn link_is_not_a_file(e: io::Error) -> io::Error {
+    match e.raw_os_error() {
+        Some(libc::ELOOP) => not_a_file(),
+        _ => e,
+    }
+}
+
+#[cfg(not(unix))]
+fn link_is_not_a_file(e: io::Error) -> io::Error {
+    e
+}
+
+fn open_as(path: &Path, before: &Metadata, follow: bool) -> io::Result<(File, u64)> {
+    if !before.is_file() {
+        return Err(not_a_file());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let link = if follow { 0 } else { libc::O_NOFOLLOW };
+        options.custom_flags(libc::O_NONBLOCK | link);
+    }
+    #[cfg(not(unix))]
+    let _ = follow;
+    let file = options.open(path).map_err(link_is_not_a_file)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(not_a_file());
+    }
+    if !same_file(before, &meta) {
+        return Err(replaced());
+    }
+    Ok((file, meta.len()))
+}
+
+fn read_chunks(
+    mut file: File,
+    size: usize,
+    done: &AtomicU64,
+    stop: &dyn Fn() -> bool,
+    mut each: impl FnMut(&[u8]),
+) -> io::Result<bool> {
+    let mut buf = vec![0u8; size];
+    loop {
+        if stop() {
+            return Ok(false);
+        }
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        each(&buf[..n]);
+        done.fetch_add(n as u64, Ordering::Relaxed);
+    }
+}
+
 pub fn hash_file(
     path: &Path,
     algos: &[Algo],
@@ -133,56 +231,96 @@ pub fn hash_file_until(
     done: &AtomicU64,
     stop: impl Fn() -> bool,
 ) -> io::Result<Option<Sums>> {
-    let mut file = File::open(path)?;
-    if let [algo] = algos {
-        let mut state = Hasher::new(*algo);
-        let mut buf = vec![0u8; 1 << 20];
-        loop {
-            if stop() {
-                return Ok(None);
-            }
-            let n = file.read(&mut buf)?;
-            if n == 0 {
-                return Ok(Some(vec![(*algo, state.finish())]));
-            }
-            state.update(&buf[..n]);
-            done.fetch_add(n as u64, Ordering::Relaxed);
-        }
+    let before = path.metadata()?;
+    hash_open(open_as(path, &before, true)?, algos, done, &stop)
+}
+
+fn hash_open(
+    (file, len): (File, u64),
+    algos: &[Algo],
+    done: &AtomicU64,
+    stop: &dyn Fn() -> bool,
+) -> io::Result<Option<Sums>> {
+    if len > CHUNK as u64 && algos.len() > 1 {
+        return hash_parallel(file, algos, done, stop);
     }
+    let size = (len.min(CHUNK as u64) as usize).max(8 << 10);
+    let mut states: Vec<Hasher> = algos.iter().map(|&a| Hasher::new(a)).collect();
+    let finished = read_chunks(file, size, done, stop, |chunk| {
+        for state in &mut states {
+            state.update(chunk);
+        }
+    })?;
+    let sums = algos
+        .iter()
+        .copied()
+        .zip(states.into_iter().map(Hasher::finish));
+    Ok(finished.then(|| sums.collect()))
+}
+
+const DEPTH: usize = 4;
+
+type Chunk = (Arc<Vec<u8>>, usize);
+
+fn hash_parallel(
+    mut file: File,
+    algos: &[Algo],
+    done: &AtomicU64,
+    stop: &dyn Fn() -> bool,
+) -> io::Result<Option<Sums>> {
     std::thread::scope(|scope| {
-        let mut senders = Vec::new();
+        let mut lanes = Vec::new();
         let mut workers = Vec::new();
         for &algo in algos {
-            let (tx, rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(4);
-            senders.push(tx);
-            workers.push(scope.spawn(move || {
+            let (tx, rx) = mpsc::channel::<Chunk>();
+            let (ack, acks) = mpsc::channel::<()>();
+            let worker = std::thread::Builder::new().spawn_scoped(scope, move || {
                 let mut state = Hasher::new(algo);
-                for chunk in rx {
-                    state.update(&chunk);
+                for (chunk, n) in rx {
+                    state.update(&chunk[..n]);
+                    drop(chunk);
+                    let _ = ack.send(());
                 }
                 (algo, state.finish())
-            }));
+            })?;
+            lanes.push((tx, acks));
+            workers.push(worker);
         }
-        loop {
+        let mut sent = std::collections::VecDeque::with_capacity(DEPTH);
+        let finished = loop {
             if stop() {
-                return Ok(None);
+                break false;
             }
-            let mut buf = vec![0u8; 1 << 20];
+            let mut buf = match sent.len() {
+                DEPTH => {
+                    for (_, acks) in &lanes {
+                        let _ = acks.recv();
+                    }
+                    let oldest = sent.pop_front().unwrap_or_default();
+                    Arc::try_unwrap(oldest).unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
+            buf.resize(CHUNK, 0);
             let n = file.read(&mut buf)?;
             if n == 0 {
-                break;
+                break true;
             }
-            buf.truncate(n);
             let chunk = Arc::new(buf);
-            for tx in &senders {
-                let _ = tx.send(chunk.clone());
+            for (tx, _) in &lanes {
+                let _ = tx.send((chunk.clone(), n));
             }
+            sent.push_back(chunk);
             done.fetch_add(n as u64, Ordering::Relaxed);
-        }
-        drop(senders);
+        };
+        drop(sent);
+        drop(lanes);
         let sums: Option<Sums> = workers.into_iter().map(|w| w.join().ok()).collect();
         let stopped = io::Error::other("Hashing stopped unexpectedly");
-        sums.map(Some).ok_or(stopped)
+        match finished {
+            true => sums.map(Some).ok_or(stopped),
+            false => Ok(None),
+        }
     })
 }
 
@@ -202,16 +340,47 @@ pub fn not_downloaded(path: &Path) -> bool {
     listing_state(path) == CloudState::Placeholder
 }
 
-pub fn list_line(hex: &str, name: &str) -> String {
-    if name.contains(['\\', '\n', '\r']) {
-        let name = name
-            .replace('\\', "\\\\")
-            .replace('\n', "\\n")
-            .replace('\r', "\\r");
-        format!("\\{hex}  {name}\n")
-    } else {
-        format!("{hex}  {name}\n")
+#[cfg(unix)]
+fn os_bytes(s: &OsStr) -> Vec<u8> {
+    use std::os::unix::ffi::OsStrExt;
+    s.as_bytes().to_vec()
+}
+
+#[cfg(not(unix))]
+fn os_bytes(s: &OsStr) -> Vec<u8> {
+    s.to_string_lossy().into_owned().into_bytes()
+}
+
+#[cfg(unix)]
+fn bytes_os(b: Vec<u8>) -> OsString {
+    use std::os::unix::ffi::OsStringExt;
+    OsString::from_vec(b)
+}
+
+#[cfg(not(unix))]
+fn bytes_os(b: Vec<u8>) -> OsString {
+    String::from_utf8_lossy(&b).into_owned().into()
+}
+
+pub fn list_line(hex: &str, name: &OsStr) -> Vec<u8> {
+    let name = os_bytes(name);
+    let odd = name.iter().any(|b| matches!(b, b'\\' | b'\n' | b'\r'));
+    let mut line = Vec::with_capacity(hex.len() + name.len() + 4);
+    if odd {
+        line.push(b'\\');
     }
+    line.extend_from_slice(hex.as_bytes());
+    line.extend_from_slice(b"  ");
+    for b in name {
+        match (odd, b) {
+            (true, b'\\') => line.extend_from_slice(b"\\\\"),
+            (true, b'\n') => line.extend_from_slice(b"\\n"),
+            (true, b'\r') => line.extend_from_slice(b"\\r"),
+            _ => line.push(b),
+        }
+    }
+    line.push(b'\n');
+    line
 }
 
 pub fn list_path(dir: &Path, targets: &[PathBuf], algo: Algo) -> PathBuf {
@@ -219,15 +388,21 @@ pub fn list_path(dir: &Path, targets: &[PathBuf], algo: Algo) -> PathBuf {
         [one] => one.file_name(),
         _ => dir.file_name(),
     };
-    let stem = named.map_or("checksums".into(), |n| n.to_string_lossy());
-    dir.join(format!("{stem}.{}", algo.ext()))
+    let mut name = named.map_or_else(|| OsString::from("checksums"), OsStr::to_os_string);
+    name.push(".");
+    name.push(algo.ext());
+    dir.join(name)
 }
 
-fn slash_path(rel: &Path) -> String {
-    rel.components()
-        .map(|c| c.as_os_str().to_string_lossy())
-        .collect::<Vec<_>>()
-        .join("/")
+fn slash_name(rel: &Path) -> OsString {
+    let mut name = OsString::new();
+    for (i, part) in rel.components().enumerate() {
+        if i > 0 {
+            name.push("/");
+        }
+        name.push(part.as_os_str());
+    }
+    name
 }
 
 pub fn create_list(
@@ -246,21 +421,22 @@ pub fn create_list(
             if let (true, Ok(rel)) = (entry.file_type().is_file(), entry.path().strip_prefix(base))
             {
                 total.fetch_add(entry.metadata()?.len(), Ordering::Relaxed);
-                files.push((entry.path().to_path_buf(), slash_path(rel)));
+                files.push((entry.path().to_path_buf(), slash_name(rel)));
             }
         }
     }
     if files.is_empty() {
         return Err(io::Error::other("There are no files to list"));
     }
-    let mut text = String::new();
+    let mut text = Vec::new();
     for (path, name) in &files {
+        let shown = name.to_string_lossy();
         if not_downloaded(path) {
-            return Err(io::Error::other(format!("{name} is not downloaded")));
+            return Err(io::Error::other(format!("{shown} is not downloaded")));
         }
-        let named = |e: io::Error| io::Error::new(e.kind(), format!("{name}: {e}"));
+        let named = |e: io::Error| io::Error::new(e.kind(), format!("{shown}: {e}"));
         match hash_file(path, &[algo], done, cancel).map_err(named)? {
-            Some(sums) => text.push_str(&list_line(&sums[0].1, name)),
+            Some(sums) => text.extend(list_line(&sums[0].1, name)),
             None => return Err(ErrorKind::Interrupted.into()),
         }
     }
@@ -276,7 +452,7 @@ pub fn create_list(
         .create_new(true)
         .open(out)
         .map_err(exists)?;
-    let written = file.write_all(text.as_bytes());
+    let written = file.write_all(&text);
     let _ = written.is_err().then(|| std::fs::remove_file(out));
     written?;
     Ok(files.len())
@@ -284,55 +460,59 @@ pub fn create_list(
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
-    pub name: String,
+    pub name: OsString,
     pub hex: Option<String>,
 }
 
-fn unescape(s: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut chars = s.chars();
-    while let Some(c) = chars.next() {
-        out.push(match c {
-            '\\' => match chars.next()? {
-                '\\' => '\\',
-                'n' => '\n',
-                'r' => '\r',
+fn unescape(s: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.iter();
+    while let Some(&b) = bytes.next() {
+        out.push(match b {
+            b'\\' => match bytes.next()? {
+                b'\\' => b'\\',
+                b'n' => b'\n',
+                b'r' => b'\r',
                 _ => return None,
             },
-            c => c,
+            b => b,
         });
     }
     Some(out)
 }
 
-fn parse_line(line: &str) -> Listed {
-    let (escaped, rest) = match line.strip_prefix('\\') {
+fn parse_line(line: &[u8]) -> Listed {
+    let (escaped, rest) = match line.strip_prefix(b"\\") {
         Some(rest) => (true, rest),
         None => (false, line),
     };
-    let parsed = rest.split_once(' ').and_then(|(hex, name)| {
-        let name = name.strip_prefix(' ').or_else(|| name.strip_prefix('*'))?;
+    let parsed = rest.iter().position(|&b| b == b' ').and_then(|at| {
+        let (hex, name) = (&rest[..at], &rest[at + 1..]);
+        let name = name
+            .strip_prefix(b" ")
+            .or_else(|| name.strip_prefix(b"*"))?;
         let name = if escaped {
             unescape(name)?
         } else {
-            name.to_string()
+            name.to_vec()
         };
-        let valid = !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        let valid = !hex.is_empty() && hex.iter().all(u8::is_ascii_hexdigit);
         (valid && !name.is_empty()).then(|| Listed {
-            name,
-            hex: Some(hex.to_ascii_lowercase()),
+            name: bytes_os(name),
+            hex: Some(String::from_utf8_lossy(hex).to_ascii_lowercase()),
         })
     });
     parsed.unwrap_or_else(|| Listed {
-        name: line.to_string(),
+        name: bytes_os(line.to_vec()),
         hex: None,
     })
 }
 
-pub fn parse_list(file_name: &str, text: &str) -> (Vec<Algo>, Vec<Listed>) {
+pub fn parse_list(file_name: &str, text: &[u8]) -> (Vec<Algo>, Vec<Listed>) {
     let lines: Vec<Listed> = text
-        .lines()
-        .filter(|l| !l.trim().is_empty())
+        .split(|&b| b == b'\n')
+        .map(|l| l.strip_suffix(b"\r").unwrap_or(l))
+        .filter(|l| !l.trim_ascii().is_empty())
         .map(parse_line)
         .collect();
     let algos = match Algo::from_name(file_name) {
@@ -355,10 +535,11 @@ pub const LIST_CAP: u64 = 64 << 20;
 
 pub fn read_list(path: &Path) -> io::Result<(Vec<Algo>, Vec<Listed>)> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let mut text = String::new();
-    File::open(path)?
+    let mut text = Vec::new();
+    open_as(path, &path.metadata()?, true)?
+        .0
         .take(LIST_CAP + 1)
-        .read_to_string(&mut text)?;
+        .read_to_end(&mut text)?;
     if text.len() as u64 > LIST_CAP {
         return Err(io::Error::new(
             ErrorKind::InvalidData,
@@ -374,7 +555,7 @@ pub fn read_list(path: &Path) -> io::Result<(Vec<Algo>, Vec<Listed>)> {
     }
 }
 
-fn inside(base: &Path, name: &str) -> Option<PathBuf> {
+fn inside(base: &Path, name: &OsStr) -> Option<PathBuf> {
     let rel = Path::new(name);
     rel.components()
         .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
@@ -390,39 +571,53 @@ pub enum Status {
     Invalid,
 }
 
-pub fn check(
+fn status_of(e: io::Error) -> Status {
+    match e.kind() {
+        ErrorKind::NotFound => Status::Missing,
+        _ => Status::Unreadable(e.to_string()),
+    }
+}
+
+struct Target {
+    path: PathBuf,
+    meta: Metadata,
+}
+
+fn no_links(base: &Path, path: &Path) -> Result<PathBuf, Status> {
+    let mut at = base.to_path_buf();
+    for part in path.strip_prefix(base).unwrap_or(path).components() {
+        at.push(part);
+        if at.symlink_metadata().map_err(status_of)?.is_symlink() {
+            return Err(Status::Invalid);
+        }
+    }
+    Ok(at)
+}
+
+fn locate(
+    root: Option<&Path>,
     base: &Path,
     listed: &Listed,
-    algo: Algo,
-    done: &AtomicU64,
-    cancel: &AtomicBool,
-) -> Option<Status> {
+    hex_len: usize,
+    canon: fn(&Path) -> io::Result<PathBuf>,
+) -> Result<Target, Status> {
     let (Some(hex), Some(path)) = (&listed.hex, inside(base, &listed.name)) else {
-        return Some(Status::Invalid);
+        return Err(Status::Invalid);
     };
-    if hex.len() != algo.hex_len() {
-        return Some(Status::Invalid);
+    if hex.len() != hex_len {
+        return Err(Status::Invalid);
     }
     if not_downloaded(&path) {
-        return Some(Status::Unreadable("Not downloaded".to_string()));
+        return Err(Status::Unreadable("Not downloaded".to_string()));
     }
-    let real = match path.canonicalize() {
-        Ok(real) => real,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Some(Status::Missing),
-        Err(e) => return Some(Status::Unreadable(e.to_string())),
+    let real = match (root, canon(&path)) {
+        (_, Err(e)) if e.kind() == ErrorKind::NotFound => return Err(Status::Missing),
+        (Some(root), Ok(real)) if real.starts_with(root) => real,
+        (Some(_), Ok(_)) => return Err(Status::Invalid),
+        _ => no_links(base, &path)?,
     };
-    if !base.canonicalize().is_ok_and(|root| real.starts_with(root)) {
-        return Some(Status::Invalid);
-    }
-    if !real.is_file() {
-        return Some(Status::Unreadable("Not a file".to_string()));
-    }
-    match hash_file(&real, &[algo], done, cancel) {
-        Ok(Some(sums)) if sums[0].1 == *hex => Some(Status::Ok),
-        Ok(Some(_)) => Some(Status::Failed),
-        Ok(None) => None,
-        Err(e) => Some(Status::Unreadable(e.to_string())),
-    }
+    let meta = real.symlink_metadata().map_err(status_of)?;
+    Ok(Target { path: real, meta })
 }
 
 pub fn check_list(
@@ -430,28 +625,56 @@ pub fn check_list(
     algos: &[Algo],
     lines: &[Listed],
     done: &AtomicU64,
+    total: &AtomicU64,
     cancel: &AtomicBool,
     mut each: impl FnMut(Algo, Status),
 ) {
-    let Some((&first, mut others)) = algos.split_first() else {
+    let Some(first) = algos.first() else {
         return;
     };
-    let mut algo = first;
-    for line in lines {
-        let Some(mut status) = check(base, line, algo, done, cancel) else {
-            break;
+    let root = base.canonicalize().ok();
+    let found: Vec<Result<Target, Status>> = lines
+        .iter()
+        .map(|l| {
+            locate(
+                root.as_deref(),
+                base,
+                l,
+                first.hex_len(),
+                Path::canonicalize,
+            )
+        })
+        .collect();
+    total.fetch_add(
+        found
+            .iter()
+            .flatten()
+            .filter(|t| t.meta.is_file())
+            .map(|t| t.meta.len())
+            .sum(),
+        Ordering::Relaxed,
+    );
+    let mut algos = algos;
+    for (line, found) in lines.iter().zip(found) {
+        let read = |t: Target| {
+            let opened = open_as(&t.path, &t.meta, false)?;
+            hash_open(opened, algos, done, &|| cancel.load(Ordering::Relaxed))
         };
-        if status == Status::Failed {
-            let ok = |a: &&Algo| check(base, line, **a, done, cancel) == Some(Status::Ok);
-            if let Some(&other) = others.iter().find(ok) {
-                algo = other;
-                status = Status::Ok;
+        let status = match found.map(read) {
+            Err(status) => status,
+            Ok(Ok(None)) => return,
+            Ok(Err(e)) => Status::Unreadable(e.to_string()),
+            Ok(Ok(Some(sums))) => {
+                match sums.iter().position(|(_, s)| Some(s) == line.hex.as_ref()) {
+                    Some(hit) => {
+                        algos = &algos[hit..=hit];
+                        Status::Ok
+                    }
+                    None => Status::Failed,
+                }
             }
-        }
-        if matches!(status, Status::Ok | Status::Failed) {
-            others = &[];
-        }
-        each(algo, status);
+        };
+        each(algos[0], status);
     }
 }
 
@@ -567,6 +790,69 @@ mod tests {
         assert_eq!(sum(&s, Algo::Sha256), hex::encode(Sha256::digest(&data)));
         assert_eq!(sum(&s, Algo::Md5), hex::encode(Md5::digest(&data)));
         assert_eq!(sum(&s, Algo::Blake3), blake3::hash(&data).to_hex().as_str());
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("long");
+        std::fs::write(&p, &data).unwrap();
+        let done = AtomicU64::new(0);
+        let one = hash_file(&p, &[Algo::Sha1], &done, &AtomicBool::new(false));
+        assert_eq!(
+            one.unwrap().unwrap(),
+            [(Algo::Sha1, sum(&s, Algo::Sha1).into())]
+        );
+        assert_eq!(done.load(Ordering::Relaxed), data.len() as u64);
+        let stopped = hash_file(&p, &Algo::ALL, &done, &AtomicBool::new(true));
+        assert_eq!(stopped.unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_or_folder_fails_at_once_instead_of_blocking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let pipe = tmp.path().join("pipe.sha256");
+        let fifo = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        let (done, go) = (AtomicU64::new(0), AtomicBool::new(false));
+        for path in [&pipe, &tmp.path().to_path_buf()] {
+            let err = hash_file(path, &[Algo::Sha256], &done, &go).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput);
+            assert_eq!(err.to_string(), "Not a file");
+        }
+        assert_eq!(read_list(&pipe).unwrap_err().to_string(), "Not a file");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_swapped_after_the_check_is_not_hashed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path().join("f");
+        std::fs::write(&p, "abc").unwrap();
+        std::fs::write(tmp.path().join("other"), "abd").unwrap();
+        let before = p.symlink_metadata().unwrap();
+        let swap = |to: &dyn Fn(&Path)| {
+            std::fs::remove_file(&p).unwrap();
+            to(&p);
+            open_as(&p, &before, false)
+                .map(|_| ())
+                .unwrap_err()
+                .to_string()
+        };
+        let fifo = |p: &Path| {
+            let name = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o644) }, 0);
+        };
+        let link = |p: &Path| std::os::unix::fs::symlink(tmp.path().join("other"), p).unwrap();
+        std::fs::write(tmp.path().join("spare"), "abd").unwrap();
+        let copy = |p: &Path| std::fs::rename(tmp.path().join("spare"), p).unwrap();
+        assert_eq!(swap(&fifo), "Not a file");
+        assert_eq!(swap(&link), "Not a file");
+        assert_eq!(swap(&copy), "Replaced during the check");
+        std::fs::remove_file(&p).unwrap();
+        std::fs::write(&p, "abc").unwrap();
+        let before = p.symlink_metadata().unwrap();
+        assert_eq!(open_as(&p, &before, false).unwrap().1, 3);
+        let dir = tmp.path().metadata().unwrap();
+        let err = open_as(tmp.path(), &dir, true).map(|_| ()).unwrap_err();
+        assert_eq!(err.to_string(), "Not a file");
     }
 
     #[test]
@@ -576,6 +862,21 @@ mod tests {
         assert_eq!(Algo::from_name("x.b3"), Some(Algo::Blake3));
         assert_eq!(Algo::from_name("MD5SUMS"), Some(Algo::Md5));
         assert_eq!(Algo::from_name("notes.txt"), None);
+        for (name, algo) in [
+            ("SHA256SUMS.txt", Algo::Sha256),
+            ("release.sha256sum", Algo::Sha256),
+            ("disk.img.sha512.txt", Algo::Sha512),
+            ("BLAKE3SUMS", Algo::Blake3),
+            ("tree.blake3", Algo::Blake3),
+            ("b3sums.txt", Algo::Blake3),
+            ("old.md5sum", Algo::Md5),
+            ("SHA1SUM", Algo::Sha1),
+        ] {
+            assert_eq!(Algo::from_name(name), Some(algo), "{name}");
+        }
+        for not_a_list in ["sha256.txt", "md5", "x.sha256s", "a.b3.zip"] {
+            assert_eq!(Algo::from_name(not_a_list), None, "{not_a_list}");
+        }
         assert!(is_list("photos.sha1"));
         assert!(is_list("CHECKSUMS"));
         assert!(is_list("checksums.txt"));
@@ -630,15 +931,33 @@ mod tests {
             &algos,
             &lines,
             &AtomicU64::new(0),
+            &AtomicU64::new(0),
             &AtomicBool::new(false),
             |a, s| got.push((a, s)),
         );
         let used = got.iter().map(|(a, _)| *a).collect();
-        let names = lines.iter().map(|l| l.name.clone());
+        let names = lines.iter().map(|l| l.name.to_string_lossy().into_owned());
         (
             used,
             names.zip(got.into_iter().map(|(_, s)| Some(s))).collect(),
         )
+    }
+
+    fn check_one(base: &Path, listed: &Listed, stop: bool) -> Option<Status> {
+        let mut got = None;
+        let (done, total) = (AtomicU64::new(0), AtomicU64::new(0));
+        let cancel = AtomicBool::new(stop);
+        let lines = std::slice::from_ref(listed);
+        check_list(
+            base,
+            &[Algo::Sha256],
+            lines,
+            &done,
+            &total,
+            &cancel,
+            |_, s| got = Some(s),
+        );
+        got
     }
 
     fn verify(list: &Path) -> Vec<(String, Option<Status>)> {
@@ -690,25 +1009,28 @@ mod tests {
 
     #[test]
     fn odd_names_are_escaped_like_coreutils() {
-        assert_eq!(list_line("ab", "a\\b\nc\rd"), "\\ab  a\\\\b\\nc\\rd\n");
         assert_eq!(
-            parse_line("\\ab  a\\\\b\\nc\\rd"),
+            list_line("ab", OsStr::new("a\\b\nc\rd")),
+            b"\\ab  a\\\\b\\nc\\rd\n"
+        );
+        assert_eq!(
+            parse_line(b"\\ab  a\\\\b\\nc\\rd"),
             Listed {
                 name: "a\\b\nc\rd".into(),
                 hex: Some("ab".into())
             }
         );
-        assert_eq!(parse_line("\\ab  bad\\q").hex, None);
-        assert_eq!(parse_line("\\ab  bad\\").hex, None);
+        assert_eq!(parse_line(b"\\ab  bad\\q").hex, None);
+        assert_eq!(parse_line(b"\\ab  bad\\").hex, None);
         assert_eq!(
-            parse_line("AB *bin.dat"),
+            parse_line(b"AB *bin.dat"),
             Listed {
                 name: "bin.dat".into(),
                 hex: Some("ab".into())
             }
         );
         for bad in ["nohash", "ab", "zz  name", " name", "ab -name", "ab  "] {
-            assert_eq!(parse_line(bad).hex, None, "{bad}");
+            assert_eq!(parse_line(bad.as_bytes()).hex, None, "{bad}");
         }
     }
 
@@ -730,18 +1052,51 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_utf8_keeps_its_bytes() {
+        use std::os::unix::ffi::OsStrExt;
+        let name = OsStr::from_bytes(b"caf\xe9\\.txt");
+        let line = list_line(ABC_SHA256, name);
+        assert_eq!(
+            line,
+            [b"\\", ABC_SHA256.as_bytes(), b"  caf\xe9\\\\.txt\n"].concat()
+        );
+        let listed = parse_line(&line[..line.len() - 1]);
+        assert_eq!(listed.name, name);
+        let rel = Path::new(OsStr::from_bytes(b"d\xff/caf\xe9"));
+        assert_eq!(slash_name(rel).as_bytes(), b"d\xff/caf\xe9");
+        #[cfg(target_os = "linux")]
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let file = tmp.path().join(OsStr::from_bytes(b"caf\xe9"));
+            std::fs::write(&file, "abc").unwrap();
+            assert_eq!(
+                create(tmp.path(), std::slice::from_ref(&file), Algo::Sha256).unwrap(),
+                1
+            );
+            let list = tmp.path().join(OsStr::from_bytes(b"caf\xe9.sha256"));
+            assert_eq!(
+                std::fs::read(&list).unwrap(),
+                [ABC_SHA256.as_bytes(), b"  caf\xe9\n"].concat()
+            );
+            assert_eq!(verify(&list)[0].1, Some(Status::Ok));
+        }
+    }
+
     #[test]
     fn the_algorithm_comes_from_the_name_or_the_hash_length() {
         let md5 = "900150983cd24fb0d6963f7d28e17f72  a\n";
+        let md5 = md5.as_bytes();
         assert_eq!(parse_list("CHECKSUMS", md5).0, [Algo::Md5]);
         assert_eq!(parse_list("x.sha1", md5).0, [Algo::Sha1]);
         let sha256 = format!("junk\n\n{}  a\r\n", "0".repeat(64));
-        let (algos, lines) = parse_list("CHECKSUMS", &sha256);
+        let (algos, lines) = parse_list("CHECKSUMS", sha256.as_bytes());
         assert_eq!(algos, [Algo::Sha256, Algo::Blake3]);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1].name, "a");
-        assert!(parse_list("CHECKSUMS", "abc  a\n").0.is_empty());
-        assert!(parse_list("CHECKSUMS", "").0.is_empty());
+        assert!(parse_list("CHECKSUMS", b"abc  a\n").0.is_empty());
+        assert!(parse_list("CHECKSUMS", b"").0.is_empty());
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("CHECKSUMS"), "junk\n").unwrap();
         let err = read_list(&tmp.path().join("CHECKSUMS")).unwrap_err();
@@ -781,14 +1136,8 @@ mod tests {
             got[4..].iter().all(|s| *s == Some(Status::Invalid)),
             "{got:?}"
         );
-        let cancelled = check(
-            &dir,
-            &parse_line(&format!("{abc}  good")),
-            Algo::Sha256,
-            &AtomicU64::new(0),
-            &AtomicBool::new(true),
-        );
-        assert_eq!(cancelled, None);
+        let good = parse_line(format!("{abc}  good").as_bytes());
+        assert_eq!(check_one(&dir, &good, true), None);
     }
 
     #[test]
@@ -798,14 +1147,8 @@ mod tests {
         std::fs::write(&p, "abc").unwrap();
         crate::cloud::simulate(&p, Some(CloudState::Placeholder));
         let err = create(tmp.path(), std::slice::from_ref(&p), Algo::Sha256).unwrap_err();
-        let listed = parse_line(&format!("{}  cloud.bin", "0".repeat(64)));
-        let status = check(
-            tmp.path(),
-            &listed,
-            Algo::Sha256,
-            &AtomicU64::new(0),
-            &AtomicBool::new(false),
-        );
+        let listed = parse_line(format!("{}  cloud.bin", "0".repeat(64)).as_bytes());
+        let status = check_one(tmp.path(), &listed, false);
         crate::cloud::simulate(&p, None);
         assert_eq!(err.to_string(), "cloud.bin is not downloaded");
         assert_eq!(status, Some(Status::Unreadable("Not downloaded".into())));
@@ -858,7 +1201,10 @@ mod tests {
     }
 
     fn write_list(dir: &Path, name: &str, lines: &[(&str, &str)]) -> PathBuf {
-        let text: String = lines.iter().map(|(h, n)| list_line(h, n)).collect();
+        let text: Vec<u8> = lines
+            .iter()
+            .flat_map(|(h, n)| list_line(h, OsStr::new(n)))
+            .collect();
         std::fs::write(dir.join(name), text).unwrap();
         dir.join(name)
     }
@@ -883,7 +1229,7 @@ mod tests {
     }
 
     #[test]
-    fn a_changed_first_file_keeps_a_sha256_list_on_sha256() {
+    fn a_changed_first_file_does_not_settle_which_algorithm_a_list_uses() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a"), "abd").unwrap();
         std::fs::write(tmp.path().join("b"), "abc").unwrap();
@@ -893,31 +1239,84 @@ mod tests {
             &[(ABC_SHA256, "a"), (ABC_B3, "b")],
         );
         let (used, got) = verify_with(&list);
-        assert_eq!(used, [Algo::Sha256, Algo::Sha256]);
+        assert_eq!(used, [Algo::Sha256, Algo::Blake3]);
         let got: Vec<_> = got.into_iter().map(|(_, s)| s.unwrap()).collect();
-        assert_eq!(got, [Status::Failed, Status::Failed]);
+        assert_eq!(got, [Status::Failed, Status::Ok]);
     }
 
     #[test]
     fn checking_a_list_stops_on_cancel_and_needs_an_algorithm() {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("a"), "abc").unwrap();
-        let lines = [parse_line(&format!("{ABC_SHA256}  a"))];
+        let lines = [parse_line(format!("{ABC_SHA256}  a").as_bytes())];
         let mut seen = 0;
         let mut count = |_, _| seen += 1;
-        let done = AtomicU64::new(0);
+        let (done, total) = (AtomicU64::new(0), AtomicU64::new(0));
         let (go, stop) = (AtomicBool::new(false), AtomicBool::new(true));
-        check_list(tmp.path(), &[Algo::Sha256], &lines, &done, &go, &mut count);
-        check_list(
-            tmp.path(),
-            &[Algo::Sha256],
-            &lines,
-            &done,
-            &stop,
-            &mut count,
-        );
-        check_list(tmp.path(), &[], &lines, &done, &go, &mut count);
+        let sha = [Algo::Sha256];
+        check_list(tmp.path(), &sha, &lines, &done, &total, &go, &mut count);
+        check_list(tmp.path(), &sha, &lines, &done, &total, &stop, &mut count);
+        check_list(tmp.path(), &[], &lines, &done, &total, &go, &mut count);
         assert_eq!(seen, 1);
+        assert_eq!(done.load(Ordering::Relaxed), 3);
+        assert_eq!(total.load(Ordering::Relaxed), 6);
+    }
+
+    #[test]
+    fn progress_counts_each_listed_file_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a"), "abd").unwrap();
+        std::fs::write(tmp.path().join("b"), "abc").unwrap();
+        std::fs::write(tmp.path().join("c"), "abcd").unwrap();
+        std::fs::create_dir(tmp.path().join("folder")).unwrap();
+        let list = write_list(
+            tmp.path(),
+            "CHECKSUMS",
+            &[
+                (ABC_B3, "a"),
+                (ABC_B3, "b"),
+                (ABC_B3, "gone"),
+                (ABC_B3, "folder"),
+            ],
+        );
+        let (algos, lines) = read_list(&list).unwrap();
+        assert_eq!(algos, [Algo::Sha256, Algo::Blake3]);
+        let (done, total) = (AtomicU64::new(0), AtomicU64::new(0));
+        let mut got = Vec::new();
+        let go = AtomicBool::new(false);
+        check_list(tmp.path(), &algos, &lines, &done, &total, &go, |a, s| {
+            got.push((a, s))
+        });
+        assert_eq!(done.load(Ordering::Relaxed), 6);
+        assert_eq!(total.load(Ordering::Relaxed), 6);
+        assert_eq!(
+            got[..2],
+            [(Algo::Sha256, Status::Failed), (Algo::Blake3, Status::Ok)]
+        );
+    }
+
+    fn fails(_: &Path) -> io::Result<PathBuf> {
+        Err(io::Error::from(ErrorKind::Unsupported))
+    }
+
+    #[test]
+    fn a_path_that_cannot_be_resolved_is_checked_for_links_instead() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path();
+        std::fs::create_dir(base.join("sub")).unwrap();
+        std::fs::write(base.join("sub/a"), "abc").unwrap();
+        let line = |name: &str| parse_line(format!("{ABC_SHA256}  {name}").as_bytes());
+        let found = locate(None, base, &line("sub/a"), 64, fails).unwrap();
+        assert_eq!(found.path, base.join("sub/a"));
+        assert_eq!(found.meta.len(), 3);
+        let missing = locate(Some(base), base, &line("sub/b"), 64, fails);
+        assert_eq!(missing.err(), Some(Status::Missing));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("sub"), base.join("link")).unwrap();
+            let linked = locate(None, base, &line("link/a"), 64, fails);
+            assert_eq!(linked.err(), Some(Status::Invalid));
+        }
     }
 
     #[test]
