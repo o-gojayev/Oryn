@@ -290,6 +290,8 @@ fn run_all(
         let dst = batch::destination(dir, &dst, &name, policy);
         let finished = |work: &mut BufWriter<File>| {
             write(src, work)?;
+            work.flush()?;
+            work.get_ref().sync_all()?;
             if progress.is_cancelled() {
                 return Err(io::Error::other(Cancelled).into());
             }
@@ -456,10 +458,11 @@ impl<'a, T> Metered<'a, T> {
 
     fn step(&mut self, count: usize) {
         self.done += count as u64;
+        let total = self.progress.file_total();
         self.progress.emit(json!({
             "type": "file",
-            "bytes": self.done,
-            "total": self.progress.file_total(),
+            "bytes": self.done.min(total),
+            "total": total,
         }));
     }
 
@@ -1050,5 +1053,14 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn progress_never_runs_past_the_file_size() {
+        let p = Progress::default();
+        p.emit(json!({ "type": "file", "bytes": 0, "total": 10 }));
+        let mut metered = Metered::new(Vec::new(), &p);
+        metered.write_all(&[0; 30]).unwrap();
+        assert_eq!(p.bytes_done(), 10);
     }
 }
