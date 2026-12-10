@@ -5533,6 +5533,7 @@ mod shown_parts;
 mod sidebar_rows;
 mod small_window_header;
 mod space_check;
+mod split_join;
 mod spring_folders;
 mod status_bar;
 mod sync_badge_clear;

@@ -74,6 +74,10 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     }),
     ("file-key", "Decrypt\u{2026}", "", || Box::new(DecryptFiles)),
     ("package-open", "Extract Here", "", || Box::new(ExtractHere)),
+    ("scissors-line-dashed", "Split File", "", || {
+        Box::new(SplitFile)
+    }),
+    ("combine", "Join Files", "", || Box::new(JoinFiles)),
     ("clipboard", "Copy Path", "", || Box::new(CopyPath)),
     ("clipboard", "Copy Contents", "", || Box::new(CopyContents)),
     ("clipboard", "Copy Path: Name", "", || {

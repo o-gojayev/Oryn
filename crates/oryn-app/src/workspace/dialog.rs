@@ -19,6 +19,7 @@ use oryn_core::services::fs_transfer::OverwritePolicy;
 use oryn_core::services::remote::{mount, transfer};
 use oryn_core::services::zip_lock::{self, Cipher, Locked, ZipLock};
 use oryn_core::set_date;
+use oryn_core::split_join;
 use oryn_core::tools::launch::{Os, open_with_command, remember, split_command};
 use oryn_core::tools::repo::{DiffLine, LineKind, parse_diff};
 use oryn_core::ui::rename::{numbered_name, validate_name};
@@ -96,6 +97,15 @@ pub enum Dialog {
     },
     SetDate {
         sources: Vec<PathBuf>,
+    },
+    Split {
+        source: PathBuf,
+        dest: PathBuf,
+        len: u64,
+    },
+    JoinClash {
+        first: PathBuf,
+        dest: PathBuf,
     },
     SaveSearch {
         search: SavedSearch,
@@ -295,6 +305,12 @@ impl Dialog {
             Dialog::Mask { selecting: true } => "Select by mask".into(),
             Dialog::Mask { selecting: false } => "Deselect by mask".into(),
             Dialog::SetDate { .. } => "Set Modified Date".into(),
+            Dialog::Split { source, .. } => {
+                format!(
+                    "Split \u{201c}{}\u{201d}",
+                    names(std::slice::from_ref(source))
+                )
+            }
             Dialog::NewFolder { .. } => "New folder".into(),
             Dialog::NewFile { .. } => "New file".into(),
             Dialog::Rename { old, .. } => format!("Rename \u{201c}{old}\u{201d}"),
@@ -352,6 +368,7 @@ impl Dialog {
             Dialog::SaveSearch { .. } => "Save Search".into(),
             Dialog::RenameSearch { .. } => "Rename Saved Search".into(),
             Dialog::TrashClash { .. } => "Restore".into(),
+            Dialog::JoinClash { .. } => "Join Files".into(),
             Dialog::KeyClash { stroke, .. } => {
                 format!("{} is already in use", oryn_core::keymap::pretty(stroke))
             }
@@ -384,6 +401,8 @@ impl Dialog {
         match self {
             Dialog::Mask { .. } => "mask",
             Dialog::SetDate { .. } => "set-date",
+            Dialog::Split { .. } => "split",
+            Dialog::JoinClash { .. } => "join-clash",
             Dialog::NewFolder { .. } => "new-folder",
             Dialog::NewFile { .. } => "new-file",
             Dialog::Rename { .. } => "rename",
@@ -421,6 +440,11 @@ impl Dialog {
                 set_date::FORMATS
             ),
             Dialog::SetDate { .. } => format!("Type the date as {}.", set_date::FORMATS),
+            Dialog::Split { dest, len, .. } => format!(
+                "It is {}. The parts and a checksum file go to {}.",
+                fmt_size(Some(*len)),
+                dest.display()
+            ),
             Dialog::NewFolder { .. }
             | Dialog::NewFile { .. }
             | Dialog::Rename { .. }
@@ -473,6 +497,11 @@ impl Dialog {
             Dialog::Quit { .. } => {
                 "Running jobs are cancelled and waiting jobs are dropped.".into()
             }
+            Dialog::JoinClash { first, dest } => format!(
+                "\u{201c}{}\u{201d} is already in {}.",
+                split_join::joined_name(first).to_string_lossy(),
+                dest.display()
+            ),
             Dialog::ZipPassword { .. } => "Type the password twice and pick a lock.".into(),
             Dialog::Unlock { .. } => {
                 "Oryn keeps the password in memory only until you close the archive.".into()
@@ -568,6 +597,7 @@ impl Dialog {
             Dialog::Delete { .. }
                 | Dialog::TrashClash { .. }
                 | Dialog::SealClash { .. }
+                | Dialog::JoinClash { .. }
                 | Dialog::KeyClash { .. }
                 | Dialog::TrashPurge { .. }
                 | Dialog::Download { .. }
@@ -584,6 +614,7 @@ impl Dialog {
     fn buttons(&self) -> Vec<(SharedString, Choice, Tone)> {
         match self {
             Dialog::SetDate { .. } => vec![("Set".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::Split { .. } => vec![("Split".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Mask { selecting } => vec![(
                 if *selecting { "Select" } else { "Deselect" }.into(),
                 Choice::Confirm,
@@ -667,6 +698,10 @@ impl Dialog {
             Dialog::Delete {
                 permanent: true, ..
             } => vec![("Delete".into(), Choice::Confirm, Tone::Danger)],
+            Dialog::JoinClash { .. } => vec![
+                ("Keep Both".into(), Choice::KeepBoth, Tone::Plain),
+                ("Replace".into(), Choice::Overwrite, Tone::Danger),
+            ],
             Dialog::TrashClash { .. } => vec![
                 ("Skip".into(), Choice::Skip, Tone::Plain),
                 ("Keep Both".into(), Choice::KeepBoth, Tone::Plain),
@@ -1031,6 +1066,16 @@ impl Workspace {
                     self.fail(e, cx);
                 }
             },
+            Dialog::Split { source, dest, len } => match split_join::plan(&source, &dest, &value) {
+                Ok(size) => {
+                    self.close_prompt(window, cx);
+                    self.start_split(source, dest, size, cx);
+                }
+                Err(e) => {
+                    self.dialog = Some(Dialog::Split { source, dest, len });
+                    self.fail(e, cx);
+                }
+            },
             Dialog::Mask { selecting } => {
                 if !value.is_empty() {
                     self.active_pane()
@@ -1369,6 +1414,14 @@ impl Workspace {
                 ..
             } => self.start_transfer(kind, sources, dest, dropped, window, cx),
             Dialog::TrashClash { entries, .. } => self.restore_chosen(entries, choice, window, cx),
+            Dialog::JoinClash { first, dest } => {
+                self.close_prompt(window, cx);
+                let on_clash = match choice {
+                    Choice::Overwrite => OverwritePolicy::Overwrite,
+                    _ => OverwritePolicy::KeepBoth,
+                };
+                self.start_join(first, dest, on_clash, cx);
+            }
             Dialog::KeyClash {
                 command,
                 other,
@@ -1644,6 +1697,9 @@ impl Workspace {
                                         },
                                         p,
                                     ))
+                                })
+                                .when(matches!(dialog, Dialog::Split { .. }), |d| {
+                                    d.child(self.size_presets(p, cx))
                                 })
                                 .when_some(
                                     match dialog {

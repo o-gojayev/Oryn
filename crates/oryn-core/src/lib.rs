@@ -53,6 +53,7 @@ pub mod settings;
 pub mod settings_sections;
 pub mod shelf;
 pub mod shown;
+pub mod split_join;
 pub mod spring;
 pub mod stats;
 pub mod thumbs;

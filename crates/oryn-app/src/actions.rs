@@ -71,6 +71,8 @@ actions!(
         EncryptFiles,
         DecryptFiles,
         ExtractHere,
+        SplitFile,
+        JoinFiles,
         NewFolder,
         NewFolderWithSelection,
         NewFile,

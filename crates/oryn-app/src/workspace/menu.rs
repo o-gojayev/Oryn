@@ -141,6 +141,7 @@ pub(super) struct MenuCtx {
     pub favorite: bool,
     pub can_paste: bool,
     pub can_paste_file: bool,
+    pub first_part: bool,
 }
 
 fn entries(m: &MenuCtx) -> Vec<Entry> {
@@ -228,6 +229,17 @@ fn entries(m: &MenuCtx) -> Vec<Entry> {
             }
             if m.archive {
                 v.push(item("package-open", "Extract Here", "", ExtractHere));
+            }
+            if !m.on_dir {
+                v.push(item(
+                    "scissors-line-dashed",
+                    "Split File\u{2026}",
+                    "",
+                    SplitFile,
+                ));
+            }
+            if m.first_part {
+                v.push(item("combine", "Join Files", "", JoinFiles));
             }
             v.extend([
                 item("clipboard", "Copy Path", "", CopyPath),
@@ -569,6 +581,11 @@ impl Workspace {
         let inside_archive = pane.in_archive();
         let cursor = pane.cursor_entry();
         let on_dir = on_item && cursor.as_ref().is_some_and(|(_, d)| *d);
+        let first_part = on_item
+            && !on_dir
+            && cursor
+                .as_ref()
+                .is_some_and(|(n, _)| oryn_core::split_join::first_part(n.as_ref()).is_some());
         let fav_target = if on_dir {
             cursor.map(|(n, _)| pane.op_dir().join(n))
         } else if on_item {
@@ -593,6 +610,7 @@ impl Workspace {
             favorite: fav_target.is_some_and(|p| self.favorites.contains(&p)),
             can_paste: self.clipboard.is_some() || pasteable,
             can_paste_file: pasteable,
+            first_part,
         }
     }
 

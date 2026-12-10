@@ -260,6 +260,8 @@ gpui_kit::assets::icon_assets!(
         Star,
         StarOff,
         Scissors,
+        ScissorsLineDashed,
+        Combine,
         ClipboardPaste,
         ArrowLeftRight,
         EyeOff,
