@@ -485,6 +485,8 @@ mod tests {
             let top = tmp.path().join("top");
             fs::create_dir_all(top.join("sub")).unwrap();
             fs::write(top.join("plain.txt"), "p").unwrap();
+            fs::write(top.join("ready.txt"), "r").unwrap();
+            set(&top.join("ready.txt"), 0o644);
             fs::write(top.join("sub/tool"), "t").unwrap();
             set(&top.join("plain.txt"), 0o600);
             set(&top.join("sub/tool"), 0o700);
@@ -493,10 +495,10 @@ mod tests {
 
             let report = apply(&top, 0o755, true, &Progress::default());
             assert!(report.failed.is_empty(), "{:?}", report.failed);
-            assert_eq!(report.done, 4);
+            assert_eq!(report.done, 5);
             assert_eq!(
                 report.note.as_deref(),
-                Some("Changed the permissions of 4 items. Skipped 2 links.")
+                Some("Changed the permissions of 5 items. Skipped 2 links.")
             );
             assert_eq!(mode(&top), 0o755);
             assert_eq!(mode(&top.join("sub")), 0o755);
@@ -675,6 +677,38 @@ mod tests {
             names.sort();
             assert_eq!(names, ["top/box", "top/file"]);
             assert_eq!(mode(&top.join("file")), 0o644);
+        }
+
+        struct SwapsTheTop(Progress, std::path::PathBuf);
+
+        impl ProgressSink for SwapsTheTop {
+            fn emit(&self, payload: serde_json::Value) {
+                assert_eq!(payload["type"], "start");
+                fs::remove_dir(&self.1).unwrap();
+                fs::write(&self.1, "swapped").unwrap();
+                set(&self.1, 0o644);
+                self.0.emit(payload);
+            }
+
+            fn is_aborted(&self) -> bool {
+                self.0.is_aborted()
+            }
+        }
+
+        #[test]
+        fn a_folder_swapped_for_a_file_mid_way_is_reported_and_left_alone() {
+            let tmp = tempfile::tempdir().unwrap();
+            let top = tmp.path().join("top");
+            fs::create_dir_all(&top).unwrap();
+            let report = apply(
+                &top,
+                0o755,
+                true,
+                &SwapsTheTop(Progress::default(), top.clone()),
+            );
+            assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+            assert_eq!(report.done, 0);
+            assert_eq!(mode(&top), 0o644);
         }
 
         #[test]

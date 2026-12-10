@@ -381,3 +381,18 @@ impl Workspace {
             .child(row(1, "attr-hidden", "Hidden", edit.hidden))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::ui_tests::{dirs, open, serial};
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn a_toggle_with_no_editor_open_changes_nothing(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let (_window, ws) = open(cx, &a, &b);
+        cx.update(|cx| ws.update(cx, |ws, cx| ws.with_edit(cx, |_| ())));
+        assert_eq!(cx.update(|cx| ws.read(cx).dialog_kind()), None);
+    }
+}
