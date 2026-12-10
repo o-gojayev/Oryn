@@ -1094,7 +1094,7 @@ mod tests {
         let sealer = sealer(&Lock::Passphrase(word("pass"))).unwrap();
         let p = Progress::default();
         p.cancel();
-        let report = seal_all(&[src.clone()], &out, &sealer, Skip, &p);
+        let report = seal_all(std::slice::from_ref(&src), &out, &sealer, Skip, &p);
         assert!(report.cancelled);
         assert_eq!(p.fraction(), 0.0);
         assert!(names(&out).is_empty());
