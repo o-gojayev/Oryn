@@ -407,7 +407,7 @@ impl Workspace {
                 self.info_task = Some(cx.spawn(async move |this, cx| {
                     let sum = task.await;
                     let _ = this.update(cx, |ws, cx| {
-                        if let Some(Dialog::Info { path, rows }) = &mut ws.dialog
+                        if let Some(Dialog::Info { path, rows, .. }) = &mut ws.dialog
                             && *path == target
                         {
                             for (k, v) in rows.iter_mut() {
@@ -426,7 +426,17 @@ impl Workspace {
                 }));
             }
         }
-        self.open_dialog(Dialog::Info { path, rows }, "", window, cx);
+        let editable = super::permissions::editable(&path);
+        self.open_dialog(
+            Dialog::Info {
+                path,
+                rows,
+                editable,
+            },
+            "",
+            window,
+            cx,
+        );
     }
 
     pub(super) fn open_in_terminal(

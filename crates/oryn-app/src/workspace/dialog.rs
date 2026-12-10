@@ -29,6 +29,7 @@ use oryn_core::trash_view::TrashEntry;
 use oryn_core::undo::Change;
 
 use super::Workspace;
+use super::permissions::{self, PermEdit};
 use crate::actions::*;
 use crate::pane::FilePane;
 use crate::theme::{DANGER, DANGER_HOVER, Palette, black_alpha, hex, with_alpha};
@@ -77,7 +78,9 @@ pub enum Dialog {
     Info {
         path: PathBuf,
         rows: Vec<(&'static str, String)>,
+        editable: bool,
     },
+    Permissions(PermEdit),
     Update {
         release: Release,
         stage: UpdateStage,
@@ -225,6 +228,7 @@ pub enum Choice {
     Recent(usize),
     QuitNow,
     Lock(Cipher),
+    Permissions,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -330,6 +334,7 @@ impl Dialog {
                 permanent: true,
             } => format!("Delete {} permanently?", count(sources.len())),
             Dialog::GoTo => "Go to folder".into(),
+            Dialog::Permissions(edit) => edit.title(),
             Dialog::Info { path, .. } => path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -388,6 +393,7 @@ impl Dialog {
             Dialog::Delete { .. } => "delete",
             Dialog::GoTo => "goto",
             Dialog::Info { .. } => "info",
+            Dialog::Permissions(_) => "permissions",
             Dialog::Update { .. } => "update",
             Dialog::OpenWith { .. } => "open-with",
             Dialog::SetEditor => "set-editor",
@@ -495,6 +501,7 @@ impl Dialog {
                 super::palette::label_of(command)
             ),
             Dialog::Info { .. } | Dialog::OpenWith { .. } => String::new(),
+            Dialog::Permissions(edit) => edit.subtitle(),
             Dialog::SetEditor => {
                 "Editor command, like code -w. Leave empty for the system text editor.".into()
             }
@@ -520,6 +527,7 @@ impl Dialog {
             } => "Hide",
             Dialog::Update { .. } => "Later",
             Dialog::Quit { .. } => "Keep working",
+            Dialog::Info { .. } => "Close",
             _ if self.buttons().is_empty() => "Close",
             _ => "Cancel",
         }
@@ -530,6 +538,9 @@ impl Dialog {
     }
 
     pub fn has_input(&self) -> bool {
+        if let Dialog::Permissions(_) = self {
+            return cfg!(unix);
+        }
         !matches!(
             self,
             Dialog::Delete { .. }
@@ -652,7 +663,13 @@ impl Dialog {
             }
             Dialog::Quit { .. } => vec![("Quit anyway".into(), Choice::QuitNow, Tone::Danger)],
             Dialog::GoTo => vec![("Go".into(), Choice::Confirm, Tone::Primary)],
+            Dialog::Info { editable, .. } if *editable => vec![(
+                permissions::EDIT_LABEL.into(),
+                Choice::Permissions,
+                Tone::Plain,
+            )],
             Dialog::Info { .. } => Vec::new(),
+            Dialog::Permissions(_) => vec![("Apply".into(), Choice::Confirm, Tone::Primary)],
             Dialog::Update { stage, .. } => match stage {
                 UpdateStage::Offer => vec![
                     ("Release notes".into(), Choice::Browse, Tone::Plain),
@@ -901,7 +918,7 @@ impl Workspace {
         }
     }
 
-    fn fail(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+    pub(super) fn fail(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text: SharedString = text.into();
         self.dialog_error = Some(plain_error(&text).into());
         cx.notify();
@@ -1174,7 +1191,8 @@ impl Workspace {
                     | Choice::Browse
                     | Choice::Recent(_)
                     | Choice::QuitNow
-                    | Choice::Lock(_) => {
+                    | Choice::Lock(_)
+                    | Choice::Permissions => {
                         let clashes = match mount::parse(&dest) {
                             Some((id, remote)) => match transfer::clashes(&id, &remote, &sources) {
                                 Ok(clashes) => clashes,
@@ -1272,7 +1290,11 @@ impl Workspace {
                     self.fail("That folder doesn't exist.", cx);
                 }
             }
+            Dialog::Info { path, .. } if choice == Choice::Permissions => {
+                self.edit_permissions(path, window, cx)
+            }
             Dialog::Info { .. } => self.close_prompt(window, cx),
+            Dialog::Permissions(edit) => self.apply_permissions(edit, &value, window, cx),
             Dialog::OpenWith { path, recent } => {
                 let app = match choice {
                     Choice::Recent(k) => recent.get(k).cloned().unwrap_or_default(),
@@ -1602,6 +1624,15 @@ impl Workspace {
                                         p,
                                     ))
                                 })
+                                .when_some(
+                                    match dialog {
+                                        Dialog::Permissions(edit) => {
+                                            Some(self.permission_fields(edit, p, cx))
+                                        }
+                                        _ => None,
+                                    },
+                                    |d, fields| d.child(fields),
+                                )
                                 .when(matches!(dialog, Dialog::Split { .. }), |d| {
                                     d.child(self.size_presets(p, cx))
                                 })
