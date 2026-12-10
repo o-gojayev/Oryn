@@ -35,6 +35,8 @@ pub enum BatchKind {
     Delete,
     Compress,
     Extract,
+    Encrypt,
+    Decrypt,
 }
 
 impl BatchKind {
@@ -46,6 +48,8 @@ impl BatchKind {
             BatchKind::Delete => "Deleting",
             BatchKind::Compress => "Compressing",
             BatchKind::Extract => "Extracting",
+            BatchKind::Encrypt => "Encrypting",
+            BatchKind::Decrypt => "Decrypting",
         }
     }
 
@@ -57,6 +61,8 @@ impl BatchKind {
             BatchKind::Delete => "Deleted",
             BatchKind::Compress => "Compressed",
             BatchKind::Extract => "Extracted",
+            BatchKind::Encrypt => "Encrypted",
+            BatchKind::Decrypt => "Decrypted",
         }
     }
 }
@@ -209,6 +215,10 @@ impl Progress {
             return 0.0;
         }
         (self.done.load(Ordering::Relaxed) as f32 / total as f32).min(1.0)
+    }
+
+    pub(crate) fn file_total(&self) -> u64 {
+        self.file_total.load(Ordering::Relaxed)
     }
 
     fn set_current(&self, name: &str) {
@@ -706,7 +716,7 @@ fn run_steps(
                         e.to_string()
                     })
             }
-            (BatchKind::Compress, _) => Ok(None),
+            (BatchKind::Compress | BatchKind::Encrypt | BatchKind::Decrypt, _) => Ok(None),
             (BatchKind::Trash | BatchKind::Delete, _) => {
                 if kind == BatchKind::Trash {
                     trashed = Change::trashed(src);
