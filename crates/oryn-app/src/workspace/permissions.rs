@@ -13,6 +13,10 @@ use crate::theme::Palette;
 pub const EDIT_LABEL: &str = "Change Permissions";
 #[cfg(windows)]
 pub const EDIT_LABEL: &str = "Change Attributes";
+#[cfg(unix)]
+const TITLE: &str = "Permissions";
+#[cfg(windows)]
+const TITLE: &str = "Attributes";
 
 pub struct PermEdit {
     pub path: PathBuf,
@@ -44,12 +48,7 @@ fn name_of(path: &Path) -> String {
 
 impl PermEdit {
     pub fn title(&self) -> String {
-        let what = if cfg!(windows) {
-            "Attributes"
-        } else {
-            "Permissions"
-        };
-        format!("{what} of \u{201c}{}\u{201d}", name_of(&self.path))
+        format!("{TITLE} of \u{201c}{}\u{201d}", name_of(&self.path))
     }
 
     #[cfg(unix)]
@@ -57,11 +56,7 @@ impl PermEdit {
         let mut text = "Tick the boxes or type the octal value.".to_string();
         let special = permissions::special_names(self.special);
         if !special.is_empty() {
-            text.push_str(&format!(
-                " It keeps {} as {} is.",
-                special.join(" and "),
-                if special.len() == 1 { "it" } else { "they" }
-            ));
+            text.push_str(&format!(" Kept as they are: {}.", special.join(", ")));
         }
         text
     }
@@ -208,8 +203,8 @@ impl Workspace {
     fn with_edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut PermEdit)) {
         if let Some(Dialog::Permissions(edit)) = &mut self.dialog {
             change(edit);
-            cx.notify();
         }
+        cx.notify();
     }
 
     #[cfg(unix)]

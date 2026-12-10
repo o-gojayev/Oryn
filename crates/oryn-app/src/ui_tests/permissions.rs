@@ -117,9 +117,6 @@ mod unix {
 
     #[gpui_kit::test]
     fn a_failure_in_the_middle_is_listed_and_the_rest_still_change(cx: &mut TestAppContext) {
-        if unsafe { libc::geteuid() } == 0 {
-            return;
-        }
         let _serial = serial();
         let (_tmp, a, b) = dirs();
         let tree = a.join("tree");
@@ -177,6 +174,28 @@ mod unix {
             notice_of(cx, &ws, 1).as_deref(),
             Some("Cancelled after 0 items. The rest keep their permissions.")
         );
+    }
+
+    #[gpui_kit::test]
+    fn special_bits_show_and_an_item_gone_since_properties_is_reported(cx: &mut TestAppContext) {
+        let _serial = serial();
+        let (_tmp, a, b) = dirs();
+        let file = a.join("notes.txt");
+        set(&file, 0o4755);
+        let (window, ws) = open(cx, &a, &b);
+        open_editor(cx, window, &ws, "notes.txt");
+        assert_eq!(dialog_text(cx, &ws), "4755");
+        click(cx, window, "perm-group-write");
+        assert_eq!(dialog_text(cx, &ws), "4775");
+        apply(cx, window);
+        assert_eq!(mode(&file), 0o4775);
+
+        cursor_to(cx, &ws, "notes.txt");
+        send(cx, window, crate::actions::ShowProperties);
+        std::fs::remove_file(&file).unwrap();
+        click(cx, window, EDIT);
+        assert_eq!(dialog_kind_of(cx, &ws), None);
+        assert!(notice_of(cx, &ws, 0).is_some_and(|n| n.contains("No such file")));
     }
 
     #[gpui_kit::test]

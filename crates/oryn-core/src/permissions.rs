@@ -136,6 +136,12 @@ mod unix {
         }
     }
 
+    fn open_folder(parent: RawFd, name: &CStr) -> io::Result<(Dir, u32)> {
+        let dir = open_dir_at(parent, name)?;
+        let mode = dir.dir_metadata()?.mode() & (SPECIAL | BITS);
+        Ok((dir, mode))
+    }
+
     fn open_dir_at(dir: RawFd, name: &CStr) -> io::Result<Dir> {
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         let fd = unsafe { libc::openat(dir, name.as_ptr(), flags) };
@@ -205,22 +211,17 @@ mod unix {
             if depth > MAX_DEPTH {
                 return self.fail(shown, io::Error::other("Folders are nested too deeply"));
             }
-            let Ok(dir) = open_dir_at(parent, name) else {
-                self.change(
-                    parent,
-                    name,
-                    seen,
-                    tree_mode(self.chosen, seen, true),
-                    shown,
-                );
-                match open_dir_at(parent, name) {
-                    Ok(dir) => self.entries(&dir, shown, depth),
-                    Err(e) => self.fail(shown, e),
+            let (dir, old) = match open_folder(parent, name) {
+                Ok(opened) => opened,
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    let new = tree_mode(self.chosen, seen, true);
+                    self.change(parent, name, seen, new, shown);
+                    match open_folder(parent, name) {
+                        Ok((dir, _)) => self.entries(&dir, shown, depth),
+                        Err(e) => self.fail(shown, e),
+                    }
+                    return;
                 }
-                return;
-            };
-            let old = match dir.dir_metadata() {
-                Ok(meta) => meta.mode() & (SPECIAL | BITS),
                 Err(e) => return self.fail(shown, e),
             };
             let new = tree_mode(self.chosen, old, true);
@@ -243,20 +244,15 @@ mod unix {
                 if self.stop() {
                     return;
                 }
-                let entry = match entry {
-                    Ok(entry) => entry,
-                    Err(e) => {
-                        self.fail(shown, e);
-                        continue;
-                    }
-                };
-                let name = entry.file_name();
-                let inner = shown.join(&name);
-                let found = c_name(&name).and_then(|c| Ok((dir.symlink_metadata(&name)?, c)));
-                let (meta, c) = match found {
+                let found = entry.and_then(|entry| {
+                    let name = entry.file_name();
+                    let meta = dir.symlink_metadata(&name);
+                    Ok((shown.join(&name), c_name(&name)?, meta?))
+                });
+                let (inner, c, meta) = match found {
                     Ok(found) => found,
                     Err(e) => {
-                        self.fail(&inner, e);
+                        self.fail(shown, e);
                         continue;
                     }
                 };
@@ -528,9 +524,6 @@ mod tests {
 
         #[test]
         fn a_failure_in_the_middle_is_named_and_the_rest_still_change() {
-            if unsafe { libc::geteuid() } == 0 {
-                return;
-            }
             let tmp = tempfile::tempdir().unwrap();
             let top = tmp.path().join("top");
             fs::create_dir_all(top.join("locked")).unwrap();
@@ -595,6 +588,93 @@ mod tests {
             let report = apply(&top, 0o755, true, &Progress::default());
             assert_eq!(report.failed.len(), 1);
             assert_eq!(report.failed[0].1, "Folders are nested too deeply");
+        }
+
+        struct RemovesTheRest {
+            inner: Progress,
+            dir: std::path::PathBuf,
+        }
+
+        impl ProgressSink for RemovesTheRest {
+            fn emit(&self, payload: serde_json::Value) {
+                if payload["type"] == "done" {
+                    for entry in fs::read_dir(&self.dir).unwrap().flatten() {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+                self.inner.emit(payload);
+            }
+
+            fn is_aborted(&self) -> bool {
+                self.inner.is_aborted()
+            }
+        }
+
+        #[test]
+        fn an_item_that_vanishes_during_the_walk_is_reported() {
+            let tmp = tempfile::tempdir().unwrap();
+            let top = tmp.path().join("top");
+            fs::create_dir_all(&top).unwrap();
+            for name in ["a", "b"] {
+                fs::write(top.join(name), "x").unwrap();
+            }
+            let sink = RemovesTheRest {
+                inner: Progress::default(),
+                dir: top.clone(),
+            };
+            let report = apply(&top, 0o600, true, &sink);
+            assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+            assert_eq!(report.failed[0].0, "top");
+        }
+
+        #[test]
+        fn a_folder_that_stays_unreadable_is_changed_and_reported() {
+            let tmp = tempfile::tempdir().unwrap();
+            let top = tmp.path().join("top");
+            fs::create_dir_all(top.join("shut")).unwrap();
+            fs::create_dir_all(top.join("same")).unwrap();
+            set(&top.join("same"), 0o700);
+            set(&top.join("shut"), 0o000);
+            let report = apply(&top, 0o700, true, &Progress::default());
+            assert!(report.failed.is_empty(), "{:?}", report.failed);
+            assert_eq!(mode(&top.join("shut")), 0o700);
+            assert_eq!(mode(&top.join("same")), 0o700);
+
+            set(&top.join("shut"), 0o000);
+            let report = apply(&top, 0o300, true, &Progress::default());
+            set(&top, 0o700);
+            set(&top.join("shut"), 0o700);
+            assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
+            assert_eq!(report.failed[0].0, "top/shut");
+        }
+
+        #[cfg(target_os = "macos")]
+        #[test]
+        fn a_locked_file_and_folder_are_listed_and_left_alone() {
+            use std::process::Command;
+            let flags = |flag: &str, path: &Path| {
+                assert!(Command::new("chflags")
+                    .arg(flag)
+                    .arg(path)
+                    .status()
+                    .unwrap()
+                    .success());
+            };
+            let tmp = tempfile::tempdir().unwrap();
+            let top = tmp.path().join("top");
+            fs::create_dir_all(top.join("box")).unwrap();
+            fs::write(top.join("file"), "f").unwrap();
+            set(&top.join("file"), 0o644);
+            set(&top.join("box"), 0o755);
+            flags("uchg", &top.join("file"));
+            flags("uchg", &top.join("box"));
+            let report = apply(&top, 0o700, true, &Progress::default());
+            flags("nouchg", &top.join("file"));
+            flags("nouchg", &top.join("box"));
+            let mut names: Vec<_> = report.failed.iter().map(|f| f.0.as_str()).collect();
+            names.sort();
+            assert_eq!(names, ["top/box", "top/file"]);
+            assert_eq!(mode(&top.join("file")), 0o644);
         }
 
         #[test]
