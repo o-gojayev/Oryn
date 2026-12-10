@@ -61,7 +61,11 @@ pub fn opened_name(sealed: &Path) -> String {
     let name = name_of(sealed);
     let cut = name.len().saturating_sub(EXTENSION.len() + 1);
     match name.get(cut..) {
-        Some(tail) if cut > 0 && tail.eq_ignore_ascii_case(".age") => name[..cut].to_string(),
+        Some(tail)
+            if tail.eq_ignore_ascii_case(".age") && !matches!(&name[..cut], "" | "." | "..") =>
+        {
+            name[..cut].to_string()
+        }
         _ => format!("{name}.out"),
     }
 }
@@ -127,9 +131,15 @@ fn add_recipients(
     }
     let mut text = String::new();
     File::open(path)?
-        .take(KEY_FILE_LIMIT)
+        .take(KEY_FILE_LIMIT + 1)
         .read_to_string(&mut text)
         .with_context(|| format!("Can't read \u{201c}{}\u{201d}.", name_of(path)))?;
+    if text.len() as u64 > KEY_FILE_LIMIT {
+        return Err(anyhow!(
+            "\u{201c}{}\u{201d} is too large for a file of keys.",
+            name_of(path)
+        ));
+    }
     for (number, line) in text.lines().map(str::trim).enumerate() {
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -278,7 +288,14 @@ fn run_all(
             continue;
         }
         let dst = batch::destination(dir, &dst, &name, policy);
-        match place(&dst, policy, |work| write(src, work)) {
+        let finished = |work: &mut BufWriter<File>| {
+            write(src, work)?;
+            if progress.is_cancelled() {
+                return Err(io::Error::other(Cancelled).into());
+            }
+            Ok(())
+        };
+        match place(&dst, policy, finished) {
             Ok(placed) => {
                 report.done += usize::from(placed);
                 report.skipped += u64::from(!placed);
@@ -768,6 +785,15 @@ mod tests {
         );
         fs::write(src.join("odd.txt"), [0xff, 0xfe, b'\n']).unwrap();
         let odd = src.join("odd.txt").display().to_string();
+        fs::write(
+            src.join("huge.txt"),
+            "#".repeat(KEY_FILE_LIMIT as usize + 1),
+        )
+        .unwrap();
+        assert_eq!(
+            error(keys_in("huge.txt".into(), &src)),
+            "\u{201c}huge.txt\u{201d} is too large for a file of keys."
+        );
         assert_eq!(
             error(keys_in(odd, &src)),
             "Can't read \u{201c}odd.txt\u{201d}."
@@ -910,6 +936,8 @@ mod tests {
         assert_eq!(opened_name(Path::new("a/.age")), ".age.out");
         assert_eq!(opened_name(Path::new("a/plain")), "plain.out");
         assert_eq!(opened_name(Path::new("..")), "...out");
+        assert_eq!(opened_name(Path::new("a/...age")), "...age.out");
+        assert_eq!(opened_name(Path::new("a/..age")), "..age.out");
         assert_eq!(Cancelled.to_string(), "cancelled");
         let other = damaged(io::Error::other("disk full"));
         assert_eq!(other.to_string(), "disk full");
@@ -959,6 +987,15 @@ mod tests {
         );
         assert!(report.cancelled);
         assert_eq!(report.done, 0);
+        assert!(names(&out).is_empty());
+
+        let late = Progress::default();
+        let report = run_all(&[src.join("plan.txt")], &out, Skip, &late, true, |s, w| {
+            seal(s, w, &sealer, &late)?;
+            late.cancel();
+            Ok(())
+        });
+        assert!(report.cancelled);
         assert!(names(&out).is_empty());
     }
 

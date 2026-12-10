@@ -429,6 +429,28 @@ fn a_wrong_key_found_while_another_dialog_is_open_is_only_reported(cx: &mut Test
     assert_eq!(dialog_kind_of(cx, &ws), Some("goto"));
 }
 
+#[gpui_kit::test]
+fn a_clash_found_while_another_dialog_is_open_is_only_reported(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    let passphrase = made_up();
+    encrypt_with_passphrase(cx, window, &ws, "notes.txt", &passphrase);
+    fs::write(a.join("notes.txt"), "changed").unwrap();
+    cursor_to(cx, &ws, "notes.txt.age");
+    send(cx, window, crate::actions::DecryptFiles);
+    type_into_dialog(cx, window, &ws, &passphrase);
+    dispatch_now(cx, window, crate::actions::ConfirmPrompt);
+    dispatch_now(cx, window, crate::actions::GoToPath);
+    cx.run_until_parked();
+    assert_eq!(dialog_kind_of(cx, &ws), Some("goto"));
+    assert_eq!(
+        status_text(cx, &ws),
+        "notes.txt already exists. Close this dialog and try again."
+    );
+    assert_eq!(fs::read_to_string(a.join("notes.txt")).unwrap(), "changed");
+}
+
 fn status_text(cx: &mut TestAppContext, ws: &Entity<Workspace>) -> String {
     cx.update(|cx| ws.read(cx).status_text(cx))
 }

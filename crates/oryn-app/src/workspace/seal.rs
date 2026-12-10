@@ -304,7 +304,10 @@ impl Workspace {
             let _ = this.update_in(cx, |ws, window, cx| match (copy, then) {
                 (Ok(copy), Unsealed::Open(pane)) => {
                     let name = name_of(&source);
-                    pane.update(cx, |p, cx| p.finish_open(Some(copy), &name, cx));
+                    pane.update(cx, |p, cx| {
+                        cx.emit(crate::pane::PaneEvent::OpenedFile(source.clone()));
+                        p.finish_open(Some(copy), &name, cx)
+                    });
                 }
                 (Ok(copy), _) => ws.show_quick(copy, window, cx),
                 (Err(e), _) => ws.notify_active(
@@ -328,6 +331,12 @@ impl Workspace {
             .collect();
         if names.is_empty() {
             self.run_sealing(work, OverwritePolicy::Skip, cx);
+        } else if self.dialog.is_some() {
+            let text = format!(
+                "{} already exists. Close this dialog and try again.",
+                names[0]
+            );
+            self.notify_active(text, cx);
         } else {
             self.open_dialog(Dialog::SealClash { work, names }, "", window, cx);
         }
