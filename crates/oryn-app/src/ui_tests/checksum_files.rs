@@ -231,3 +231,86 @@ fn with_nothing_selected_there_is_no_checksum_file_to_create(cx: &mut TestAppCon
     checksums(cx, window, &ws);
     assert!(!shown(cx, window, "checksum-create"));
 }
+
+#[gpui_kit::test]
+fn checking_a_list_counts_progress_against_the_listed_files(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("one.bin"), vec![7u8; 3000]).unwrap();
+    std::fs::write(a.join("two.bin"), vec![9u8; 5000]).unwrap();
+    std::fs::write(
+        a.join("SHA256SUMS"),
+        "48c187767dddb44e5b7af78dabdec2b14f0f983e86e1fe695c65bc6a2a3cb42f  one.bin\n\
+         40da5ecc67adc6421178defe3c97b2a2161a02a93b94cdf3cef62480dc88e0a0  two.bin\n",
+    )
+    .unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    cursor_to(cx, &ws, "SHA256SUMS");
+    let tool = checksums(cx, window, &ws);
+    assert!(statuses(cx, &tool).iter().all(|(_, s)| *s == Status::Ok));
+    assert_eq!(cx.update(|cx| tool.read(cx).progress()), (8000, 8000));
+}
+
+#[gpui_kit::test]
+fn only_a_changed_file_is_hashed_again(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("other.txt"), "abc").unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::MarkAll);
+    let tool = checksums(cx, window, &ws);
+    click(cx, window, "checksum-algo-md5");
+    settle(cx, &tool);
+    click(cx, window, "checksum-algo-sha256");
+    settle(cx, &tool);
+    std::fs::write(a.join("other.txt"), "abcdef").unwrap();
+    click(cx, window, "checksum-algo-md5");
+    settle(cx, &tool);
+    assert_eq!(cx.update(|cx| tool.read(cx).progress()), (6, 6));
+    let outcomes = cx.update(|cx| tool.read(cx).outcomes());
+    assert_eq!(
+        outcomes,
+        [
+            (
+                "notes.txt".to_string(),
+                Some(Ok(
+                    "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into()
+                ))
+            ),
+            (
+                "other.txt".to_string(),
+                Some(Ok(
+                    "bef57ec7f53a6d40beb640a780a639c83bc29ac8a9816f1fc6c5c6dcd93c4721".into()
+                ))
+            ),
+        ]
+    );
+    assert_eq!(
+        cx.update(|cx| tool.read(cx).hashed()),
+        [Algo::Sha256, Algo::Sha512, Algo::Blake3, Algo::Md5]
+    );
+}
+
+#[gpui_kit::test]
+fn lists_named_like_sha256sum_txt_or_blake3_are_checked(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    std::fs::write(a.join("abc.txt"), "abc").unwrap();
+    std::fs::write(a.join("sha256sum.txt"), format!("{ABC}  abc.txt\n")).unwrap();
+    std::fs::write(
+        a.join("abc.blake3"),
+        "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85  abc.txt\n",
+    )
+    .unwrap();
+    let (window, ws) = open(cx, &a, &b);
+    for list in ["sha256sum.txt", "abc.blake3"] {
+        cursor_to(cx, &ws, list);
+        let tool = checksums(cx, window, &ws);
+        assert_eq!(
+            statuses(cx, &tool),
+            [("abc.txt".to_string(), Status::Ok)],
+            "{list}"
+        );
+        assert!(shown(cx, window, "checksum-summary"));
+    }
+}
