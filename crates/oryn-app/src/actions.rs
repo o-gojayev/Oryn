@@ -69,6 +69,8 @@ actions!(
         CompressZip,
         CompressZipWithPassword,
         ExtractHere,
+        SplitFile,
+        JoinFiles,
         NewFolder,
         NewFolderWithSelection,
         NewFile,

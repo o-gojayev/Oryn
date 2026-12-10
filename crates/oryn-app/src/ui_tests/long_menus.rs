@@ -107,6 +107,7 @@ pub(crate) fn a_menu_that_fits_stays_unscrolled_at_the_top(cx: &mut TestAppConte
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
+    fit(cx, window, 1300.0, 1200.0);
     let labels = open_file_menu(cx, window, &ws);
     let screen = window_size(cx, window);
     let menu = bounds_of(cx, window, "menu-box");

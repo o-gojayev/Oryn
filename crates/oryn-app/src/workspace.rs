@@ -45,6 +45,7 @@ mod quick;
 mod set_date;
 pub(crate) mod settings_view;
 mod shelf;
+mod split_join;
 mod spring;
 mod sync;
 mod title_bar;
@@ -2492,6 +2493,8 @@ impl Workspace {
             .on_action(cx.listener(Self::compress_zip))
             .on_action(cx.listener(Self::compress_zip_with_password))
             .on_action(cx.listener(Self::extract_here))
+            .on_action(cx.listener(Self::split_file))
+            .on_action(cx.listener(Self::join_files))
             .on_action(cx.listener(Self::new_folder))
             .on_action(cx.listener(Self::new_folder_with_selection))
             .on_action(cx.listener(Self::new_file))

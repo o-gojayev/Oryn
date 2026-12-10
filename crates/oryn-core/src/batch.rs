@@ -322,11 +322,15 @@ pub struct BatchReport {
     pub cancelled: bool,
     pub changes: Vec<Change>,
     pub moved_over: Vec<(PathBuf, PathBuf)>,
+    pub note: Option<String>,
     pub locked: Option<Locked>,
 }
 
 impl BatchReport {
     pub fn summary(&self, kind: BatchKind) -> String {
+        if let Some(note) = &self.note {
+            return note.clone();
+        }
         let mut text = if self.cancelled {
             format!("Cancelled after {}.", plural(self.done, "item"))
         } else {
