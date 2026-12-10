@@ -6584,7 +6584,7 @@ dependencies = [
 
 [[package]]
 name = "oryn-app"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "accesskit",
  "age",
@@ -6612,7 +6612,7 @@ dependencies = [
 
 [[package]]
 name = "oryn-core"
-version = "0.0.18"
+version = "0.0.19"
 dependencies = [
  "age",
  "anyhow",
