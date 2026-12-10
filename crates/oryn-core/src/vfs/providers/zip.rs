@@ -3,6 +3,7 @@ use std::fs::{self, File};
 use zip::ZipArchive;
 
 use crate::services::zip_lock::{self, Locked};
+use crate::vfs::providers::listing::Listing;
 use crate::vfs::split_archive;
 use crate::vfs::types::{ArchiveEntry, FileItem, VirtualFileSystem};
 
@@ -67,16 +68,8 @@ impl VirtualFileSystem for ZipProvider {
     }
 
     fn read_dir(&self, path: &str) -> Result<Vec<FileItem>> {
-        let (host_path, mut inner_path) =
+        let (host_path, inner_path) =
             split_archive(path).ok_or_else(|| anyhow!("Not a zip path"))?;
-
-        inner_path = inner_path.trim_matches('/').to_string();
-
-        let inner_prefix = if inner_path.is_empty() {
-            "".to_string()
-        } else {
-            format!("{}/", inner_path)
-        };
 
         let file = File::open(host_path)?;
         let mut archive = ZipArchive::new(file)?;
@@ -88,74 +81,13 @@ impl VirtualFileSystem for ZipProvider {
             .into());
         }
 
-        let mut dirs: Vec<FileItem> = Vec::new();
-        let mut files: Vec<FileItem> = Vec::new();
-        let mut seen_dirs: std::collections::HashMap<String, usize> = Default::default();
-
+        let mut listing = Listing::under(&inner_path);
         for index in 0..archive.len() {
             let file = archive.by_index_raw(index)?;
             let name = file.name()?.to_string();
-
-            if name.starts_with(&inner_prefix) && name != inner_prefix {
-                let remainder = &name[inner_prefix.len()..];
-                if remainder.is_empty() {
-                    continue;
-                }
-
-                if let Some(slash_idx) = remainder.find('/') {
-                    let dir_name = remainder[..slash_idx].to_string();
-                    let own_entry = slash_idx + 1 == remainder.len();
-                    let date = if own_entry {
-                        entry_mtime_iso(&file)
-                    } else {
-                        String::new()
-                    };
-                    if let Some(known) = seen_dirs.get(&dir_name).map(|&i| &mut dirs[i]) {
-                        if own_entry {
-                            known.mtime = date;
-                        }
-                    } else {
-                        seen_dirs.insert(dir_name.clone(), dirs.len());
-                        dirs.push(FileItem {
-                            display: format!("/{}", dir_name),
-                            base: dir_name,
-                            is_dir: true,
-                            size: None,
-                            mtime: date,
-                        });
-                    }
-                } else if file.is_dir() {
-                    let dir_name = remainder.trim_end_matches('/').to_string();
-                    let mtime = entry_mtime_iso(&file);
-                    if let Some(known) = seen_dirs.get(&dir_name).map(|&i| &mut dirs[i]) {
-                        known.mtime = mtime;
-                    } else {
-                        seen_dirs.insert(dir_name.clone(), dirs.len());
-                        dirs.push(FileItem {
-                            display: format!("/{}", dir_name),
-                            base: dir_name,
-                            is_dir: true,
-                            size: None,
-                            mtime,
-                        });
-                    }
-                } else {
-                    files.push(FileItem {
-                        display: remainder.to_string(),
-                        base: remainder.to_string(),
-                        is_dir: false,
-                        size: Some(file.size()),
-                        mtime: entry_mtime_iso(&file),
-                    });
-                }
-            }
+            listing.add(&name, file.is_dir(), file.size(), || entry_mtime_iso(&file));
         }
-
-        dirs.sort_by_key(|item| item.base.to_lowercase());
-        files.sort_by_key(|item| item.base.to_lowercase());
-        dirs.extend(files);
-
-        Ok(dirs)
+        Ok(listing.finish())
     }
 
     fn extract_to(&self, src_path: &str, dst: &std::path::Path) -> Result<()> {

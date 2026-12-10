@@ -1,4 +1,12 @@
+mod guard;
+pub(crate) mod sevenz;
+mod tar_pack;
+
+pub use guard::Cancelled;
+pub(crate) use guard::{Guard, Metered, Stoppable, MAX_LINK_BYTES, MAX_SINGLE_ENTRY_BYTES};
+
 use crate::fs_safe::SafeRoot;
+use crate::services::archive_format::{kind_of, tar_stream, ArchiveKind, Level, Packing};
 use crate::services::zip_lock::{self, Cipher, ZipLock};
 use anyhow::{anyhow, Result};
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
@@ -26,26 +34,67 @@ pub fn compress_zip_locked(
     destination_zip: &Path,
     lock: Option<&ZipLock>,
 ) -> Result<()> {
+    write_archive(sources, destination_zip, &|| false, |file| {
+        write_zip(sources, file, Level::Normal, lock, &|| false)
+    })
+}
+
+pub fn compress_as(
+    sources: &[PathBuf],
+    destination: &Path,
+    packing: Packing,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
+    write_archive(sources, destination, cancelled, |file| {
+        match packing.format.codec() {
+            None => write_zip(sources, file, packing.level, None, cancelled),
+            Some(codec) => tar_pack::write_tar(sources, file, codec, packing.level, cancelled),
+        }
+    })
+}
+
+fn write_archive(
+    sources: &[PathBuf],
+    destination: &Path,
+    cancelled: &dyn Fn() -> bool,
+    write: impl FnOnce(File) -> Result<()>,
+) -> Result<()> {
     if sources.is_empty() {
         return Err(anyhow!("No files selected for compression"));
     }
 
-    if let Some(parent) = destination_zip.parent() {
+    if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
 
-    let file = File::create(destination_zip)?;
-    let written = write_zip(sources, file, lock);
+    let file = File::create(destination)?;
+    let written = write(file);
     if written.is_err() {
-        let _ = fs::remove_file(destination_zip);
+        let _ = fs::remove_file(destination);
+        if cancelled() {
+            return Err(anyhow!(Cancelled));
+        }
     }
     written
 }
 
-fn write_zip(sources: &[PathBuf], file: File, lock: Option<&ZipLock>) -> Result<()> {
-    let mut zip_writer = zip::write::ZipWriter::new(file);
-    let mut buffer = vec![0u8; 64 * 1024];
+enum Item<'a> {
+    Dir(&'a Path),
+    File(&'a Path),
+    Link(PathBuf),
+}
 
+fn each_item(
+    sources: &[PathBuf],
+    cancelled: &dyn Fn() -> bool,
+    mut visit: impl FnMut(&str, Item<'_>) -> Result<()>,
+) -> Result<()> {
+    let mut visit = |name: &str, item: Item<'_>| {
+        if cancelled() {
+            return Err(anyhow!(Cancelled));
+        }
+        visit(name, item)
+    };
     for src in sources {
         if !src.exists() {
             return Err(anyhow!("Cannot find {}", src.display()));
@@ -57,7 +106,7 @@ fn write_zip(sources: &[PathBuf], file: File, lock: Option<&ZipLock>) -> Result<
             .unwrap_or_else(|| "item".to_string());
 
         if src.is_file() {
-            add_file(&mut zip_writer, &mut buffer, &base_name, src, lock)?;
+            visit(&base_name, Item::File(src))?;
         } else if src.is_dir() {
             let parent_dir = src.parent().unwrap_or(src);
             for entry in WalkDir::new(src) {
@@ -77,44 +126,59 @@ fn write_zip(sources: &[PathBuf], file: File, lock: Option<&ZipLock>) -> Result<
                 }
 
                 if entry.file_type().is_dir() {
-                    let dir_entry = if rel_str.ends_with('/') {
-                        rel_str
-                    } else {
-                        format!("{rel_str}/")
-                    };
-                    zip_writer.add_directory(&dir_entry, entry_options(path, FOLDER_MODE))?;
+                    visit(&rel_str, Item::Dir(path))?;
                 } else if entry.file_type().is_file() && !is_system_file(path)? {
-                    add_file(&mut zip_writer, &mut buffer, &rel_str, path, lock)?;
+                    visit(&rel_str, Item::File(path))?;
                 } else if entry.file_type().is_symlink() {
                     let target = fs::read_link(path).map_err(|e| unreadable(path, e))?;
-                    let options =
-                        locked(SimpleFileOptions::default().system(zip::System::Unix), lock)?;
-                    zip_writer.add_symlink(rel_str, target.to_string_lossy(), options)?;
+                    visit(&rel_str, Item::Link(target))?;
                 }
             }
         }
     }
-
-    zip_writer.finish()?;
     Ok(())
 }
 
-fn add_file(
-    zip_writer: &mut zip::write::ZipWriter<File>,
-    buffer: &mut [u8],
-    name: &str,
-    path: &Path,
+fn write_zip(
+    sources: &[PathBuf],
+    file: File,
+    level: Level,
     lock: Option<&ZipLock>,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<()> {
-    let mut f = File::open(path).map_err(|e| unreadable(path, e))?;
-    zip_writer.start_file(name, locked(entry_options(path, FILE_MODE), lock)?)?;
-    loop {
-        let count = f.read(buffer).map_err(|e| unreadable(path, e))?;
-        if count == 0 {
-            break;
+    let mut zip_writer = zip::write::ZipWriter::new(file);
+    let mut buffer = vec![0u8; 64 * 1024];
+
+    each_item(sources, cancelled, |name, item| {
+        match item {
+            Item::Dir(path) => {
+                let dir_entry = format!("{name}/");
+                zip_writer.add_directory(&dir_entry, entry_options(path, FOLDER_MODE, level))?;
+            }
+            Item::File(path) => {
+                let mut f = Stoppable::new(
+                    File::open(path).map_err(|e| unreadable(path, e))?,
+                    cancelled,
+                );
+                let options = locked(entry_options(path, FILE_MODE, level), lock)?;
+                zip_writer.start_file(name, options)?;
+                loop {
+                    let count = f.read(&mut buffer).map_err(|e| unreadable(path, e))?;
+                    if count == 0 {
+                        break;
+                    }
+                    zip_writer.write_all(&buffer[..count])?;
+                }
+            }
+            Item::Link(target) => {
+                let options = locked(SimpleFileOptions::default().system(zip::System::Unix), lock)?;
+                zip_writer.add_symlink(name, target.to_string_lossy(), options)?;
+            }
         }
-        zip_writer.write_all(&buffer[..count])?;
-    }
+        Ok(())
+    })?;
+
+    zip_writer.finish()?;
     Ok(())
 }
 
@@ -154,9 +218,10 @@ fn unreadable(path: &Path, error: std::io::Error) -> anyhow::Error {
     anyhow!("Cannot read {}: {error}", path.display())
 }
 
-fn entry_options(path: &Path, fallback_mode: u32) -> SimpleFileOptions {
+fn entry_options(path: &Path, fallback_mode: u32, level: Level) -> SimpleFileOptions {
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
+        .compression_level(Some(i64::from(level.preset())))
         .system(zip::System::Unix)
         .unix_permissions(permission_bits(path).unwrap_or(fallback_mode));
     dated(options, path)
@@ -173,93 +238,137 @@ fn permission_bits(_: &Path) -> Option<u32> {
     None
 }
 
-const MAX_EXTRACT_ENTRIES: usize = 50_000;
-const MAX_TOTAL_EXTRACT_BYTES: u64 = 5 * 1024 * 1024 * 1024;
-const MAX_SINGLE_ENTRY_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-
 pub fn extract_archive(archive_path: &Path, destination_dir: &Path) -> Result<()> {
+    extract_archive_with(archive_path, destination_dir, &|| false)
+}
+
+pub fn extract_archive_with(
+    archive_path: &Path,
+    destination_dir: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<()> {
     if !archive_path.exists() {
         return Err(anyhow!("Archive not found: {:?}", archive_path));
     }
+    let name = archive_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let Some(kind) = kind_of(&name) else {
+        return Err(anyhow!("Unsupported archive format: {:?}", archive_path));
+    };
 
+    let fresh = destination_dir.symlink_metadata().is_err();
     fs::create_dir_all(destination_dir)?;
-    let root = SafeRoot::open(destination_dir)?;
-    let path_str = archive_path.to_string_lossy().to_lowercase();
-    let mut out = Landing::default();
-
-    if path_str.ends_with(".zip") {
-        let file = File::open(archive_path)?;
-        let mut archive = zip::ZipArchive::new(file)?;
-        let keys = zip_lock::keys(archive_path);
-
-        if archive.len() > MAX_EXTRACT_ENTRIES {
-            return Err(anyhow!(
-                "Archive exceeds maximum allowed entries limit ({})",
-                MAX_EXTRACT_ENTRIES
-            ));
-        }
-
-        let mut total: u64 = 0;
-        let mut dates = HashMap::new();
-        let mut opened: Option<(PathBuf, SafeRoot)> = None;
-        for i in 0..archive.len() {
-            let mut file = zip_lock::entry(&mut archive, archive_path, i, &keys)?;
-            let name = file.name()?.replace('\\', "/");
-            let Some(rel) = out.plain(&name) else {
-                continue;
-            };
-            if is_finder_folder(&rel, file.is_dir()) {
-                continue;
-            }
-            let modified = zip_modified(&file);
-            if file.is_dir() || name.ends_with('/') {
-                out.note(&name, root.create_dir_all(&rel).map(drop));
-                dates.insert(plain(&rel), modified);
-            } else if out.clashes(&root, &name, &rel) {
-                continue;
-            } else if file.is_symlink() {
-                let mut target = String::new();
-                let linked = file
-                    .read_to_string(&mut target)
-                    .map_err(anyhow::Error::from)
-                    .and_then(|_| root.write_link(&rel, Path::new(&target)));
-                out.note(&name, linked);
-            } else {
-                #[cfg(unix)]
-                let mode = file.unix_mode();
-                #[cfg(not(unix))]
-                let mode: Option<u32> = None;
-
-                let parent = rel.parent().unwrap_or(Path::new("")).to_path_buf();
-                let leaf = rel.file_name().map(Path::new).unwrap_or(&rel);
-                let folder = match opened.take_if(|(path, _)| *path == parent) {
-                    Some((_, folder)) => folder,
-                    None => root.folder(&parent)?,
-                };
-                let written =
-                    folder.write_dated(leaf, &mut file, MAX_SINGLE_ENTRY_BYTES, mode, modified);
-                opened = Some((parent, folder));
-                total += out.note(&name, written).unwrap_or(0);
-                if total > MAX_TOTAL_EXTRACT_BYTES {
-                    return Err(anyhow!("Archive total extracted size exceeds safety limit"));
+    let guard = Guard::new(fs::metadata(archive_path)?.len(), cancelled);
+    let landed = SafeRoot::open(destination_dir)
+        .and_then(|root| {
+            let mut out = Landing::default();
+            match kind {
+                ArchiveKind::Zip => extract_zip(archive_path, &root, &mut out, &guard),
+                ArchiveKind::Tar(codec) => {
+                    let stream = guard.stream(tar_stream(codec, File::open(archive_path)?)?);
+                    let mut archive = tar::Archive::new(stream);
+                    extract_tar_entries(&mut archive, &root, &mut out, &guard)?;
+                    let drained = std::io::copy(&mut archive.into_inner(), &mut std::io::sink());
+                    guard.check()?;
+                    drained.map(drop).map_err(anyhow::Error::from)
                 }
+                ArchiveKind::SevenZ => sevenz::extract(archive_path, &root, &mut out, &guard),
             }
+            .map(|()| out)
+        })
+        .map_err(|error| guard.check().err().unwrap_or(error));
+    match landed {
+        Ok(out) => out.finish(),
+        Err(error) => {
+            if fresh {
+                let _ = fs::remove_dir_all(destination_dir);
+            }
+            Err(error)
         }
-        apply_dates(&root, &dates);
-        out.finish()
-    } else if path_str.ends_with(".tar.gz") || path_str.ends_with(".tgz") {
-        let tar_gz = File::open(archive_path)?;
-        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(tar_gz));
-        extract_tar_entries(&mut archive, &root, &mut out)?;
-        out.finish()
-    } else if path_str.ends_with(".tar") {
-        let file = File::open(archive_path)?;
-        let mut archive = tar::Archive::new(file);
-        extract_tar_entries(&mut archive, &root, &mut out)?;
-        out.finish()
-    } else {
-        Err(anyhow!("Unsupported archive format: {:?}", archive_path))
     }
+}
+
+fn extract_zip(
+    archive_path: &Path,
+    root: &SafeRoot,
+    out: &mut Landing,
+    guard: &Guard,
+) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(File::open(archive_path)?)?;
+    let keys = zip_lock::keys(archive_path);
+
+    let mut dates = HashMap::new();
+    let mut places = Places::default();
+    for i in 0..archive.len() {
+        guard.entry()?;
+        let mut file = zip_lock::entry(&mut archive, archive_path, i, &keys)?;
+        let name = file.name()?.replace('\\', "/");
+        let Some(rel) = out.plain(&name) else {
+            continue;
+        };
+        if is_finder_folder(&rel, file.is_dir()) {
+            continue;
+        }
+        let modified = zip_modified(&file);
+        if file.is_dir() || name.ends_with('/') {
+            out.note(&name, root.create_dir_all(&rel).map(drop));
+            dates.insert(plain(&rel), modified);
+        } else if out.clashes(root, &name, &rel) {
+            continue;
+        } else if file.is_symlink() {
+            out.link(
+                root,
+                &name,
+                &rel,
+                read_link_target(&mut guard.read(&mut file)),
+            );
+        } else {
+            #[cfg(unix)]
+            let mode = file.unix_mode();
+            #[cfg(not(unix))]
+            let mode: Option<u32> = None;
+
+            let written = places.write(root, &rel, &mut guard.read(&mut file), mode, modified);
+            out.note(&name, written);
+        }
+        guard.check()?;
+    }
+    apply_dates(root, &dates);
+    Ok(())
+}
+
+#[derive(Default)]
+struct Places {
+    opened: Option<(PathBuf, SafeRoot)>,
+}
+
+impl Places {
+    fn write(
+        &mut self,
+        root: &SafeRoot,
+        rel: &Path,
+        reader: &mut impl Read,
+        mode: Option<u32>,
+        modified: Option<SystemTime>,
+    ) -> Result<u64> {
+        let parent = rel.parent().unwrap_or(Path::new("")).to_path_buf();
+        let leaf = rel.file_name().map(Path::new).unwrap_or(rel);
+        let folder = match self.opened.take_if(|(path, _)| *path == parent) {
+            Some((_, folder)) => folder,
+            None => root.folder(&parent)?,
+        };
+        let written = folder.write_dated(leaf, reader, MAX_SINGLE_ENTRY_BYTES, mode, modified);
+        self.opened = Some((parent, folder));
+        written
+    }
+}
+
+fn read_link_target(reader: &mut impl Read) -> Result<String> {
+    let mut target = String::new();
+    reader.take(MAX_LINK_BYTES).read_to_string(&mut target)?;
+    Ok(target)
 }
 
 #[derive(Default)]
@@ -300,6 +409,18 @@ impl Landing {
         true
     }
 
+    fn link(&mut self, root: &SafeRoot, name: &str, rel: &Path, target: Result<String>) {
+        match target {
+            Ok(target) if points_inside(rel, Path::new(&target)) && !root.passes_a_link(rel) => {
+                self.note(name, root.write_link(rel, Path::new(&target)));
+            }
+            Ok(_) => self
+                .missing
+                .push(format!("{name} (a link that points outside this folder)")),
+            Err(error) => self.missing.push(format!("{name} ({error})")),
+        }
+    }
+
     fn note<T>(&mut self, name: &str, done: Result<T>) -> Option<T> {
         done.map_err(|e| self.missing.push(format!("{name} ({e})")))
             .ok()
@@ -317,66 +438,92 @@ fn extract_tar_entries<R: Read>(
     archive: &mut tar::Archive<R>,
     root: &SafeRoot,
     out: &mut Landing,
+    guard: &Guard,
 ) -> Result<()> {
-    let mut entry_count = 0usize;
-    let mut total: u64 = 0;
     let mut dates = HashMap::new();
 
-    for entry_res in archive.entries()? {
-        let mut entry = entry_res?;
-        entry_count += 1;
-        if entry_count > MAX_EXTRACT_ENTRIES {
-            return Err(anyhow!(
-                "Tar archive exceeds entry count limit ({})",
-                MAX_EXTRACT_ENTRIES
-            ));
-        }
-
+    each_tar_entry(archive, guard, |entry| {
         let entry_type = entry.header().entry_type();
         if entry_type.is_pax_global_extensions() {
-            continue;
+            return Ok(false);
         }
         let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
         let Some(rel) = out.plain(&name) else {
-            continue;
+            return Ok(false);
         };
         if is_finder_folder(&rel, entry_type.is_dir()) {
-            continue;
+            return Ok(false);
         }
         let link = entry
             .link_name_bytes()
-            .map(|target| PathBuf::from(String::from_utf8_lossy(&target).into_owned()))
+            .map(|target| String::from_utf8_lossy(&target).into_owned())
             .unwrap_or_default();
 
         if entry_type.is_dir() {
             out.note(&name, root.create_dir_all(&rel).map(drop));
-            dates.insert(plain(&rel), tar_modified(&mut entry));
+            dates.insert(plain(&rel), tar_modified(entry));
         } else if out.clashes(root, &name, &rel) {
-            continue;
+            return Ok(false);
         } else if entry_type.is_file() {
             #[cfg(unix)]
             let mode = entry.header().mode().ok().map(|m| m & 0o7777);
             #[cfg(not(unix))]
             let mode: Option<u32> = None;
 
-            let written = root.write_file(&rel, &mut entry, MAX_SINGLE_ENTRY_BYTES, mode);
-            total += out.note(&name, written).unwrap_or(0);
-            dates.insert(plain(&rel), tar_modified(&mut entry));
-            if total > MAX_TOTAL_EXTRACT_BYTES {
-                return Err(anyhow!(
-                    "Tar archive total extracted size exceeds safety limit"
-                ));
-            }
+            let written = root.write_file(&rel, entry, MAX_SINGLE_ENTRY_BYTES, mode);
+            out.note(&name, written);
+            dates.insert(plain(&rel), tar_modified(entry));
         } else if entry_type.is_symlink() {
-            out.note(&name, root.write_link(&rel, &link));
+            out.link(root, &name, &rel, Ok(link));
         } else if entry_type.is_hard_link() {
-            out.note(&name, root.hard_link(&link, &rel));
+            out.note(&name, root.hard_link(Path::new(&link), &rel));
         } else {
             out.missing.push(format!("{name} (a special file)"));
         }
-    }
+        Ok(false)
+    })?;
     apply_dates(root, &dates);
     Ok(())
+}
+
+pub(crate) fn each_tar_entry<R: Read>(
+    archive: &mut tar::Archive<R>,
+    guard: &Guard,
+    mut visit: impl FnMut(&mut tar::Entry<'_, R>) -> Result<bool>,
+) -> Result<()> {
+    let mut entries = archive.entries()?;
+    let walked = (|| loop {
+        guard.headers_only();
+        let Some(entry) = entries.next() else {
+            return Ok(());
+        };
+        guard.any_size();
+        let mut entry = entry?;
+        guard.entry()?;
+        if visit(&mut entry)? {
+            return Ok(());
+        }
+        std::io::copy(&mut entry, &mut std::io::sink())?;
+        guard.check()?;
+    })();
+    guard.any_size();
+    walked
+}
+
+fn points_inside(rel: &Path, target: &Path) -> bool {
+    let mut depth = rel.components().count() as isize - 1;
+    for part in target.components() {
+        match part {
+            Component::Normal(_) => depth += 1,
+            Component::CurDir => {}
+            Component::ParentDir => depth -= 1,
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+        if depth < 0 {
+            return false;
+        }
+    }
+    true
 }
 
 fn is_finder_folder(rel: &Path, is_dir: bool) -> bool {
@@ -507,6 +654,12 @@ fn header_modified(header: &tar::Header) -> Option<SystemTime> {
     let secs = header.mtime().ok().filter(|secs| *secs != 0)?;
     UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
+
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_archives;
+
+#[cfg(test)]
+mod format_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1480,10 +1633,16 @@ mod tests {
         let zip_path = tmp.path().join("fallback.zip");
         let mut writer = zip::write::ZipWriter::new(File::create(&zip_path).unwrap());
         writer
-            .add_directory("folder/", entry_options(&missing, FOLDER_MODE))
+            .add_directory(
+                "folder/",
+                entry_options(&missing, FOLDER_MODE, Level::Normal),
+            )
             .unwrap();
         writer
-            .start_file("folder/file.txt", entry_options(&missing, FILE_MODE))
+            .start_file(
+                "folder/file.txt",
+                entry_options(&missing, FILE_MODE, Level::Normal),
+            )
             .unwrap();
         writer.write_all(b"f").unwrap();
         writer.finish().unwrap();

@@ -10,6 +10,8 @@ use crate::disk_space::disk_space;
 use crate::format::{fmt_size, plural};
 use crate::job_queue::{drive_key, DriveKey};
 use crate::open_in::{explain, Budget, Need};
+use crate::services::archive_format::{kind_of, stem_of, Format, Packing};
+use crate::services::fs_archive::Cancelled;
 use crate::services::fs_delete::delete_path;
 use crate::services::fs_rename::{entry_id, EntryId};
 use crate::services::fs_size::{path_size, paths_size, DirSizeSummary};
@@ -741,19 +743,24 @@ fn run_steps(
             }
             (BatchKind::Extract, Some(dir)) => {
                 let out = extract_target(src, dir);
-                crate::services::fs_archive::extract_archive(src, &out)
-                    .map(|_| None)
-                    .map_err(|e| {
-                        if let Some(locked) = e.downcast_ref::<Locked>() {
-                            let _ = std::fs::remove_dir_all(&out);
-                            report.retry.push(RetryItem {
-                                src: src.to_path_buf(),
-                                dst: out,
-                            });
-                            report.locked.get_or_insert_with(|| locked.clone());
-                        }
-                        e.to_string()
-                    })
+                crate::services::fs_archive::extract_archive_with(src, &out, &|| {
+                    progress.is_cancelled()
+                })
+                .map(|_| None)
+                .map_err(|e| {
+                    if e.is::<Cancelled>() {
+                        report.cancelled = true;
+                    }
+                    if let Some(locked) = e.downcast_ref::<Locked>() {
+                        let _ = std::fs::remove_dir_all(&out);
+                        report.retry.push(RetryItem {
+                            src: src.to_path_buf(),
+                            dst: out,
+                        });
+                        report.locked.get_or_insert_with(|| locked.clone());
+                    }
+                    e.to_string()
+                })
             }
             (BatchKind::Compress, _) => Ok(None),
             (BatchKind::Trash | BatchKind::Delete, _) => {
@@ -816,6 +823,7 @@ fn run_steps(
                 report.done += 1;
                 report.changes.extend(trashed);
             }
+            Err(_) if report.cancelled => break,
             Err(err) => report.failed.push((name, err)),
         }
         let (counted_files, counted_bytes) = counted.get();
@@ -830,10 +838,7 @@ fn run_steps(
 }
 
 pub fn is_archive(path: &Path) -> bool {
-    let name = path.to_string_lossy().to_lowercase();
-    [".zip", ".tar", ".tar.gz", ".tgz"]
-        .iter()
-        .any(|e| name.ends_with(e))
+    kind_of(&path.to_string_lossy()).is_some()
 }
 
 fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
@@ -853,14 +858,7 @@ fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 }
 
 fn archive_stem(path: &Path) -> String {
-    let name = name_of(path);
-    let lower = name.to_lowercase();
-    for ext in [".tar.gz", ".tgz", ".tar", ".zip"] {
-        if lower.ends_with(ext) {
-            return name[..name.len() - ext.len()].to_string();
-        }
-    }
-    name
+    stem_of(&name_of(path)).to_string()
 }
 
 pub fn extract_target(archive: &Path, dir: &Path) -> PathBuf {
@@ -868,6 +866,10 @@ pub fn extract_target(archive: &Path, dir: &Path) -> PathBuf {
 }
 
 pub fn archive_target(sources: &[PathBuf], dir: &Path) -> PathBuf {
+    archive_target_as(sources, dir, Format::Zip)
+}
+
+pub fn archive_target_as(sources: &[PathBuf], dir: &Path, format: Format) -> PathBuf {
     let stem = match sources {
         [one] => {
             let name = name_of(one);
@@ -882,7 +884,7 @@ pub fn archive_target(sources: &[PathBuf], dir: &Path) -> PathBuf {
         }
         _ => "Archive".to_string(),
     };
-    unique(dir, &stem, ".zip")
+    unique(dir, &stem, format.extension())
 }
 
 pub fn compress(
@@ -890,6 +892,31 @@ pub fn compress(
     dest_dir: Option<&Path>,
     lock: Option<&ZipLock>,
     progress: &Progress,
+) -> BatchReport {
+    pack(sources, dest_dir, Packing::default(), progress, |target| {
+        crate::services::fs_archive::compress_zip_locked(sources, target, lock)
+    })
+}
+
+pub fn compress_as(
+    sources: &[PathBuf],
+    dest_dir: Option<&Path>,
+    packing: Packing,
+    progress: &Progress,
+) -> BatchReport {
+    pack(sources, dest_dir, packing, progress, |target| {
+        crate::services::fs_archive::compress_as(sources, target, packing, &|| {
+            progress.is_cancelled()
+        })
+    })
+}
+
+fn pack(
+    sources: &[PathBuf],
+    dest_dir: Option<&Path>,
+    packing: Packing,
+    progress: &Progress,
+    write: impl FnOnce(&Path) -> anyhow::Result<()>,
 ) -> BatchReport {
     let mut report = BatchReport::default();
     progress.total.store(1, Ordering::Relaxed);
@@ -899,10 +926,11 @@ pub fn compress(
             .push(("archive".into(), "no destination".into()));
         return report;
     };
-    let target = archive_target(sources, dir);
+    let target = archive_target_as(sources, dir, packing.format);
     progress.set_current(&name_of(&target));
-    match crate::services::fs_archive::compress_zip_locked(sources, &target, lock) {
+    match write(&target) {
         Ok(()) => report.done = sources.len(),
+        Err(e) if e.is::<Cancelled>() => report.cancelled = true,
         Err(e) => {
             report.failed.push((name_of(&target), e.to_string()));
         }
@@ -1318,6 +1346,81 @@ mod tests {
             archive_target(&[src.join("a.txt")], &dst),
             dst.join("a.zip")
         );
+    }
+
+    #[test]
+    fn compress_as_each_format_then_extract_round_trips() {
+        let (_tmp, src, dst) = tree();
+        let p = Progress::default();
+        for format in Format::ALL {
+            let packing = Packing {
+                format,
+                level: crate::services::archive_format::Level::Fast,
+            };
+            let r = compress_as(&[src.join("folder")], Some(&dst), packing, &p);
+            assert_eq!(r.done, 1, "{:?}", r.failed);
+            let made = dst.join(format!("folder{}", format.extension()));
+            assert!(is_archive(&made));
+            assert_eq!(extract_target(&made, &dst), dst.join("folder"));
+            let r = run(
+                BatchKind::Extract,
+                std::slice::from_ref(&made),
+                Some(&dst),
+                OverwritePolicy::Skip,
+                &p,
+            );
+            assert_eq!(r.done, 1, "{:?}", r.failed);
+            let out = dst.join("folder");
+            assert_eq!(
+                fs::read_to_string(out.join("folder/inner/c.txt")).unwrap(),
+                "ccc"
+            );
+            fs::remove_dir_all(out).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_cancelled_compress_or_extract_reports_cancelled_and_leaves_nothing() {
+        let (_tmp, src, dst) = tree();
+        let p = Progress::default();
+        p.cancel();
+        let packing = Packing {
+            format: Format::TarZst,
+            level: crate::services::archive_format::Level::Fast,
+        };
+        let r = compress_as(&[src.join("folder")], Some(&dst), packing, &p);
+        assert!(r.cancelled);
+        assert!(r.failed.is_empty());
+        assert!(!dst.join("folder.tar.zst").exists());
+
+        let many = src.join("many");
+        fs::create_dir_all(&many).unwrap();
+        for i in 0..3000 {
+            fs::write(many.join(format!("{i}.txt")), [b'x'; 1024]).unwrap();
+        }
+        let packed = dst.join("many.tar.zst");
+        let quiet = Progress::default();
+        assert_eq!(compress_as(&[many], Some(&dst), packing, &quiet).done, 1);
+        let p = Progress::default();
+        let out = dst.join("many");
+        let r = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !out.join("many").exists() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                p.cancel();
+            });
+            run(
+                BatchKind::Extract,
+                std::slice::from_ref(&packed),
+                Some(&dst),
+                OverwritePolicy::Skip,
+                &p,
+            )
+        });
+        assert!(r.cancelled);
+        assert!(r.failed.is_empty(), "{:?}", r.failed);
+        assert!(!out.exists());
     }
 
     #[test]

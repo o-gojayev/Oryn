@@ -7,9 +7,11 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 
+use crate::services::archive_format::{kind_of, ArchiveKind};
 use crate::services::remote::mount;
 use crate::vfs::providers::{
-    local::LocalProvider, remote::RemoteProvider, tar::TarProvider, zip::ZipProvider,
+    local::LocalProvider, remote::RemoteProvider, sevenz::SevenZProvider, tar::TarProvider,
+    zip::ZipProvider,
 };
 use crate::vfs::types::{FileItem, VirtualFileSystem};
 
@@ -17,6 +19,7 @@ pub struct VfsRouter {
     local: LocalProvider,
     zip: ZipProvider,
     tar: TarProvider,
+    sevenz: SevenZProvider,
     remote: RemoteProvider,
 }
 
@@ -26,6 +29,7 @@ impl VfsRouter {
             local: LocalProvider,
             zip: ZipProvider,
             tar: TarProvider,
+            sevenz: SevenZProvider,
             remote: RemoteProvider,
         }
     }
@@ -34,6 +38,7 @@ impl VfsRouter {
         match route_kind(path) {
             RouteKind::Zip => &self.zip,
             RouteKind::Tar => &self.tar,
+            RouteKind::SevenZ => &self.sevenz,
             RouteKind::Remote => &self.remote,
             RouteKind::Local => &self.local,
         }
@@ -263,6 +268,7 @@ impl Default for VfsRouter {
 pub(crate) enum RouteKind {
     Zip,
     Tar,
+    SevenZ,
     Remote,
     Local,
 }
@@ -276,25 +282,12 @@ pub(crate) fn route_kind(path: &str) -> RouteKind {
         .unwrap_or(RouteKind::Local)
 }
 
-const ARCHIVE_ENDS: [(&str, RouteKind); 7] = [
-    (".zip", RouteKind::Zip),
-    (".tar", RouteKind::Tar),
-    (".tar.gz", RouteKind::Tar),
-    (".tar.bz2", RouteKind::Tar),
-    (".tar.xz", RouteKind::Tar),
-    (".tar.zst", RouteKind::Tar),
-    (".tgz", RouteKind::Tar),
-];
-
 fn archive_kind(name: &str) -> Option<RouteKind> {
-    let name = name.as_bytes();
-    ARCHIVE_ENDS
-        .iter()
-        .find(|(end, _)| {
-            name.len() >= end.len()
-                && name[name.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
-        })
-        .map(|(_, kind)| *kind)
+    kind_of(name).map(|kind| match kind {
+        ArchiveKind::Zip => RouteKind::Zip,
+        ArchiveKind::Tar(_) => RouteKind::Tar,
+        ArchiveKind::SevenZ => RouteKind::SevenZ,
+    })
 }
 
 pub(crate) fn split_archive(path: &str) -> Option<(&str, String)> {
@@ -550,16 +543,12 @@ mod tests {
 
         let out = tmp.path().join("out");
         std::fs::create_dir(&out).unwrap();
-        let asked = std::cell::Cell::new(0);
         let n = VfsRouter::new()
             .copy_dir_out(
                 &format!("{}/box", tar_path.display()),
                 &out.join("box"),
                 true,
-                &|| {
-                    asked.set(asked.get() + 1);
-                    asked.get() > 2
-                },
+                &|| out.join("box/1.txt").exists(),
             )
             .unwrap();
 
@@ -762,6 +751,14 @@ mod tests {
         assert_eq!(route_kind(&format!("{dir}/a.tar.gz")), RouteKind::Tar);
         assert_eq!(route_kind(&format!("{dir}/a.tgz/inner")), RouteKind::Tar);
         assert_eq!(route_kind(&format!("{dir}/a.tar.zst/x/y")), RouteKind::Tar);
+    }
+
+    #[test]
+    fn seven_z_paths_route_to_seven_z() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = archives_in(tmp.path(), &["a.7z"]);
+        assert_eq!(route_kind(&format!("{dir}/a.7z")), RouteKind::SevenZ);
+        assert_eq!(route_kind(&format!("{dir}/a.7z/inner")), RouteKind::SevenZ);
     }
 
     #[test]
