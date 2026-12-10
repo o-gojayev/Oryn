@@ -1,14 +1,15 @@
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::time::SystemTime;
 
 use crate::services::fs_rename::same_entry;
 use crate::services::fs_transfer::occupant::Occupant;
 use crate::services::fs_transfer::sink::ProgressSink;
+use crate::tools::checksum::{hash_file_until, Algo};
 use crate::vfs::{VfsRouter, VirtualFileSystem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -446,8 +447,10 @@ impl<'a> CopyEngine<'a> {
         let staged = staged_path(dst);
         let swapped = self
             .copy_file_with_progress(src, &staged)
-            .map(|_| self.sink.copied(&staged))
-            .and_then(|_| self.verify(src, &staged))
+            .and_then(|source| {
+                self.sink.copied(&staged);
+                self.verify(src, &staged, source)
+            })
             .and_then(|_| keep_extra_data(src, &staged).map_err(CopyError::from))
             .and_then(|_| {
                 preserve_metadata(meta, &staged);
@@ -539,13 +542,15 @@ impl<'a> CopyEngine<'a> {
         self.sink.emit(json!({"type": "done", "path": name}));
     }
 
-    fn verify(&self, src: &Path, dst: &Path) -> Result<(), CopyError> {
+    fn verify(&self, src: &Path, dst: &Path, source: Option<String>) -> Result<(), CopyError> {
         if !self.sink.verify_copies() {
             return Ok(());
         }
         self.sink
             .emit(json!({"type": "verify", "path": Self::name_of(src)}));
-        let sums = self.sha256(src).and_then(|a| Ok((a, self.sha256(dst)?)));
+        let sums = source
+            .map_or_else(|| self.hash(src), Ok)
+            .and_then(|a| Ok((a, self.hash(dst)?)));
         self.sink.emit(json!({"type": "verified"}));
         let (original, copy) = sums?;
         if original == copy {
@@ -554,21 +559,15 @@ impl<'a> CopyEngine<'a> {
         Err(CopyError::Failed(MISMATCH.to_string()))
     }
 
-    fn sha256(&self, path: &Path) -> Result<String, CopyError> {
-        let mut file = fs::File::open(path)?;
-        let mut hasher = Sha256::new();
-        let mut buf = vec![0u8; 256 * 1024];
-        loop {
-            self.check_abort()?;
-            let read = file.read(&mut buf)?;
-            if read == 0 {
-                return Ok(hex::encode(hasher.finalize()));
-            }
-            hasher.update(&buf[..read]);
+    fn hash(&self, path: &Path) -> Result<String, CopyError> {
+        let stop = || self.check_abort().is_err();
+        match hash_file_until(path, &[Algo::Blake3], &AtomicU64::new(0), stop)? {
+            Some(mut sums) => Ok(sums.remove(0).1),
+            None => Err(CopyError::Aborted),
         }
     }
 
-    fn copy_file_with_progress(&self, src: &Path, dst: &Path) -> Result<(), CopyError> {
+    fn copy_file_with_progress(&self, src: &Path, dst: &Path) -> Result<Option<String>, CopyError> {
         self.check_abort()?;
 
         let parent = dst
@@ -580,6 +579,9 @@ impl<'a> CopyEngine<'a> {
         let total = fs::metadata(src)?.len();
 
         if try_clone_file(src, dst) {
+            if durable(total) {
+                fs::File::open(dst)?.sync_all()?;
+            }
             self.sink.emit(json!({
                 "type": "file",
                 "path": name,
@@ -588,14 +590,17 @@ impl<'a> CopyEngine<'a> {
                 "file": src.to_string_lossy().to_string(),
                 "rel": rel,
             }));
-            return Ok(());
+            return Ok(None);
         }
 
         #[cfg(windows)]
         {
             let mut last_emit = std::time::Instant::now();
+            let mut sent = 0;
             let mut on_bytes = |done: u64| {
                 let done = done.min(total);
+                self.sink.throttle(done.saturating_sub(sent));
+                sent = done;
                 if self.check_abort().is_err() {
                     return false;
                 }
@@ -606,7 +611,11 @@ impl<'a> CopyEngine<'a> {
                 true
             };
             match next_after_system_copy(try_system_copy(src, dst, &mut on_bytes)) {
-                Next::Done => return Ok(()),
+                Next::Done if durable(total) => {
+                    flush_system_copy(dst)?;
+                    return Ok(None);
+                }
+                Next::Done => return Ok(None),
                 Next::Cancel => return Err(CopyError::Aborted),
                 Next::Fail(error) => return Err(error.into()),
                 Next::Stream => remove_staged(dst),
@@ -635,7 +644,7 @@ impl<'a> CopyEngine<'a> {
         name: &str,
         rel: &str,
         total: u64,
-    ) -> Result<(), CopyError> {
+    ) -> Result<Option<String>, CopyError> {
         let dst_name = dst
             .file_name()
             .ok_or_else(|| CopyError::Failed("no file name".to_string()))?;
@@ -646,7 +655,14 @@ impl<'a> CopyEngine<'a> {
         let mut writer = root
             .create_file(Path::new(dst_name), None)
             .map_err(|e| CopyError::Failed(e.to_string()))?;
-        let streamed = self.stream(&mut reader, &mut writer, src, name, rel, total);
+        let streamed = self
+            .stream(&mut reader, &mut writer, src, name, rel, total)
+            .and_then(|sum| {
+                if durable(total) {
+                    writer.sync_all()?;
+                }
+                Ok(sum)
+            });
         if streamed.is_err() {
             drop(writer);
             let _ = fs::remove_file(dst);
@@ -662,10 +678,10 @@ impl<'a> CopyEngine<'a> {
         name: &str,
         rel: &str,
         total: u64,
-    ) -> Result<(), CopyError> {
+    ) -> Result<Option<String>, CopyError> {
+        let mut hasher = self.sink.verify_copies().then(blake3::Hasher::new);
         let mut buf = vec![0u8; 256 * 1024];
         let mut done = 0u64;
-
         let mut last_emit = std::time::Instant::now();
 
         loop {
@@ -675,7 +691,11 @@ impl<'a> CopyEngine<'a> {
                 break;
             }
             writer.write_all(&buf[..read])?;
+            if let Some(hasher) = &mut hasher {
+                hasher.update(&buf[..read]);
+            }
             done += read as u64;
+            self.sink.throttle(read as u64);
 
             let should_emit = done == total || last_emit.elapsed() >= PROGRESS_INTERVAL;
             if should_emit {
@@ -683,8 +703,7 @@ impl<'a> CopyEngine<'a> {
                 self.emit_progress(src, name, rel, done, total);
             }
         }
-
-        Ok(())
+        Ok(hasher.map(|h| h.finalize().to_hex().to_string()))
     }
 }
 
@@ -702,6 +721,11 @@ fn try_clone_file(_src: &Path, _dst: &Path) -> bool {
 }
 
 const PROGRESS_INTERVAL: std::time::Duration = std::time::Duration::from_millis(60);
+const DURABLE_FROM: u64 = 64 * 1024 * 1024;
+
+fn durable(len: u64) -> bool {
+    len >= DURABLE_FROM
+}
 
 #[cfg(any(windows, test))]
 enum SystemCopy {
@@ -826,6 +850,18 @@ fn clear_read_only(path: &Path) {
 
 #[cfg(not(windows))]
 fn clear_read_only(_path: &Path) {}
+
+#[cfg(windows)]
+fn flush_system_copy(dst: &Path) -> std::io::Result<()> {
+    let locked = fs::metadata(dst)?.permissions();
+    clear_read_only(dst);
+    let flushed = fs::OpenOptions::new()
+        .write(true)
+        .open(dst)
+        .and_then(|file| file.sync_all());
+    let _ = fs::set_permissions(dst, locked);
+    flushed
+}
 
 #[cfg(unix)]
 fn keep_extra_data(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -1727,6 +1763,152 @@ mod tests {
             copying.join().unwrap();
         });
         assert_eq!(fs::read(&dst).unwrap(), data);
+    }
+
+    #[derive(Default)]
+    struct Streamed {
+        verify: bool,
+        throttled: std::sync::atomic::AtomicU64,
+    }
+
+    impl ProgressSink for Streamed {
+        fn emit(&self, _: Value) {}
+        fn is_aborted(&self) -> bool {
+            false
+        }
+        fn verify_copies(&self) -> bool {
+            self.verify
+        }
+        fn throttle(&self, bytes: u64) {
+            self.throttled.fetch_add(bytes, Ordering::SeqCst);
+        }
+    }
+
+    fn stream_copy(sink: &Streamed) -> (Option<String>, Vec<u8>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("big.bin"), tmp.path().join("out.bin"));
+        let data: Vec<u8> = (0..1024 * 1024 + 7).map(|i| (i % 241) as u8).collect();
+        fs::write(&src, &data).unwrap();
+        let sum = CopyEngine::new(sink, OverwritePolicy::Overwrite, tmp.path())
+            .copy_file_buffered(
+                &src,
+                &dst,
+                tmp.path(),
+                "big.bin",
+                "big.bin",
+                data.len() as u64,
+            )
+            .unwrap();
+        assert_eq!(fs::read(&dst).unwrap(), data);
+        (sum, data)
+    }
+
+    #[test]
+    fn a_streamed_copy_hashes_the_source_on_the_way_only_when_verify_is_on() {
+        let verified = Streamed {
+            verify: true,
+            ..Default::default()
+        };
+        let (sum, data) = stream_copy(&verified);
+        assert_eq!(sum, Some(blake3::hash(&data).to_hex().to_string()));
+        assert_eq!(stream_copy(&Streamed::default()).0, None);
+    }
+
+    #[test]
+    fn the_copy_loop_hands_every_byte_to_the_speed_limit() {
+        let sink = Streamed::default();
+        let (_, data) = stream_copy(&sink);
+        assert_eq!(sink.throttled.load(Ordering::SeqCst), data.len() as u64);
+    }
+
+    #[test]
+    fn a_limited_copy_paused_mid_file_stops_growing_and_cancel_removes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("big.bin"), tmp.path().join("out.bin"));
+        fs::write(&src, vec![3u8; 4 << 20]).unwrap();
+        let p = crate::batch::Progress::default();
+        p.set_limit(1);
+        std::thread::scope(|scope| {
+            let copying = scope.spawn(|| {
+                CopyEngine::new(&p, OverwritePolicy::Overwrite, tmp.path()).copy_file_buffered(
+                    &src,
+                    &dst,
+                    tmp.path(),
+                    "big.bin",
+                    "big.bin",
+                    4 << 20,
+                )
+            });
+            while p.bytes_done() == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            p.pause();
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            let held = fs::metadata(&dst).unwrap().len();
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            assert_eq!(fs::metadata(&dst).unwrap().len(), held);
+            assert!(held < 4 << 20);
+            p.cancel();
+            assert!(matches!(copying.join().unwrap(), Err(CopyError::Aborted)));
+        });
+        assert!(!dst.exists());
+    }
+
+    #[test]
+    fn verify_trusts_the_hash_taken_while_copying_and_reads_the_source_without_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("a.txt"), tmp.path().join("b.txt"));
+        fs::write(&src, b"same").unwrap();
+        fs::write(&dst, b"same").unwrap();
+        let sink = TestSink::default();
+        sink.verify.store(true, Ordering::SeqCst);
+        let engine = CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path());
+        assert!(engine.verify(&src, &dst, None).is_ok());
+        assert!(engine
+            .verify(&src, &dst, Some(blake3::hash(b"same").to_hex().to_string()))
+            .is_ok());
+        let err = engine
+            .verify(
+                &src,
+                &dst,
+                Some(blake3::hash(b"what was read").to_hex().to_string()),
+            )
+            .unwrap_err();
+        assert_eq!(err.to_string(), MISMATCH);
+    }
+
+    #[test]
+    fn a_file_of_64_mb_is_copied_whole_by_every_path_that_flushes_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("big.bin");
+        fs::File::create(&src)
+            .unwrap()
+            .set_len(DURABLE_FROM)
+            .unwrap();
+        let sink = TestSink::default();
+        sink.verify.store(true, Ordering::SeqCst);
+        let engine = CopyEngine::new(&sink, OverwritePolicy::Overwrite, tmp.path());
+        let (cloned, streamed) = (tmp.path().join("a.bin"), tmp.path().join("b.bin"));
+        engine.copy_file_with_progress(&src, &cloned).unwrap();
+        engine
+            .copy_file_buffered(
+                &src,
+                &streamed,
+                tmp.path(),
+                "big.bin",
+                "big.bin",
+                DURABLE_FROM,
+            )
+            .unwrap();
+        assert_eq!(fs::metadata(&cloned).unwrap().len(), DURABLE_FROM);
+        assert_eq!(fs::metadata(&streamed).unwrap().len(), DURABLE_FROM);
+    }
+
+    #[test]
+    fn files_of_64_mb_or_more_go_to_disk_before_they_are_placed() {
+        assert!(!durable(4096));
+        assert!(!durable(DURABLE_FROM - 1));
+        assert!(durable(DURABLE_FROM));
     }
 
     #[test]

@@ -57,6 +57,7 @@ pub struct Settings {
     pub confirm_delete: bool,
     pub use_trash: bool,
     pub verify_copies: bool,
+    pub speed_limit: u32,
     pub start_on_home: bool,
     pub auto_folder_sizes: bool,
     pub spring_loading: bool,
@@ -92,6 +93,7 @@ impl Default for Settings {
             confirm_delete: true,
             use_trash: true,
             verify_copies: false,
+            speed_limit: 0,
             start_on_home: false,
             auto_folder_sizes: false,
             spring_loading: true,
@@ -276,6 +278,24 @@ mod tests {
             .unwrap()
             .contains(r#""verifyCopies": true"#));
         assert!(Settings::load_from(&path).verify_copies);
+    }
+
+    #[test]
+    fn the_speed_limit_is_off_until_chosen_and_is_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        assert_eq!(Settings::default().speed_limit, 0);
+        fs::write(&path, r#"{"tray": 1}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).speed_limit, 0);
+        let limited = Settings {
+            speed_limit: 50,
+            ..Default::default()
+        };
+        limited.save_to(&path).unwrap();
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .contains(r#""speedLimit": 50"#));
+        assert_eq!(Settings::load_from(&path).speed_limit, 50);
     }
 
     #[test]

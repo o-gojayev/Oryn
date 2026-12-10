@@ -285,6 +285,7 @@ pub struct Failed {
     target: Target,
     items: Vec<(String, String)>,
     retry: Vec<RetryItem>,
+    verify: bool,
 }
 
 pub struct JobView {
@@ -499,6 +500,7 @@ impl Workspace {
             policy,
             target,
             retry,
+            verify,
             ..
         } in self.take_failed(id)
         {
@@ -508,7 +510,12 @@ impl Workspace {
                 policy,
                 target,
                 true,
-                move |p| retry_job(kind, &retry, policy, p),
+                move |p| {
+                    if verify {
+                        p.set_verify(true);
+                    }
+                    retry_job(kind, &retry, policy, p)
+                },
                 cx,
             );
         }
@@ -718,6 +725,7 @@ impl Workspace {
         }
         let progress = Arc::new(Progress::default());
         progress.set_verify(self.settings.verify_copies);
+        progress.set_limit(self.settings.speed_limit);
         let window = self.window_handle;
         self.jobs.push(Job {
             id,
@@ -762,6 +770,7 @@ impl Workspace {
             let changes = std::mem::take(&mut report.changes);
             let moved_over = std::mem::take(&mut report.moved_over);
             let retry = std::mem::take(&mut report.retry);
+            let verify = progress.verify_copies();
             let locked = report.locked.take();
             let cut = target.cut.clone();
             let moved: HashSet<PathBuf> = changes
@@ -785,6 +794,7 @@ impl Workspace {
                         target,
                         items: report.failed.clone(),
                         retry,
+                        verify,
                     });
                 }
                 ws.forget_closed_archives(cx);
@@ -830,9 +840,10 @@ impl Workspace {
         policy: OverwritePolicy,
         cx: &mut Context<Self>,
     ) {
-        self.start_batch_renamed(kind, sources, dest, policy, Vec::new(), cx);
+        self.start_batch_renamed(kind, sources, dest, policy, Vec::new(), false, cx);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn start_batch_renamed(
         &mut self,
         kind: BatchKind,
@@ -840,6 +851,7 @@ impl Workspace {
         dest: Option<PathBuf>,
         policy: OverwritePolicy,
         renames: Vec<(PathBuf, String)>,
+        verify: bool,
         cx: &mut Context<Self>,
     ) {
         let mut target = target_of(dest.as_deref(), &sources);
@@ -891,7 +903,12 @@ impl Workspace {
             kind,
             policy,
             target,
-            move |p| batch::run_renamed(kind, &sources, dest.as_deref(), policy, &renames, p),
+            move |p| {
+                if verify {
+                    p.set_verify(true);
+                }
+                batch::run_renamed(kind, &sources, dest.as_deref(), policy, &renames, p)
+            },
             cx,
         );
     }
@@ -1921,6 +1938,7 @@ mod tests {
                     None,
                     OverwritePolicy::Overwrite,
                     Vec::new(),
+                    false,
                     cx,
                 )
             })
@@ -1948,6 +1966,7 @@ mod tests {
                     Some(b.clone()),
                     OverwritePolicy::Overwrite,
                     Vec::new(),
+                    false,
                     cx,
                 )
             })
@@ -1990,6 +2009,7 @@ mod tests {
                             Some(dest),
                             OverwritePolicy::Overwrite,
                             Vec::new(),
+                            false,
                             cx,
                         )
                     })
