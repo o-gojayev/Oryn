@@ -152,11 +152,11 @@ impl Render for VideoPanel {
                         d.child(facts_row(info, &[], &p))
                     })
                     .when_some(status, |d, s| {
-                        d.child(div().text_size(px(12.5)).text_color(p.text_muted).child(s))
+                        d.child(div().text_size(px(14.0)).text_color(p.text_muted).child(s))
                     })
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(p.text_dim)
                             .child("Play opens the video in your default player."),
                     ),

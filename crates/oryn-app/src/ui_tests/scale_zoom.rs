@@ -16,11 +16,11 @@ const SECONDARY: &str = if cfg!(target_os = "macos") {
 };
 
 fn zoom_in_key() -> String {
-    format!("{SECONDARY}-=")
+    format!("{SECONDARY}-alt-=")
 }
 
 fn zoom_out_key() -> String {
-    format!("{SECONDARY}--")
+    format!("{SECONDARY}-alt--")
 }
 
 fn wheel(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str, y: f32, ctrl: bool) {
@@ -58,26 +58,79 @@ fn the_interface_scale_resizes_rows_and_is_restored_after_a_restart(cx: &mut Tes
     assert_eq!(base, 30.0);
 
     send(cx, window, crate::actions::OpenSettings);
-    click(cx, window, "settings-scale-125");
+    click(cx, window, "settings-size-16");
     click(cx, window, "btn-settings-done");
     let scaled = height_of(cx, window, "row-notes.txt");
-    assert!((scaled - base * 1.25).abs() <= 1.0, "{scaled}");
+    assert!((scaled - base * 16.0 / 14.0).abs() <= 1.0, "{scaled}");
 
     let (window, _ws) = open(cx, &a, &b);
     let restored = height_of(cx, window, "row-notes.txt");
-    assert!((restored - base * 1.25).abs() <= 1.0, "{restored}");
+    assert!((restored - base * 16.0 / 14.0).abs() <= 1.0, "{restored}");
 
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(2400.0)));
     send(cx, window, crate::actions::OpenSettings);
-    for (percent, sel) in [
-        (80.0, "settings-scale-80"),
-        (150.0, "settings-scale-150"),
-        (100.0, "settings-scale-100"),
+    for (text_size, sel) in [
+        (12.0, "settings-size-12"),
+        (16.0, "settings-size-16"),
+        (14.0, "settings-size-14"),
     ] {
         click(cx, window, sel);
         let h = height_of(cx, window, "row-notes.txt");
-        assert!((h - base * percent / 100.0).abs() <= 1.0, "{sel} {h}");
+        assert!((h - base * text_size / 14.0).abs() <= 1.0, "{sel} {h}");
     }
+}
+
+fn saved_size() -> u16 {
+    oryn_core::settings::Settings::load().text_size
+}
+
+#[gpui_kit::test]
+fn the_keys_scale_the_interface_in_every_view_and_stop_at_both_ends(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    photos(&a);
+    let (window, ws) = open(cx, &a, &b);
+    let base = height_of(cx, window, "row-one.txt");
+
+    for text_size in [16, 16] {
+        keys(cx, window, &format!("{SECONDARY}-="));
+        assert_eq!(saved_size(), text_size);
+        let h = height_of(cx, window, "row-one.txt");
+        assert!((h - base * f32::from(text_size) / 14.0).abs() <= 1.0, "{h}");
+    }
+    keys(cx, window, &format!("{SECONDARY}-0"));
+    assert_eq!(saved_size(), 14);
+    assert_eq!(height_of(cx, window, "row-one.txt"), base);
+
+    send(cx, window, crate::actions::ViewGrid);
+    for text_size in [12, 12] {
+        keys(cx, window, &format!("{SECONDARY}--"));
+        assert_eq!(saved_size(), text_size);
+    }
+    assert_eq!(icon_of(cx, &ws), 64, "the icon size is its own setting");
+
+    keys(cx, window, &format!("{SECONDARY}-+"));
+    assert_eq!(saved_size(), 14);
+
+    let (window, _ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::ViewList);
+    let restored = height_of(cx, window, "row-one.txt");
+    assert!((restored - base).abs() <= 1.0, "{restored}");
+}
+
+#[gpui_kit::test]
+fn the_scale_keys_work_in_settings_and_in_a_text_field(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let (window, ws) = open(cx, &a, &b);
+    send(cx, window, crate::actions::OpenSettings);
+    keys(cx, window, &format!("{SECONDARY}-="));
+    assert_eq!(saved_size(), 16);
+    click(cx, window, "btn-settings-done");
+    send(cx, window, crate::actions::FocusSearch);
+    keys(cx, window, &format!("{SECONDARY}--"));
+    assert_eq!(saved_size(), 14);
+    assert_eq!(cx.update(|cx| ws.read(cx).search_value(cx).to_string()), "");
 }
 
 #[gpui_kit::test]

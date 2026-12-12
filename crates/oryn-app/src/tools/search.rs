@@ -221,14 +221,14 @@ impl SearchTool {
                     .flex_col()
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(14.0))
                             .text_color(p.text_strong)
                             .truncate()
                             .child(name),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(px(12.0))
                             .text_color(p.text_muted)
                             .truncate()
                             .child(match &hit.line {
@@ -241,7 +241,7 @@ impl SearchTool {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .text_color(p.text_muted)
                     .child(if hit.is_dir {
                         "Folder".to_string()

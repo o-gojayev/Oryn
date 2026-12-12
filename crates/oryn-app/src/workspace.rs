@@ -219,6 +219,17 @@ fn header_drag() -> Stateful<Div> {
         .debug_selector(|| "header-drag".into())
 }
 
+const CRUMB_HEIGHT: f32 = 28.0;
+
+fn crumb_item() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .max_w_full()
+        .h(px(CRUMB_HEIGHT))
+}
+
 fn crumb_link(i: usize, label: &str) -> Stateful<Div> {
     div()
         .id(("crumb", i))
@@ -297,7 +308,7 @@ fn disk_usage(space: DiskSpace, p: &Palette) -> Div {
         )
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .text_color(p.text_dim)
                 .child(format!(
                     "{} free of {}",
@@ -310,7 +321,7 @@ fn disk_usage(space: DiskSpace, p: &Palette) -> Div {
 impl Workspace {
     pub fn new(left: PathBuf, right: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
-        crate::scale::apply(settings.ui_scale, window);
+        crate::scale::apply(settings.text_size, window);
         let view = ViewMode::from_name(&settings.view);
         ViewStore::install(cx);
         Self::cancel_drags_on_escape(cx);
@@ -964,7 +975,7 @@ impl Workspace {
                     .flex_1()
                     .items_center()
                     .gap(px(6.0))
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text_strong)
                     .child(chevron)
@@ -1035,7 +1046,7 @@ impl Workspace {
             .h(px(30.0))
             .px(px(12.0))
             .rounded(px(6.0))
-            .text_size(px(13.0))
+            .text_size(px(14.0))
             .text_color(if selected {
                 p.text_strong
             } else {
@@ -1187,7 +1198,7 @@ impl Workspace {
                         .justify_center()
                         .size(px(18.0))
                         .rounded(px(4.0))
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .text_color(p.text_muted)
                         .opacity(0.0)
                         .group_hover(group, |s| s.opacity(1.0))
@@ -1264,7 +1275,7 @@ impl Workspace {
                         .justify_center()
                         .size(px(18.0))
                         .rounded(px(4.0))
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .text_color(p.text_muted)
                         .opacity(0.0)
                         .group_hover(remove_group, |s| s.opacity(1.0))
@@ -1541,7 +1552,7 @@ impl Workspace {
         div()
             .px(px(12.0))
             .py(px(6.0))
-            .text_size(px(11.0))
+            .text_size(px(12.0))
             .text_color(p.text_muted)
             .child(text)
     }
@@ -1578,7 +1589,7 @@ impl Workspace {
             ])
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(p.ink(0.92))
                     .child("O r y n"),
@@ -1896,7 +1907,7 @@ impl Workspace {
                 .py(px(5.0))
                 .rounded(px(6.0))
                 .border_1()
-                .text_size(px(12.5))
+                .text_size(px(14.0))
                 .text_color(fg)
                 .cursor_pointer()
                 .when(active, |d| {
@@ -1937,7 +1948,7 @@ impl Workspace {
                             .size(px(15.0))
                             .ml(px(2.0))
                             .rounded_full()
-                            .text_size(px(13.0))
+                            .text_size(px(14.0))
                             .opacity(0.6)
                             .hover(|s| s.opacity(1.0).bg(black_alpha(0.25)))
                             .on_click(cx.listener(move |this, _, w, cx| {
@@ -2146,37 +2157,36 @@ impl Workspace {
             .map(Path::to_path_buf);
         let crumbs = crumbs(path, &home_dir(), system_drive().label);
         let last = crumbs.len().saturating_sub(1);
-        let children = crumbs
-            .into_iter()
-            .enumerate()
-            .flat_map(|(i, (label, target))| {
-                let is_last = i == last;
-                let mut out: Vec<AnyElement> = Vec::new();
-                if i > 0 {
-                    out.push(
+        let children = crumbs.into_iter().enumerate().map(|(i, (label, target))| {
+            let is_last = i == last;
+            let armed = armed_target.as_deref() == Some(target.as_path());
+            let watch = target.clone();
+            crumb_item()
+                .debug_selector(move || format!("crumb-item-{i}"))
+                .when(i > 0, |d| {
+                    d.child(
                         div()
+                            .flex_none()
                             .mx(px(2.0))
                             .text_size(px(12.0))
                             .text_color(p.text_faint)
-                            .child("\u{203a}")
-                            .into_any_element(),
-                    );
-                }
-                let armed = armed_target.as_deref() == Some(target.as_path());
-                let watch = target.clone();
-                out.push(
+                            .child("\u{203a}"),
+                    )
+                })
+                .child(
                     crumb_link(i, &label)
                         .relative()
+                        .min_w_0()
+                        .truncate()
                         .px(px(6.0))
                         .py(px(2.0))
                         .rounded(px(4.0))
-                        .text_size(px(12.5))
+                        .text_size(px(14.0))
                         .when(is_last, |d| {
                             d.text_color(p.text_strong)
                                 .font_weight(FontWeight::SEMIBOLD)
                         })
                         .when(!is_last, |d| d.text_color(p.text_crumb))
-                        .whitespace_nowrap()
                         .cursor_pointer()
                         .hover(|s| s.bg(p.ink(0.08)).text_color(p.text_strong))
                         .when(!is_last, |d| {
@@ -2193,11 +2203,10 @@ impl Workspace {
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.go_to(target.clone(), window, cx)
                         }))
-                        .child(label)
-                        .into_any_element(),
-                );
-                out
-            });
+                        .child(label),
+                )
+                .into_any_element()
+        });
         let mut crumb_row: Vec<AnyElement> = children.collect();
         crumb_row.reverse();
         div()
@@ -2211,7 +2220,6 @@ impl Workspace {
             .child(
                 div()
                     .flex()
-                    .flex_row_reverse()
                     .flex_1()
                     .min_w_0()
                     .items_center()
@@ -2224,11 +2232,30 @@ impl Workspace {
                     .overflow_hidden()
                     .child(
                         div()
+                            .debug_selector(|| "crumbs".into())
+                            .flex()
+                            .flex_row_reverse()
+                            .flex_wrap()
+                            .justify_start()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(CRUMB_HEIGHT))
+                            .overflow_hidden()
+                            .children(crumb_row)
+                            .child(crumb_item().pr(px(4.0)).child(icon(
+                                "folder",
+                                13.0,
+                                p.text_muted,
+                            ))),
+                    )
+                    .child(
+                        div()
                             .id("path-edit")
                             .debug_selector(|| "path-edit".into())
                             .role(Role::Button)
                             .aria_label("Type a path")
                             .flex()
+                            .flex_none()
                             .items_center()
                             .justify_center()
                             .size(px(22.0))
@@ -2239,10 +2266,7 @@ impl Workspace {
                                 cx.listener(|this, _, w, cx| this.go_to_path(&GoToPath, w, cx)),
                             )
                             .child(oryn_icon("rename", 12.0, p.icon_dim)),
-                    )
-                    .child(div().flex_1())
-                    .children(crumb_row)
-                    .child(div().mr(px(4.0)).child(icon("folder", 13.0, p.text_muted))),
+                    ),
             )
             .child(
                 div()
@@ -2267,10 +2291,10 @@ impl Workspace {
                     .children(self.render_instant(p, cx))
                     .child(oryn_icon("search", 14.0, p.text_muted))
                     .child(
-                        div().flex_1().min_w_0().text_size(px(12.5)).child(
+                        div().flex_1().min_w_0().text_size(px(14.0)).child(
                             Input::new(&self.search)
                                 .appearance(false)
-                                .text_size(px(12.5))
+                                .text_size(px(14.0))
                                 .text_color(p.text),
                         ),
                     )
@@ -2286,7 +2310,7 @@ impl Workspace {
                                 .justify_center()
                                 .size(px(18.0))
                                 .rounded_full()
-                                .text_size(px(13.0))
+                                .text_size(px(14.0))
                                 .text_color(p.text_muted)
                                 .cursor_pointer()
                                 .hover(|s| s.bg(p.ink(0.1)).text_color(p.text_strong))
@@ -2323,12 +2347,13 @@ impl Workspace {
             .flex()
             .flex_none()
             .items_center()
+            .gap(px(12.0))
             .h(px(28.0))
             .px(px(18.0))
             .border_t_1()
             .border_color(p.divider)
             .bg(p.bg)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .text_color(p.text_muted)
             .child(
                 div().flex_1().min_w_0().child(
@@ -2354,7 +2379,7 @@ impl Workspace {
                     .bg(p.ink(0.06))
                     .border_1()
                     .border_color(p.control_border)
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(p.text_sidebar)
                     .cursor_pointer()
@@ -2498,6 +2523,9 @@ impl Workspace {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::prev_tab))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(|this, _: &ScaleUp, w, cx| this.step_scale(1, w, cx)))
+            .on_action(cx.listener(|this, _: &ScaleDown, w, cx| this.step_scale(-1, w, cx)))
+            .on_action(cx.listener(Self::reset_scale))
             .on_action(cx.listener(Self::toggle_preview_panel))
             .on_action(cx.listener(Self::toggle_terminal))
             .on_action(cx.listener(Self::reopen_closed_tab))

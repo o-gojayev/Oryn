@@ -10,6 +10,7 @@
 - Git status letters and tag colours appear next to each file.
 - Oryn reopens the folders you had open last time.
 - Folders refresh on their own when files change on disk.
+- Three interface sizes: 12, 14 or 16 px main text, and everything else follows. Switch with Ctrl+=, Ctrl+- and Ctrl+0, or in Settings.
 - Six accent colours and the other preferences live in Settings (Ctrl+,).
 
 ## File operations

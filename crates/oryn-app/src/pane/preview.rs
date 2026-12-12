@@ -209,7 +209,7 @@ impl FilePane {
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .children(facts.into_iter().map(|(label, value)| {
                     div()
                         .flex()
@@ -310,7 +310,7 @@ impl FilePane {
                                 .flex()
                                 .flex_wrap()
                                 .gap(px(8.0))
-                                .text_size(px(11.5))
+                                .text_size(px(12.0))
                                 .children(tags.into_iter().map(|t| {
                                     div()
                                         .flex()

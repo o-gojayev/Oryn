@@ -171,7 +171,7 @@ impl DuplicatesTool {
                     .items_end()
                     .pb(px(4.0))
                     .gap(px(8.0))
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text_muted)
                     .child(format!(
@@ -201,7 +201,7 @@ impl DuplicatesTool {
                     .flex()
                     .items_center()
                     .gap(px(10.0))
-                    .text_size(px(12.5))
+                    .text_size(px(14.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(p.ink(0.04)))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -249,7 +249,7 @@ impl DuplicatesTool {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(px(11.0))
+                            .text_size(px(12.0))
                             .text_color(p.text_muted)
                             .child(row_date_text(&f.mtime)),
                     )

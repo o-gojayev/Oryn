@@ -225,7 +225,7 @@ impl TagsTool {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(px(12.5))
+                .text_size(px(14.0))
                 .text_color(p.text_strong)
                 .child(def.name.clone())
                 .into_any_element(),
@@ -388,7 +388,7 @@ impl Render for TagsTool {
                 .rounded(px(15.0))
                 .border_1()
                 .cursor_pointer()
-                .text_size(px(12.5))
+                .text_size(px(14.0))
                 .when(all, |d| {
                     d.bg(with_alpha(col, 0.2))
                         .border_color(col)
@@ -404,7 +404,7 @@ impl Render for TagsTool {
                 .child(div().size(px(10.0)).rounded_full().bg(col))
                 .child(def.name.clone())
                 .when(all, |d| {
-                    d.child(div().text_size(px(11.0)).child("\u{2713}"))
+                    d.child(div().text_size(px(12.0)).child("\u{2713}"))
                 })
         });
         let filters = defs.iter().enumerate().map(|(i, def)| {
@@ -465,7 +465,7 @@ impl Render for TagsTool {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(12.5))
+                        .text_size(px(14.0))
                         .text_color(p.text_strong)
                         .child(name),
                 )
@@ -474,7 +474,7 @@ impl Render for TagsTool {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .child(parent),
                 )
@@ -497,7 +497,7 @@ impl Render for TagsTool {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text_strong)
                             .child(format!("Tagged {}", self.filter)),
@@ -537,7 +537,7 @@ impl Render for TagsTool {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text_strong)
                             .child("Manage tags"),

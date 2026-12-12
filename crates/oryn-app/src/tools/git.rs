@@ -248,7 +248,7 @@ impl GitTool {
             .child(
                 div()
                     .w(px(14.0))
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::BOLD)
                     .text_color(hex(kind_color(c)))
                     .child(
@@ -263,7 +263,7 @@ impl GitTool {
                     .min_w_0()
                     .flex()
                     .gap(px(6.0))
-                    .text_size(px(12.5))
+                    .text_size(px(14.0))
                     .child(div().flex_none().text_color(p.text_strong).child(name))
                     .child(
                         div()
@@ -279,7 +279,7 @@ impl GitTool {
                         .id(("discard", ix))
                         .invisible()
                         .group_hover("change", |s| s.visible())
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .hover(|s| s.text_color(p.tone(0xff6961)))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -345,7 +345,7 @@ impl GitTool {
                         .items_center()
                         .px(px(10.0))
                         .py(px(6.0))
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_muted)
                         .child(div().flex_1().child(format!(

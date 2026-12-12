@@ -30,14 +30,14 @@ fn row(ix: usize, command: &UserCommand, p: &Palette, cx: &mut Context<Workspace
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .text_color(p.text_strong)
                         .child(name.clone()),
                 )
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .child(command.line()),
                 ),
@@ -121,13 +121,13 @@ pub(super) fn command_controls(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .text_color(p.text_strong)
                         .child("Add a command"),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .child(HELP),
                 ),

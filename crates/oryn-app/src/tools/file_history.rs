@@ -182,7 +182,7 @@ impl FileHistoryTool {
                     div()
                         .flex()
                         .gap(px(8.0))
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .child(
                             div()

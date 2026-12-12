@@ -1,20 +1,21 @@
 use std::sync::atomic::{AtomicU16, Ordering};
 
 use gpui_kit::{Pixels, Window};
+use oryn_core::settings::DEFAULT_TEXT_SIZE;
 
-static PERCENT: AtomicU16 = AtomicU16::new(100);
+static TEXT_SIZE: AtomicU16 = AtomicU16::new(DEFAULT_TEXT_SIZE);
 
-pub fn set(percent: u16) {
-    PERCENT.store(percent, Ordering::Relaxed);
+pub fn set(text_size: u16) {
+    TEXT_SIZE.store(text_size, Ordering::Relaxed);
 }
 
-pub fn apply(percent: u16, window: &mut Window) {
-    set(percent);
+pub fn apply(text_size: u16, window: &mut Window) {
+    set(text_size);
     window.set_rem_size(px(16.0));
 }
 
 pub fn factor() -> f32 {
-    f32::from(PERCENT.load(Ordering::Relaxed)) / 100.0
+    f32::from(TEXT_SIZE.load(Ordering::Relaxed)) / f32::from(DEFAULT_TEXT_SIZE)
 }
 
 pub fn px(logical: f32) -> Pixels {

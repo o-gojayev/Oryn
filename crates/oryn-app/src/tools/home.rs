@@ -192,7 +192,7 @@ impl HomeTool {
                     .flex_none()
                     .max_w(px(300.0))
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(px(14.0))
                     .text_color(p.text_strong)
                     .child(row.label.clone()),
             )
@@ -201,7 +201,7 @@ impl HomeTool {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(p.text_muted)
                     .child(row.detail.clone()),
             )
@@ -218,7 +218,7 @@ impl HomeTool {
                         .flex()
                         .items_center()
                         .rounded(px(5.0))
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .hover(|s| s.bg(p.ink(0.1)).text_color(p.text_strong))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -256,7 +256,7 @@ impl HomeTool {
                 div()
                     .px(px(12.0))
                     .pb(px(4.0))
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text_muted)
                     .child(title.to_uppercase()),

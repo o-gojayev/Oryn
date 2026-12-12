@@ -7,8 +7,24 @@ use serde_json::{Map, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const UI_SCALES: [u16; 6] = [80, 90, 100, 110, 125, 150];
-pub const DEFAULT_UI_SCALE: u16 = 100;
+pub const TEXT_SIZES: [u16; 3] = [12, 14, 16];
+pub const DEFAULT_TEXT_SIZE: u16 = 14;
+
+pub fn step_text_size(current: u16, steps: i32) -> u16 {
+    let at = TEXT_SIZES
+        .iter()
+        .position(|&s| s >= current)
+        .unwrap_or(TEXT_SIZES.len() - 1) as i32;
+    TEXT_SIZES[(at + steps).clamp(0, TEXT_SIZES.len() as i32 - 1) as usize]
+}
+
+fn text_size_of_scale(percent: u64) -> u16 {
+    match percent {
+        80..=90 => 12,
+        125..=150 => 16,
+        _ => DEFAULT_TEXT_SIZE,
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -71,7 +87,7 @@ pub struct Settings {
     pub collapsed: Vec<String>,
     pub editor: String,
     pub open_with: Vec<String>,
-    pub ui_scale: u16,
+    pub text_size: u16,
     pub theme: ThemeChoice,
     pub row_height: RowHeight,
     pub type_chips: bool,
@@ -107,7 +123,7 @@ impl Default for Settings {
             collapsed: Vec::new(),
             editor: String::new(),
             open_with: Vec::new(),
-            ui_scale: DEFAULT_UI_SCALE,
+            text_size: DEFAULT_TEXT_SIZE,
             theme: ThemeChoice::Dark,
             row_height: RowHeight::Normal,
             type_chips: false,
@@ -140,13 +156,17 @@ impl Settings {
                 Self::default()
             }
         };
-        if !UI_SCALES.contains(&loaded.ui_scale) {
-            loaded.ui_scale = DEFAULT_UI_SCALE;
+        if !TEXT_SIZES.contains(&loaded.text_size) {
+            loaded.text_size = DEFAULT_TEXT_SIZE;
         }
         loaded
     }
 
-    fn from_map(map: Map<String, Value>) -> Self {
+    fn from_map(mut map: Map<String, Value>) -> Self {
+        if let Some(percent) = map.remove("uiScale").and_then(|v| v.as_u64()) {
+            map.entry("textSize")
+                .or_insert_with(|| text_size_of_scale(percent).into());
+        }
         let mut good = Map::new();
         for (key, value) in map {
             good.insert(key.clone(), value);
@@ -299,29 +319,56 @@ mod tests {
     }
 
     #[test]
-    fn the_interface_scale_is_100_until_chosen_and_only_known_values_load() {
+    fn the_text_size_steps_through_12_14_and_16_and_stops_at_both_ends() {
+        assert_eq!(step_text_size(14, 1), 16);
+        assert_eq!(step_text_size(16, 1), 16);
+        assert_eq!(step_text_size(14, -1), 12);
+        assert_eq!(step_text_size(12, -1), 12);
+    }
+
+    #[test]
+    fn the_text_size_is_14_until_chosen_and_only_known_values_load() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("settings.json");
-        assert_eq!(Settings::default().ui_scale, 100);
+        assert_eq!(Settings::default().text_size, 14);
         fs::write(&path, r#"{"tray": 1}"#).unwrap();
-        assert_eq!(Settings::load_from(&path).ui_scale, 100);
-        for scale in UI_SCALES {
+        assert_eq!(Settings::load_from(&path).text_size, 14);
+        for size in TEXT_SIZES {
             let s = Settings {
-                ui_scale: scale,
+                text_size: size,
                 ..Default::default()
             };
             s.save_to(&path).unwrap();
-            assert_eq!(Settings::load_from(&path).ui_scale, scale);
+            assert_eq!(Settings::load_from(&path).text_size, size);
         }
         assert!(fs::read_to_string(&path)
             .unwrap()
-            .contains(r#""uiScale": 150"#));
-        for bad in ["0", "95", "300", "65535"] {
-            fs::write(&path, format!(r#"{{"uiScale": {bad}, "tray": 2}}"#)).unwrap();
+            .contains(r#""textSize": 16"#));
+        for bad in ["0", "13", "300", "65535"] {
+            fs::write(&path, format!(r#"{{"textSize": {bad}, "tray": 2}}"#)).unwrap();
             let loaded = Settings::load_from(&path);
-            assert_eq!(loaded.ui_scale, 100, "{bad}");
+            assert_eq!(loaded.text_size, 14, "{bad}");
             assert_eq!(loaded.tray, 2);
         }
+    }
+
+    #[test]
+    fn an_old_interface_scale_becomes_the_nearest_text_size() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings.json");
+        for (scale, size) in [
+            (80, 12),
+            (90, 12),
+            (100, 14),
+            (110, 14),
+            (125, 16),
+            (150, 16),
+        ] {
+            fs::write(&path, format!(r#"{{"uiScale": {scale}}}"#)).unwrap();
+            assert_eq!(Settings::load_from(&path).text_size, size, "{scale}");
+        }
+        fs::write(&path, r#"{"textSize": 12, "uiScale": 150}"#).unwrap();
+        assert_eq!(Settings::load_from(&path).text_size, 12);
     }
 
     #[test]

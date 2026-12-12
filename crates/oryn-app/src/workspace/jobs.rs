@@ -1388,7 +1388,7 @@ impl Workspace {
                         div()
                             .id("queue-title")
                             .debug_selector(|| "queue-title".into())
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text_muted)
                             .child("Waiting"),
@@ -1421,7 +1421,7 @@ impl Workspace {
             div()
                 .id(SharedString::from(id.clone()))
                 .debug_selector(move || id.clone())
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .text_color(p.text_muted)
                 .child(text)
         };
@@ -1443,12 +1443,12 @@ impl Workspace {
                     .items_center()
                     .justify_between()
                     .child(
-                        text("title", 13.0)
+                        text("title", 14.0)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text_strong)
                             .child(view.title),
                     )
-                    .child(text("bytes", 11.5).child(view.bytes)),
+                    .child(text("bytes", 12.0).child(view.bytes)),
             )
             .child(
                 div()
@@ -1471,7 +1471,7 @@ impl Workspace {
                     .items_center()
                     .gap(px(10.0))
                     .child(
-                        text("file", 11.5)
+                        text("file", 12.0)
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -1544,7 +1544,7 @@ impl Workspace {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(p.text_secondary)
                     .child(queue_text(queued)),
             )
@@ -1629,7 +1629,7 @@ impl Workspace {
             }])
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text_strong)
                     .child(format!("{} failed", failed.items.len())),
@@ -1644,7 +1644,7 @@ impl Workspace {
                     .gap(px(4.0))
                     .children(lines.into_iter().map(|line| {
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(12.0))
                             .text_color(p.text_secondary)
                             .child(line)
                     })),

@@ -20,6 +20,9 @@ On macOS, Ctrl in this table means Cmd unless a row says otherwise. Every comman
 | Alt+A | Clear the selection |
 | Alt+E | Select every file with the cursor's extension |
 | Ctrl+1, Ctrl+2, Ctrl+3 (Cmd on macOS) | List, grid or column view |
+| Ctrl+= or Ctrl++, Ctrl+- (Cmd on macOS) | Make the whole interface larger or smaller: 12, 14 or 16 px main text |
+| Ctrl+0 (Cmd+0) | Set the interface back to 14 px |
+| Ctrl+Alt+=, Ctrl+Alt+- (Cmd+Alt on macOS), Ctrl+wheel (Cmd+wheel) | Make the icons in grid view larger or smaller |
 | Ctrl+T, Ctrl+W (Cmd on macOS) | New tab, close tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next tab, previous tab |
 | Tab | Switch pane |

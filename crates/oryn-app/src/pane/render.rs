@@ -51,16 +51,18 @@ impl FilePane {
 
     pub(super) fn render_header(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
+        let columns = self.list_columns();
         div()
+            .relative()
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(12.0))
+            .gap(px(GAP))
             .h(px(31.0))
-            .px(px(16.0))
+            .px(px(PAD))
             .border_b_1()
             .border_color(p.divider)
-            .text_size(px(11.5))
+            .text_size(px(12.0))
             .font_weight(FontWeight::MEDIUM)
             .text_color(p.text_muted)
             .on_mouse_down(
@@ -72,23 +74,41 @@ impl FilePane {
                 }),
             )
             .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        let w = crate::scale::logical(bounds.size.width.as_f32());
+                        let _ = this.update(cx, |pane, cx| {
+                            if (pane.list_width - w).abs() > 0.5 {
+                                pane.list_width = w;
+                                let id = cx.entity_id();
+                                cx.defer(move |cx| cx.notify(id));
+                            }
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .left_0()
+                .size_full(),
+            )
+            .child(
                 div()
                     .debug_selector(|| "head-name".into())
                     .flex_1()
-                    .min_w(px(NAME_MIN))
+                    .min_w_0()
                     .child(self.header_cell("sort-name", "Name", SortField::Name, p, cx)),
             )
-            .when(self.is_flat(), |d| {
+            .when_some(columns.folder, |d, w| {
                 d.child(
-                    meta_cell(FOLDER_COL)
+                    meta_cell(w)
                         .id("flat-folder-head")
                         .debug_selector(|| "flat-folder-head".into())
                         .child("Folder"),
                 )
             })
-            .when(self.show_dimensions, |d| {
+            .when_some(columns.dims, |d, w| {
                 d.child(
-                    meta_cell(DIMS_COL)
+                    meta_cell(w)
                         .debug_selector(|| "head-dims".into())
                         .flex()
                         .justify_end()
@@ -101,55 +121,39 @@ impl FilePane {
                         )),
                 )
             })
-            .when(self.show_length, |d| {
+            .when_some(columns.length, |d, w| {
                 d.child(
-                    meta_cell(LENGTH_COL)
+                    meta_cell(w)
                         .debug_selector(|| "head-length".into())
                         .flex()
                         .justify_end()
                         .child(self.header_cell("sort-length", "Length", SortField::Length, p, cx)),
                 )
             })
-            .child(
-                meta_cell(DATE_COL)
-                    .relative()
-                    .debug_selector(|| "head-date".into())
-                    .flex()
-                    .justify_end()
-                    .child(
-                        canvas(
-                            move |bounds, _, cx| {
-                                let w = crate::scale::logical(bounds.size.width.as_f32());
-                                let _ = this.update(cx, |pane, cx| {
-                                    if (pane.date_head_w - w).abs() > 0.5 {
-                                        pane.date_head_w = w;
-                                        let id = cx.entity_id();
-                                        cx.defer(move |cx| cx.notify(id));
-                                    }
-                                });
-                            },
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .size_full(),
-                    )
-                    .child(self.header_cell(
-                        "sort-date",
-                        date_head_label(self.date_head_w),
-                        SortField::Date,
-                        p,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "head-size".into())
-                    .w(px(SIZE_COL))
-                    .flex_none()
-                    .flex()
-                    .justify_end()
-                    .child(self.header_cell("sort-size", "Size", SortField::Size, p, cx)),
-            )
+            .when_some(columns.date, |d, w| {
+                d.child(
+                    meta_cell(w)
+                        .debug_selector(|| "head-date".into())
+                        .flex()
+                        .justify_end()
+                        .child(self.header_cell(
+                            "sort-date",
+                            date_head_label(w),
+                            SortField::Date,
+                            p,
+                            cx,
+                        )),
+                )
+            })
+            .when_some(columns.size, |d, w| {
+                d.child(
+                    meta_cell(w)
+                        .debug_selector(|| "head-size".into())
+                        .flex()
+                        .justify_end()
+                        .child(self.header_cell("sort-size", "Size", SortField::Size, p, cx)),
+                )
+            })
     }
 
     pub(super) fn render_grid(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -291,7 +295,7 @@ impl FilePane {
                     .overflow_hidden()
                     .mb(px(16.0))
                     .text_center()
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(px(17.0))
                     .text_color(p.text_strong)
@@ -309,7 +313,7 @@ impl FilePane {
                     .bg(p.ink(0.04))
                     .border_1()
                     .border_color(p.ink(0.06))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .child(meta("Kind", kind, "inspector-kind"))
                     .child(meta("Size", fmt_size(row.size), "inspector-size"))
                     .child(meta(
@@ -409,7 +413,7 @@ impl FilePane {
                         div()
                             .flex_none()
                             .whitespace_nowrap()
-                            .text_size(px(12.5))
+                            .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text_strong)
                             .child(format!("{count} selected")),
@@ -421,7 +425,7 @@ impl FilePane {
                                 .min_w_0()
                                 .overflow_hidden()
                                 .whitespace_nowrap()
-                                .text_size(px(12.5))
+                                .text_size(px(14.0))
                                 .text_color(p.text_muted)
                                 .child(fmt_size(Some(bytes))),
                         )

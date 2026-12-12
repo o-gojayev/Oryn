@@ -183,7 +183,7 @@ impl CompareTool {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .text_size(px(12.5))
+            .text_size(px(14.0))
             .hover(|s| s.bg(p.ink(0.04)))
             .on_click(cx.listener(move |_, ev: &ClickEvent, _, cx| {
                 if ev.click_count() > 1
@@ -214,7 +214,7 @@ impl CompareTool {
                     div()
                         .px(px(8.0))
                         .rounded(px(9.0))
-                        .text_size(px(10.5))
+                        .text_size(px(12.0))
                         .bg(with_alpha(hex(state_color(row.state)), 0.18))
                         .text_color(hex(state_color(row.state)))
                         .child(row.state.label()),
@@ -354,7 +354,7 @@ impl Render for CompareTool {
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(12.5))
+                                .text_size(px(14.0))
                                 .text_color(p.text_strong)
                                 .child(text),
                         )

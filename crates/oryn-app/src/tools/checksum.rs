@@ -388,7 +388,7 @@ impl ChecksumTool {
                 div()
                     .w(px(60.0))
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .text_color(if hit { p.tone(0x34c759) } else { p.text_muted })
                     .child(algo.label()),
             )
@@ -406,7 +406,7 @@ impl ChecksumTool {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .text_color(p.tone(0xff9f0a))
                         .child("Not secure"),
                 )
@@ -414,7 +414,7 @@ impl ChecksumTool {
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .text_color(p.text_muted)
                     .child(if copied { "Copied" } else { "Copy" }),
             )
@@ -477,7 +477,7 @@ impl ChecksumTool {
                 div()
                     .w(px(96.0))
                     .flex_none()
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(color)
                     .child(word),
@@ -487,7 +487,7 @@ impl ChecksumTool {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(px(14.0))
                     .text_color(p.text_strong)
                     .child(text),
             )
@@ -666,13 +666,13 @@ impl Render for ChecksumTool {
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(13.0))
+                                    .text_size(px(14.0))
                                     .text_color(p.text_strong)
                                     .child(name),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(px(12.0))
                                     .text_color(p.text_muted)
                                     .child(fmt_size(Some(size))),
                             ),

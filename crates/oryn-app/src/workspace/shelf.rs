@@ -181,14 +181,14 @@ impl Workspace {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(13.0))
+                                        .text_size(px(14.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(p.text_strong)
                                         .child("Shelf"),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(px(12.0))
                                         .text_color(p.text_muted)
                                         .child(count_text(self.shelf.items.len())),
                                 ),
@@ -228,7 +228,7 @@ impl Workspace {
                             d.child(
                                 div()
                                     .p(px(8.0))
-                                    .text_size(px(12.5))
+                                    .text_size(px(14.0))
                                     .text_color(p.text_muted)
                                     .child("Drag files here, or use Add to Shelf"),
                             )
@@ -275,14 +275,14 @@ impl Workspace {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(px(14.0))
                             .text_color(p.text)
                             .child(name),
                     )
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(11.0))
+                            .text_size(px(12.0))
                             .text_color(p.text_dim)
                             .child(parent_label(path)),
                     ),
@@ -294,7 +294,7 @@ impl Workspace {
                         .px(px(6.0))
                         .py(px(1.0))
                         .rounded(px(4.0))
-                        .text_size(px(10.5))
+                        .text_size(px(12.0))
                         .bg(p.ink(0.08))
                         .text_color(p.text_muted)
                         .child("Missing"),

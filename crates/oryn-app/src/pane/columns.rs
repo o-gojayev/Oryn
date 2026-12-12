@@ -303,7 +303,7 @@ impl FilePane {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(px(14.0))
                     .text_color(dimmed(
                         if strong || selected {
                             p.text_strong

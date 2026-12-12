@@ -18,6 +18,7 @@ const SHIFTED: Layout = &[(",", "b")];
 fn add(cx: &mut TestAppContext, layout: Layout, bound: &Bound, on: bool) {
     let typed = |stroke: &'static str| {
         let key = stroke.split_once('-').unwrap().1;
+        let key = key.strip_prefix("alt-").unwrap_or(key);
         layout
             .iter()
             .find(|(us, _)| *us == key)
@@ -77,6 +78,9 @@ fn the_zoom_and_pane_keys_follow_the_place_of_the_key(cx: &mut TestAppContext) {
     assert!(has_key(cx, window, crate::actions::ZoomIn, "]"));
     assert!(has_key(cx, window, crate::actions::ZoomOut, "["));
     assert!(has_key(cx, window, crate::actions::ZoomIn, "="));
+    assert!(has_key(cx, window, crate::actions::ScaleUp, "]"));
+    assert!(has_key(cx, window, crate::actions::ScaleDown, "["));
+    assert!(has_key(cx, window, crate::actions::ScaleUp, "="));
     assert!(has_key(cx, window, crate::actions::TogglePanes, "\\"));
 }
 

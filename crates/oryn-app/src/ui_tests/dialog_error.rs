@@ -30,7 +30,7 @@ fn a_dialog_without_an_error_keeps_its_size(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, window, _ws) = rename_dialog(cx);
     let panel = bounds_of(cx, window, "dialog-panel");
-    assert_eq!(panel.size, size(px(440.0), px(166.5)));
+    assert_eq!(panel.size, size(px(440.0), px(168.0)));
 }
 
 #[gpui_kit::test]
@@ -64,7 +64,7 @@ fn a_short_error_keeps_the_dialog_size(cx: &mut TestAppContext) {
     let (_tmp, window, _ws) = rename_onto(cx, "taken.txt");
     let panel = bounds_of(cx, window, "dialog-panel");
     let error = bounds_of(cx, window, "dialog-error");
-    assert_eq!(panel.size, size(px(440.0), px(166.5)));
+    assert_eq!(panel.size, size(px(440.0), px(168.0)));
     assert_eq!(error.size.height, px(18.0));
 }
 

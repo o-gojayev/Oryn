@@ -257,13 +257,13 @@ fn the_letter_band_stays_inside_its_tile_at_every_zoom_and_interface_scale(
     assert!(widths.last() > widths.first());
 
     send(cx, window, crate::actions::OpenSettings);
-    click(cx, window, "settings-scale-150");
+    click(cx, window, "settings-size-16");
     click(cx, window, "btn-settings-done");
     let band = bounds_of(cx, window, "type-letters-one.pdf");
     let tile = bounds_of(cx, window, "row-one.pdf");
     assert!(band.left() >= tile.left() && band.right() <= tile.right());
     send(cx, window, crate::actions::OpenSettings);
-    click(cx, window, "settings-scale-100");
+    click(cx, window, "settings-size-14");
 }
 
 #[gpui_kit::test]

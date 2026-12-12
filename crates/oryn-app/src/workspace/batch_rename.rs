@@ -263,7 +263,7 @@ impl Workspace {
                 .child(
                     Input::new(state)
                         .appearance(false)
-                        .text_size(px(12.5))
+                        .text_size(px(14.0))
                         .text_color(p.text_strong),
                 )
         };
@@ -336,7 +336,7 @@ impl Workspace {
                     div()
                         .min_w(px(28.0))
                         .text_center()
-                        .text_size(px(12.5))
+                        .text_size(px(14.0))
                         .text_color(p.text_strong)
                         .child(text),
                 )
@@ -453,7 +453,7 @@ impl Workspace {
                         }])
                         .child(
                             div()
-                                .text_size(px(15.0))
+                                .text_size(px(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_strong)
                                 .debug_selector({
@@ -589,7 +589,7 @@ impl Workspace {
                                         .flex()
                                         .items_center()
                                         .rounded(px(6.0))
-                                        .text_size(px(13.0))
+                                        .text_size(px(14.0))
                                         .bg(p.ink(0.08))
                                         .border_1()
                                         .border_color(p.ink(0.1))
@@ -613,7 +613,7 @@ impl Workspace {
                                         .flex()
                                         .items_center()
                                         .rounded(px(6.0))
-                                        .text_size(px(13.0))
+                                        .text_size(px(14.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .bg(p.accent)
                                         .text_color(p.on_accent)

@@ -16,9 +16,9 @@ use crate::theme::{Palette, hex, mono_font, palette};
 
 type GridCell = (char, Hsla, Option<Hsla>, bool);
 
-const FONT_SIZE: f32 = 12.5;
-const LINE_HEIGHT: f32 = 18.0;
-const CELL_WIDTH: f32 = 7.6;
+const FONT_SIZE: f32 = 14.0;
+const LINE_HEIGHT: f32 = 20.0;
+const CELL_WIDTH: f32 = 8.5;
 
 #[derive(Clone, Copy)]
 struct Size {

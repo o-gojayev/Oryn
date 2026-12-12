@@ -233,16 +233,16 @@ fn on_screen(cx: &mut TestAppContext, window: AnyWindowHandle, name: &'static st
 fn the_cursor_row_stays_on_screen_through_every_height_from_any_place(cx: &mut TestAppContext) {
     let _serial = serial();
     for (count, down, scale) in [
-        (80, 10, 100),
-        (80, 50, 100),
-        (80, 79, 100),
-        (30, 25, 100),
-        (80, 50, 125),
-        (80, 50, 80),
+        (80, 10, 14),
+        (80, 50, 14),
+        (80, 79, 14),
+        (30, 25, 14),
+        (80, 50, 16),
+        (80, 50, 12),
     ] {
         std::fs::write(
             data_dir().join("settings.json"),
-            format!(r#"{{"uiScale": {scale}}}"#),
+            format!(r#"{{"textSize": {scale}}}"#),
         )
         .unwrap();
         let (_tmp, a, b) = dirs();

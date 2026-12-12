@@ -1597,7 +1597,7 @@ impl Workspace {
                 .h(px(30.0))
                 .px(px(16.0))
                 .rounded(px(6.0))
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .cursor_pointer()
                 .when(tone != Tone::Plain, |d| {
                     let (c, text, hover, hover_text) = if tone == Tone::Danger {
@@ -1695,7 +1695,7 @@ impl Workspace {
                         .child(
                             div()
                                 .mb(px(4.0))
-                                .text_size(px(15.0))
+                                .text_size(px(16.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_strong)
                                 .child(title),
@@ -1713,7 +1713,7 @@ impl Workspace {
                                     d.child(
                                         div()
                                             .mb(px(14.0))
-                                            .text_size(px(12.5))
+                                            .text_size(px(14.0))
                                             .line_height(px(17.5))
                                             .text_color(p.text_muted)
                                             .child(subtitle),
@@ -1736,7 +1736,7 @@ impl Workspace {
                                                 .bg(p.ink(0.04))
                                                 .border_1()
                                                 .border_color(p.ink(0.08))
-                                                .text_size(px(12.5))
+                                                .text_size(px(14.0))
                                                 .children(rows.into_iter().map(|(k, v)| {
                                                     div()
                                                         .flex()
@@ -1847,7 +1847,7 @@ impl Workspace {
                                         .px(px(10.0))
                                         .h(px(28.0))
                                         .rounded(px(6.0))
-                                        .text_size(px(13.0))
+                                        .text_size(px(14.0))
                                         .cursor_pointer()
                                         .text_color(if on { p.on_accent } else { p.text })
                                         .when(on, |d| d.bg(p.accent))
@@ -1861,7 +1861,7 @@ impl Workspace {
                                             div()
                                                 .min_w_0()
                                                 .truncate()
-                                                .text_size(px(11.0))
+                                                .text_size(px(12.0))
                                                 .text_color(if on {
                                                     p.on_accent
                                                 } else {
@@ -1976,7 +1976,7 @@ impl Workspace {
                 .justify_center()
                 .py(px(5.0))
                 .rounded(px(6.0))
-                .text_size(px(12.5))
+                .text_size(px(14.0))
                 .cursor_pointer()
                 .text_color(if on { p.on_accent } else { p.text })
                 .when(on, |d| d.bg(p.accent))
@@ -2041,7 +2041,7 @@ pub(super) fn input_box(input: Input, p: &Palette) -> Div {
         .child(
             input
                 .appearance(false)
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .text_color(p.text_strong),
         )
 }
@@ -2068,7 +2068,7 @@ fn mark(selector: String, text: &'static str, p: &Palette) -> Div {
         .flex()
         .items_center()
         .rounded(px(4.0))
-        .text_size(px(10.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::SEMIBOLD)
         .bg(with_alpha(p.accent, 0.2))
         .text_color(p.accent_text)
@@ -2123,7 +2123,7 @@ fn preview_box(prefix: &str, key: &str, preview: &Preview, p: &Palette) -> AnyEl
         Preview::Text(text) => frame
             .p(px(8.0))
             .font_family(crate::theme::mono_font())
-            .text_size(px(11.0))
+            .text_size(px(12.0))
             .line_height(px(14.0))
             .text_color(p.text)
             .whitespace_nowrap()
@@ -2159,7 +2159,7 @@ fn clash_column(prefix: &str, side: Side, clash: &Clash, p: &Palette) -> Div {
                 .justify_between()
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_muted)
                         .child(title),
@@ -2170,7 +2170,7 @@ fn clash_column(prefix: &str, side: Side, clash: &Clash, p: &Palette) -> Div {
             div()
                 .debug_selector(move || size_selector.clone())
                 .mt(px(6.0))
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .text_color(p.text_strong)
                 .child(size_text(facts)),
         )
@@ -2262,7 +2262,7 @@ fn clash_body(found: &Conflicts, p: &Palette) -> AnyElement {
                 .flex()
                 .gap(px(12.0))
                 .pb(px(4.0))
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_muted)
                 .child(div().w(px(150.0)).flex_none().child("Name"))
