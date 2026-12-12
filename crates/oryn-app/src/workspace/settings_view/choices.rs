@@ -7,7 +7,7 @@ use crate::actions::*;
 use crate::pane::ViewMode;
 use crate::scale::px;
 use crate::theme::{OrynTheme, Palette, TRAYS, hex, with_alpha};
-use oryn_core::settings::{RowHeight, ThemeChoice, UI_SCALES};
+use oryn_core::settings::{RowHeight, TEXT_SIZES, ThemeChoice};
 use oryn_core::settings_sections::Section;
 use oryn_core::spring::Delay;
 use oryn_core::ui::arrange::FoldersOnTop;
@@ -20,13 +20,13 @@ fn section_label(p: &Palette, label: &'static str, hint: &'static str) -> Div {
         .gap(px(2.0))
         .child(
             div()
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .text_color(p.text_strong)
                 .child(label),
         )
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(p.text_muted)
                 .child(hint),
         )
@@ -49,7 +49,7 @@ fn choice_button(
         .justify_center()
         .py(px(5.0))
         .rounded(px(6.0))
-        .text_size(px(12.5))
+        .text_size(px(14.0))
         .text_color(if on { p.on_accent } else { p.text })
         .when(on, |d| d.bg(p.accent))
         .when(!on, |d| d.hover(|s| s.bg(p.ink(0.08))))
@@ -149,7 +149,7 @@ pub(super) fn accent_control(p: &Palette, cx: &mut Context<Workspace>) -> Contro
             )
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(px(12.0))
                     .text_center()
                     .text_color(if on { p.text_strong } else { p.text_muted })
                     .child(tray.name),
@@ -281,30 +281,25 @@ pub(super) fn view_control(ws: &Workspace, p: &Palette, cx: &mut Context<Workspa
 }
 
 pub(super) fn scale_control(ws: &Workspace, p: &Palette, cx: &mut Context<Workspace>) -> Control {
-    let scales = UI_SCALES.into_iter().map(|percent| {
-        let on = ws.settings.ui_scale == percent;
-        choice_button(
-            p,
-            ("scale", usize::from(percent)),
-            format!("{percent}%"),
-            on,
-        )
-        .debug_selector(move || format!("settings-scale-{percent}"))
-        .tab_stop(true)
-        .cursor_pointer()
-        .on_click(cx.listener(move |this, _, w, cx| this.pick_scale(percent, w, cx)))
+    let scales = TEXT_SIZES.into_iter().map(|size| {
+        let on = ws.settings.text_size == size;
+        choice_button(p, ("scale", usize::from(size)), format!("{size} px"), on)
+            .debug_selector(move || format!("settings-size-{size}"))
+            .tab_stop(true)
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, w, cx| this.pick_scale(size, w, cx)))
     });
     Control {
         section: Section::Look,
-        title: "Interface scale".into(),
-        words: "Zoom the whole interface from 80% to 150%",
+        title: "Interface size".into(),
+        words: "Interface scale zoom text font size 12, 14 or 16 px",
         el: div()
             .flex()
             .flex_col()
             .child(section_label(
                 p,
-                "Interface scale",
-                "Makes all text and controls larger or smaller.",
+                "Interface size",
+                "The main text in pixels. Everything else follows it.",
             ))
             .child(
                 div()
@@ -405,7 +400,7 @@ pub(super) fn spring_delay_control(
         .child(
             div()
                 .mt(px(6.0))
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(p.text_muted)
                 .child("How long to hold a drag over a folder before it opens: 0.4, 0.7 or 1.2 seconds."),
         );

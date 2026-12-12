@@ -1,4 +1,5 @@
 use oryn_core::closed_tabs::ClosedTab;
+use oryn_core::list_columns::{GAP, ListColumns, PAD, Wanted};
 use oryn_core::plain_error::plain_error;
 use oryn_core::settings::RowHeight;
 use std::cell::RefCell;
@@ -21,6 +22,7 @@ use oryn_core::flat::{self, FlatFile};
 use oryn_core::folder_views::{DEFAULT_ICON, FolderView, step_icon};
 use oryn_core::format::{
     fmt_count, fmt_dimensions, fmt_length, fmt_size, list_date_text, rfc3339_millis, row_date_text,
+    short_date_text,
 };
 use oryn_core::history;
 use oryn_core::links::LinkState;
@@ -113,14 +115,6 @@ struct PreviewLoad {
     tags: Vec<String>,
 }
 
-const DATE_COL: f32 = 180.0;
-const SIZE_COL: f32 = 85.0;
-const FOLDER_COL: f32 = 240.0;
-const NAME_MIN: f32 = 120.0;
-const DIMS_COL: f32 = 100.0;
-const LENGTH_COL: f32 = 70.0;
-const META_MIN: f32 = 48.0;
-
 const DATE_LABEL_MIN: f32 = 100.0;
 
 pub(crate) fn date_head_label(width: f32) -> &'static str {
@@ -132,7 +126,7 @@ pub(crate) fn date_head_label(width: f32) -> &'static str {
 }
 
 fn meta_cell(width: f32) -> Div {
-    div().w(px(width)).min_w(px(META_MIN)).overflow_hidden()
+    div().w(px(width)).flex_none().overflow_hidden()
 }
 const MEDIA_PARALLEL: usize = 3;
 
@@ -357,7 +351,7 @@ impl Render for DragPreview {
             .rounded(px(8.0))
             .bg(p.accent)
             .text_color(p.on_accent)
-            .text_size(px(12.5))
+            .text_size(px(14.0))
             .shadow(vec![BoxShadow {
                 color: black_alpha(0.4),
                 offset: point(px(0.0), px(6.0)),
@@ -421,7 +415,7 @@ fn git_badge(mark: char) -> AnyElement {
     };
     div()
         .flex_none()
-        .text_size(px(10.5))
+        .text_size(px(12.0))
         .font_weight(FontWeight::BOLD)
         .text_color(hex(color))
         .child(text)
@@ -577,7 +571,7 @@ pub struct FilePane {
     bar_was_shown: bool,
     types: Vec<FileType>,
     grid_width: f32,
-    date_head_w: f32,
+    list_width: f32,
     column: ColumnState,
     filter: String,
     scroll: UniformListScrollHandle,
@@ -653,7 +647,7 @@ impl FilePane {
             bar_was_shown: false,
             types: Vec::new(),
             grid_width: 0.0,
-            date_head_w: DATE_COL,
+            list_width: f32::INFINITY,
             column: ColumnState {
                 list: Vec::new(),
                 ix: 0,
@@ -795,11 +789,22 @@ impl FilePane {
                     .h(px(30.0))
                     .overflow_hidden()
                     .text_center()
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .line_height(px(14.3))
                     .text_color(dimmed(if marked { p.text_strong } else { p.text }, row))
                     .child(row.name.clone()),
             )
+    }
+
+    fn list_columns(&self) -> ListColumns {
+        ListColumns::fit(
+            self.list_width,
+            Wanted {
+                folder: self.is_flat(),
+                dims: self.show_dimensions,
+                length: self.show_length,
+            },
+        )
     }
 
     fn render_row(
@@ -818,6 +823,12 @@ impl FilePane {
             (p.text, p.text_secondary)
         };
         let date = list_date_text(&row.mtime);
+        let columns = self.list_columns();
+        let date_cell = if columns.short_date {
+            short_date_text(&row.mtime)
+        } else {
+            date.clone()
+        };
         let size = self.size_cell(row);
         let label = if row.is_dir {
             format!("Folder {}, modified {}", row.name, date)
@@ -833,10 +844,10 @@ impl FilePane {
             .aria_selected(marked || is_cursor)
             .flex()
             .items_center()
-            .gap(px(12.0))
+            .gap(px(GAP))
             .w_full()
             .h(px(self.row_height.pixels()))
-            .px(px(16.0))
+            .px(px(PAD))
             .rounded(px(6.0))
             .when(marked && is_cursor, |d| d.bg(with_alpha(p.accent, 0.34)))
             .when(marked && !is_cursor, |d| d.bg(p.accent_soft))
@@ -849,10 +860,10 @@ impl FilePane {
                     .debug_selector(|| format!("name-cell-{}", row.name))
                     .flex()
                     .flex_1()
-                    .min_w(px(NAME_MIN))
+                    .min_w_0()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .text_color(dimmed(name_color, row))
                     .child(file_icon(&row.name, row.is_dir, false, p))
                     .child(
@@ -865,9 +876,9 @@ impl FilePane {
                     .children(self.tags.get(row.name.as_ref()).map(|t| tag_dots(t, cx)))
                     .children(self.git.get(row.name.as_ref()).map(|m| git_badge(*m))),
             )
-            .when(self.is_flat(), |d| {
+            .when_some(columns.folder, |d, w| {
                 d.child(
-                    meta_cell(FOLDER_COL)
+                    meta_cell(w)
                         .debug_selector(|| format!("flat-folder-{ix}"))
                         .truncate()
                         .text_size(px(12.0))
@@ -875,9 +886,9 @@ impl FilePane {
                         .child(SharedString::from(folder_of(&row.name).to_string())),
                 )
             })
-            .when(self.show_dimensions, |d| {
+            .when_some(columns.dims, |d, w| {
                 d.child(
-                    meta_cell(DIMS_COL)
+                    meta_cell(w)
                         .debug_selector(|| format!("col-dims-{}", row.name))
                         .truncate()
                         .text_right()
@@ -886,9 +897,9 @@ impl FilePane {
                         .child(media_text(row, MediaColumn::Dimensions)),
                 )
             })
-            .when(self.show_length, |d| {
+            .when_some(columns.length, |d, w| {
                 d.child(
-                    meta_cell(LENGTH_COL)
+                    meta_cell(w)
                         .debug_selector(|| format!("col-length-{}", row.name))
                         .truncate()
                         .text_right()
@@ -897,28 +908,32 @@ impl FilePane {
                         .child(media_text(row, MediaColumn::Length)),
                 )
             })
-            .child(
-                meta_cell(DATE_COL)
-                    .debug_selector(|| format!("cell-date-{}", row.name))
-                    .truncate()
-                    .text_right()
-                    .text_size(px(12.0))
-                    .text_color(meta_color)
-                    .child(date),
-            )
-            .child(
-                div()
-                    .debug_selector(|| format!("cell-size-{}", row.name))
-                    .w(px(SIZE_COL))
-                    .flex_none()
-                    .text_right()
-                    .text_size(px(12.0))
-                    .text_color(meta_color)
-                    .when(row.is_dir && self.measuring.contains_key(&row.name), |d| {
-                        d.debug_selector(|| format!("size-pending-{}", row.name))
-                    })
-                    .child(size),
-            )
+            .when_some(columns.date, |d, w| {
+                d.child(
+                    meta_cell(w)
+                        .debug_selector(|| format!("cell-date-{}", row.name))
+                        .truncate()
+                        .text_right()
+                        .text_size(px(12.0))
+                        .text_color(meta_color)
+                        .child(date_cell),
+                )
+            })
+            .when_some(columns.size, |d, w| {
+                d.child(
+                    div()
+                        .debug_selector(|| format!("cell-size-{}", row.name))
+                        .w(px(w))
+                        .flex_none()
+                        .text_right()
+                        .text_size(px(12.0))
+                        .text_color(meta_color)
+                        .when(row.is_dir && self.measuring.contains_key(&row.name), |d| {
+                            d.debug_selector(|| format!("size-pending-{}", row.name))
+                        })
+                        .child(size),
+                )
+            })
     }
 
     fn bench_tick(&mut self, window: &mut Window) {
@@ -977,7 +992,7 @@ impl Render for FilePane {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .text_color(p.text_muted)
                 .child(text)
                 .into_any_element()
@@ -1128,7 +1143,8 @@ impl Render for FilePane {
                                 .bg(p.accent_soft)
                                 .border_1()
                                 .border_color(with_alpha(p.accent, 0.4))
-                                .text_size(px(10.5))
+                                .text_size(px(12.0))
+                                .line_height(px(17.0))
                                 .text_color(p.text_strong)
                                 .child("Synced"),
                         ),

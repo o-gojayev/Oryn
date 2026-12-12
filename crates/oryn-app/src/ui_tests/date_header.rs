@@ -39,12 +39,13 @@ const SORTED: [(SortField, &str, &str, &str); 4] = [
     ),
 ];
 
-fn set_scale(cx: &mut TestAppContext, window: AnyWindowHandle, percent: u32) {
+fn set_scale(cx: &mut TestAppContext, window: AnyWindowHandle, text_size: u32) {
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(1440.0), px(900.0)));
     send(cx, window, crate::actions::OpenSettings);
-    let sel = if percent == 150 {
-        "settings-scale-150"
+    let sel = if text_size == 16 {
+        "settings-size-16"
     } else {
-        "settings-scale-100"
+        "settings-size-14"
     };
     click(cx, window, sel);
     click(cx, window, "btn-settings-done");
@@ -54,6 +55,12 @@ fn resize(cx: &mut TestAppContext, window: AnyWindowHandle, width: f32) {
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(width), px(700.0)));
     frame(cx, window);
     frame(cx, window);
+}
+
+fn shown(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str) -> bool {
+    VisualTestContext::from_window(window, cx)
+        .debug_bounds(sel)
+        .is_some()
 }
 
 fn within(inner: Bounds<gpui_kit::Pixels>, outer: Bounds<gpui_kit::Pixels>) -> bool {
@@ -81,6 +88,7 @@ fn sort_both_panes(cx: &mut TestAppContext, ws: &Entity<Workspace>, field: SortF
 fn media_folder() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let (tmp, a, b) = dirs();
     std::fs::write(a.join("mid.png"), "x").unwrap();
+    std::fs::write(b.join("mid.png"), "x").unwrap();
     std::fs::write(a.join("notes.wav"), "x").unwrap();
     (tmp, a, b)
 }
@@ -89,16 +97,32 @@ fn media_folder() -> (tempfile::TempDir, PathBuf, PathBuf) {
 pub(crate) fn header_labels_stay_inside_their_cells(cx: &mut TestAppContext) {
     let _serial = serial();
     let (window, _ws) = open_with_meta_columns(cx);
-    for percent in [100, 150] {
-        set_scale(cx, window, percent);
+    for text_size in [14, 16] {
+        set_scale(cx, window, text_size);
         for width in WIDTHS {
             resize(cx, window, width);
+            let pane = bounds_of(cx, window, "row-mid.png");
+            assert!(shown(cx, window, "head-name"), "{text_size}px {width}");
+            let tiny = width == 640.0 && text_size == 16;
+            assert_eq!(
+                shown(cx, window, "head-size"),
+                !tiny,
+                "{text_size}px {width}"
+            );
             for (cell, label) in CELLS {
+                if !shown(cx, window, cell) {
+                    continue;
+                }
+                let right = bounds_of(cx, window, cell).right();
+                assert!(
+                    right < pane.right(),
+                    "{text_size}px {width} {cell} {pane:?}"
+                );
                 let cell = bounds_of(cx, window, cell);
                 let label = bounds_of(cx, window, label);
                 assert!(
                     within(label, cell),
-                    "{percent}% {width} label {label:?} cell {cell:?}"
+                    "{text_size}px {width} label {label:?} cell {cell:?}"
                 );
             }
         }
@@ -109,26 +133,51 @@ pub(crate) fn header_labels_stay_inside_their_cells(cx: &mut TestAppContext) {
 pub(crate) fn the_sorted_header_keeps_its_arrow_inside_its_cell(cx: &mut TestAppContext) {
     let _serial = serial();
     let (window, ws) = open_with_meta_columns(cx);
-    for percent in [100, 150] {
-        set_scale(cx, window, percent);
+    for text_size in [14, 16] {
+        set_scale(cx, window, text_size);
         for width in WIDTHS {
             resize(cx, window, width);
             for (field, arrow, cell, label) in SORTED {
+                if !shown(cx, window, cell) {
+                    continue;
+                }
                 sort_both_panes(cx, &ws, field);
                 let cell = bounds_of(cx, window, cell);
                 let label = bounds_of(cx, window, label);
                 let arrow = bounds_of(cx, window, arrow);
                 assert!(
                     within(label, cell),
-                    "{percent}% {width} {field:?} label {label:?} cell {cell:?}"
+                    "{text_size}px {width} {field:?} label {label:?} cell {cell:?}"
                 );
                 assert!(
                     within(arrow, cell),
-                    "{percent}% {width} {field:?} arrow {arrow:?} cell {cell:?}"
+                    "{text_size}px {width} {field:?} arrow {arrow:?} cell {cell:?}"
                 );
             }
         }
     }
+}
+
+#[gpui_kit::test]
+fn a_tight_list_shows_a_whole_short_date_and_keeps_the_size_off_the_edge(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = media_folder();
+    let (window, _ws) = open(cx, &a, &b);
+    set_scale(cx, window, 16);
+    resize(cx, window, 978.0);
+    let row = bounds_of(cx, window, "row-mid.png");
+    let name = bounds_of(cx, window, "name-cell-mid.png");
+    let date = bounds_of(cx, window, "cell-date-mid.png");
+    let size = bounds_of(cx, window, "cell-size-mid.png");
+    assert!(name.size.width >= px(110.0 * 16.0 / 14.0 - 1.0), "{name:?}");
+    assert!(date.size.width >= px(56.0 * 16.0 / 14.0 - 1.0), "{date:?}");
+    assert!(
+        size.right() <= row.right() - px(16.0 * 16.0 / 14.0 - 1.0),
+        "{size:?} {row:?}"
+    );
+    let term = bounds_of(cx, window, "status-term");
+    let path = bounds_of(cx, window, "status-path");
+    assert!(path.left() >= term.right() + px(12.0), "{term:?} {path:?}");
 }
 
 #[test]

@@ -99,6 +99,27 @@ pub fn list_date_at(mtime: &str, now: DateTime<Local>) -> String {
     }
 }
 
+pub fn short_date_text(mtime: &str) -> String {
+    short_date_at(mtime, Local::now())
+}
+
+pub fn short_date_at(mtime: &str, now: DateTime<Local>) -> String {
+    let Ok(d) = DateTime::parse_from_rfc3339(mtime) else {
+        return "\u{2014}".to_string();
+    };
+    let d = d.with_timezone(&Local);
+    let days = now
+        .date_naive()
+        .signed_duration_since(d.date_naive())
+        .num_days();
+    match days {
+        0 => d.format("%H:%M").to_string(),
+        1 => "Yesterday".to_string(),
+        _ if d.year() == now.year() => d.format("%-d %b").to_string(),
+        _ => d.format("%b %Y").to_string(),
+    }
+}
+
 pub fn time_text(t: std::time::SystemTime) -> String {
     DateTime::<Local>::from(t)
         .format("%-d %b %Y at %H:%M")
@@ -210,5 +231,10 @@ mod tests {
         );
         assert_eq!(list_date_at(&at(2026, 9, 2, 15, 12), now), "2 Sep 15:12");
         assert_eq!(list_date_at(&at(2025, 12, 31, 8, 0), now), "31 Dec 2025");
+        assert_eq!(short_date_at(&at(2026, 9, 25, 9, 5), now), "09:05");
+        assert_eq!(short_date_at(&at(2026, 9, 24, 23, 59), now), "Yesterday");
+        assert_eq!(short_date_at(&at(2026, 9, 2, 15, 12), now), "2 Sep");
+        assert_eq!(short_date_at(&at(2025, 12, 31, 8, 0), now), "Dec 2025");
+        assert_eq!(short_date_at("not a date", now), "\u{2014}");
     }
 }

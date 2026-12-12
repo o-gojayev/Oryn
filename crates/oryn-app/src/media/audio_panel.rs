@@ -228,14 +228,14 @@ impl Render for AudioPanel {
                     .max_w(px(560.0))
                     .child(
                         div()
-                            .text_size(px(18.0))
+                            .text_size(px(16.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text_strong)
                             .truncate()
                             .child(title),
                     )
                     .when_some(subtitle, |d, s| {
-                        d.child(div().text_size(px(13.0)).text_color(p.text_muted).child(s))
+                        d.child(div().text_size(px(14.0)).text_color(p.text_muted).child(s))
                     }),
             )
             .child(
@@ -294,12 +294,12 @@ impl Render for AudioPanel {
                 d.child(facts_row(info, &["Duration"], &p))
             })
             .when_some(status, |d, s| {
-                d.child(div().text_size(px(12.5)).text_color(p.text_muted).child(s))
+                d.child(div().text_size(px(14.0)).text_color(p.text_muted).child(s))
             })
             .when_some(self.error.clone(), |d, e| {
                 d.child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(14.0))
                         .text_color(p.tone(0xff6961))
                         .child(format!("{e}. Open plays it in your default app.")),
                 )

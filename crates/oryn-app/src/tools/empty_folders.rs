@@ -207,7 +207,7 @@ impl EmptyFoldersTool {
             .flex()
             .items_center()
             .gap(px(10.0))
-            .text_size(px(12.5))
+            .text_size(px(14.0))
             .cursor_pointer()
             .hover(|s| s.bg(p.ink(0.04)))
             .on_click(cx.listener(move |this, _, _, cx| {

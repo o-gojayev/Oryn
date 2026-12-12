@@ -52,6 +52,9 @@ actions!(
         ToggleMark,
         ZoomIn,
         ZoomOut,
+        ScaleUp,
+        ScaleDown,
+        ScaleReset,
         MarkAll,
         SelectByMask,
         DeselectByMask,
@@ -342,6 +345,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(sec("l"), GoToPath, None),
         KeyBinding::new(sec("shift-e"), ToggleShelf, None),
         KeyBinding::new(sec("j"), JumpToFolder, None),
+        KeyBinding::new(sec("+"), ScaleUp, None),
+        KeyBinding::new(sec("0"), ScaleReset, None),
     ]);
     cx.bind_keys(PUNCTUATION.map(|(modifier, key, make)| make(join(modifier, key))));
     sync_layout_keys(cx, &Bound::default());
@@ -353,16 +358,24 @@ const SECONDARY: &str = if cfg!(target_os = "macos") {
     "ctrl"
 };
 
+const SECONDARY_ALT: &str = if cfg!(target_os = "macos") {
+    "cmd-alt"
+} else {
+    "ctrl-alt"
+};
+
 type MakeBinding = fn(&'static str) -> KeyBinding;
 
-const PUNCTUATION: [(&str, &str, MakeBinding); 5] = [
+const PUNCTUATION: [(&str, &str, MakeBinding); 7] = [
     (SECONDARY, ",", |k| KeyBinding::new(k, OpenSettings, None)),
     (SECONDARY, "\\", |k| KeyBinding::new(k, TogglePanes, None)),
     ("ctrl", "`", |k| KeyBinding::new(k, ToggleTerminal, None)),
-    (SECONDARY, "=", |k| {
+    (SECONDARY, "=", |k| KeyBinding::new(k, ScaleUp, None)),
+    (SECONDARY, "-", |k| KeyBinding::new(k, ScaleDown, None)),
+    (SECONDARY_ALT, "=", |k| {
         KeyBinding::new(k, ZoomIn, Some("FilePane"))
     }),
-    (SECONDARY, "-", |k| {
+    (SECONDARY_ALT, "-", |k| {
         KeyBinding::new(k, ZoomOut, Some("FilePane"))
     }),
 ];

@@ -166,14 +166,14 @@ impl Render for DiskTool {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(12.5))
+                                            .text_size(px(14.0))
                                             .text_color(p.text_strong)
                                             .child(item.name.clone()),
                                     )
                                     .child(
                                         div()
                                             .debug_selector(|| format!("disk-{}-{note}", item.name))
-                                            .text_size(px(10.5))
+                                            .text_size(px(12.0))
                                             .text_color(p.text_muted)
                                             .child(note.clone()),
                                     ),
@@ -205,7 +205,7 @@ impl Render for DiskTool {
                                 div()
                                     .w(px(48.0))
                                     .text_right()
-                                    .text_size(px(11.0))
+                                    .text_size(px(12.0))
                                     .text_color(p.text_muted)
                                     .child(format!("{:.1}%", share * 100.0)),
                             )

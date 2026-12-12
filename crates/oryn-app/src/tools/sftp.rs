@@ -426,13 +426,13 @@ impl SftpTool {
                         .flex_col()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(14.0))
                                 .text_color(p.text_strong)
                                 .child(prof.name.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(px(12.0))
                                 .text_color(p.text_muted)
                                 .child(address),
                         ),
@@ -440,7 +440,7 @@ impl SftpTool {
                 .child(
                     div()
                         .id(("prof-del", i))
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .hover(|s| s.text_color(p.tone(0xff6961)))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -468,7 +468,7 @@ impl SftpTool {
                         div()
                             .px(px(12.0))
                             .py(px(8.0))
-                            .text_size(px(11.0))
+                            .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text_muted)
                             .child("SAVED CONNECTIONS"),
@@ -490,7 +490,7 @@ impl SftpTool {
                     .gap(px(10.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(14.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(p.text_strong)
                             .child("Connect to a server"),
@@ -582,7 +582,7 @@ impl SftpTool {
                 .items_center()
                 .gap(px(10.0))
                 .cursor_pointer()
-                .text_size(px(12.5))
+                .text_size(px(14.0))
                 .when(on, |d| d.bg(with_alpha(p.accent, 0.22)))
                 .when(!on, |d| d.hover(|s| s.bg(p.ink(0.04))))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -608,7 +608,7 @@ impl SftpTool {
                 .child(
                     div()
                         .w(px(150.0))
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .child(item.mtime.clone()),
                 )
@@ -616,7 +616,7 @@ impl SftpTool {
                     div()
                         .w(px(70.0))
                         .text_right()
-                        .text_size(px(11.0))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .child(if is_dir {
                             "Folder".into()
@@ -654,7 +654,7 @@ impl SftpTool {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(px(14.0))
                             .text_color(p.text_strong)
                             .child(self.remote_dir.clone()),
                     )

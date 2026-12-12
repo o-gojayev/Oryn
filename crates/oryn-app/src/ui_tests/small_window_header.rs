@@ -45,12 +45,53 @@ fn the_current_folder_crumb_and_settings_stay_visible_in_a_small_window_with_man
 }
 
 #[gpui_kit::test]
+fn a_long_path_hides_whole_folders_and_never_cuts_one_in_half(cx: &mut TestAppContext) {
+    let _serial = serial();
+    let (_tmp, a, b) = dirs();
+    let names = [
+        "first-folder",
+        "second-folder",
+        "third-folder",
+        "fourth-folder",
+    ];
+    let deep = names.iter().fold(a.clone(), |p, n| p.join(n));
+    std::fs::create_dir_all(&deep).unwrap();
+    let (window, _ws) = open(cx, &deep, &b);
+    for width in [900.0, 1000.0, 1100.0, 1300.0] {
+        VisualTestContext::from_window(window, cx).simulate_resize(size(px(width), px(700.0)));
+        let current = last_crumb(cx, window).expect("a crumb for the current folder");
+        let area = bounds_of(cx, window, "crumbs");
+        assert!(
+            current.top() >= area.top() && current.bottom() <= area.bottom(),
+            "{width} {current:?} {area:?}"
+        );
+        let mut lefts = Vec::new();
+        for i in 0..32 {
+            let sel = leak(format!("crumb-item-{i}"));
+            let Some(item) = VisualTestContext::from_window(window, cx).debug_bounds(sel) else {
+                break;
+            };
+            let whole = item.left() >= area.left() && item.right() <= area.right();
+            let hidden = item.top() >= area.bottom();
+            assert!(whole || hidden, "{width} {sel} {item:?} {area:?}");
+            if !hidden {
+                lefts.push(item.left());
+            }
+        }
+        assert!(
+            lefts[0] <= area.left() + px(24.0),
+            "{width} {lefts:?} {area:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
 fn every_toolbar_button_stays_inside_a_small_window(cx: &mut TestAppContext) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, _ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::OpenSettings);
-    click(cx, window, "settings-scale-150");
+    click(cx, window, "settings-size-16");
     click(cx, window, "btn-settings-done");
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(560.0)));
     cx.run_until_parked();
@@ -85,14 +126,14 @@ fn the_tab_stays_readable_in_a_small_window(cx: &mut TestAppContext) {
     let (window, _ws) = open(cx, &a, &b);
     bounds_of(cx, window, "btn-terminal");
     send(cx, window, crate::actions::OpenSettings);
-    click(cx, window, "settings-scale-150");
+    click(cx, window, "settings-size-16");
     click(cx, window, "btn-settings-done");
-    VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(560.0)));
+    VisualTestContext::from_window(window, cx).simulate_resize(size(px(700.0), px(560.0)));
     cx.run_until_parked();
     let tab = bounds_of(cx, window, "tab-0");
     assert!(tab.size.width >= px(60.0), "{tab:?}");
     let settings = bounds_of(cx, window, "btn-settings");
-    assert!(settings.right() <= px(900.0), "{settings:?}");
+    assert!(settings.right() <= px(700.0), "{settings:?}");
     let mut v = VisualTestContext::from_window(window, cx);
     assert!(v.debug_bounds("btn-remote").is_none());
     assert!(v.debug_bounds("btn-terminal").is_none());

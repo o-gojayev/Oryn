@@ -152,7 +152,7 @@ fn section(id: &'static str, title: &'static str, p: &Palette, body: Vec<Div>) -
         .gap(px(10.0))
         .child(
             div()
-                .text_size(px(11.0))
+                .text_size(px(12.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_muted)
                 .child(title.to_uppercase()),
@@ -184,7 +184,7 @@ fn volume_meter(v: &Volume, p: &Palette) -> Div {
         .child(
             div()
                 .truncate()
-                .text_size(px(10.5))
+                .text_size(px(12.0))
                 .text_color(p.text_muted)
                 .child(v.mount.display().to_string()),
         )

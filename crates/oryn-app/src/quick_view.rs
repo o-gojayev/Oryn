@@ -308,14 +308,14 @@ impl QuickView {
                 .flex_1()
                 .py(px(8.0))
                 .font_family(mono_font())
-                .text_size(px(12.5)),
+                .text_size(px(14.0)),
             )
             .when(truncated, |d| {
                 d.child(
                     div()
                         .px(px(14.0))
                         .py(px(6.0))
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .border_t_1()
                         .border_color(p.ink(0.06))
@@ -421,7 +421,7 @@ impl QuickView {
                         .border_1()
                         .border_color(p.ink(0.06))
                         .font_family(mono_font())
-                        .text_size(px(12.5))
+                        .text_size(px(14.0))
                         .line_height(px(19.0))
                         .text_color(p.text)
                         .child(code.clone())
@@ -454,7 +454,7 @@ impl QuickView {
                         .child(
                             div()
                                 .mb(px(6.0))
-                                .text_size(px(13.0))
+                                .text_size(px(14.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text_strong)
                                 .child(sheet.name.clone()),
@@ -548,7 +548,7 @@ impl QuickView {
         .px(px(16.0))
         .py(px(8.0))
         .font_family(mono_font())
-        .text_size(px(12.5))
+        .text_size(px(14.0))
         .into_any_element()
     }
 
@@ -853,7 +853,7 @@ impl QuickView {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(14.0))
                     .text_color(p.text_muted)
                     .child(format!(
                         "{} \u{00b7} {}",
@@ -863,7 +863,7 @@ impl QuickView {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(14.0))
                     .text_color(p.text_muted)
                     .child("No preview for this kind of file. Try the Hex view."),
             )
@@ -895,7 +895,7 @@ impl Render for QuickView {
                 .appearance(false)
                 .bordered(false)
                 .font_family(mono_font())
-                .text_size(px(12.5))
+                .text_size(px(14.0))
                 .size_full()
                 .into_any_element()
         } else if self.hex && can_hex {
@@ -1042,12 +1042,12 @@ impl Render for QuickView {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(13.0))
+                                    .text_size(px(14.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.text_strong)
                                     .child(name),
                             )
-                            .child(div().text_size(px(11.0)).text_color(p.text_muted).child(
+                            .child(div().text_size(px(12.0)).text_color(p.text_muted).child(
                                 format!(
                                     "{} \u{00b7} {} \u{00b7} {}",
                                     self.kind_label(),
@@ -1153,7 +1153,7 @@ impl Render for QuickView {
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(12.5))
+                                .text_size(px(14.0))
                                 .text_color(p.text_strong)
                                 .child("You have unsaved changes."),
                         )
@@ -1178,7 +1178,7 @@ impl Render for QuickView {
                         .flex_none()
                         .px(px(14.0))
                         .py(px(5.0))
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.tone(0xff6961))
                         .border_t_1()
                         .border_color(p.ink(0.06))
@@ -1190,7 +1190,7 @@ impl Render for QuickView {
                     .flex_none()
                     .px(px(14.0))
                     .py(px(5.0))
-                    .text_size(px(11.0))
+                    .text_size(px(12.0))
                     .text_color(p.text_dim)
                     .border_t_1()
                     .border_color(p.ink(0.06))

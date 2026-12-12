@@ -87,7 +87,7 @@ fn tick(
         .justify_center()
         .rounded(px(4.0))
         .border_1()
-        .text_size(px(11.0))
+        .text_size(px(12.0))
         .cursor_pointer()
         .when(on, |d| {
             d.bg(p.accent)
@@ -219,7 +219,7 @@ impl Workspace {
         let shown = mode.unwrap_or(0);
         let label = |text: &'static str| {
             cell(64.0)
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(p.text_muted)
                 .child(text)
         };
@@ -232,7 +232,7 @@ impl Workspace {
                     div()
                         .w(px(70.0))
                         .flex_none()
-                        .text_size(px(12.5))
+                        .text_size(px(14.0))
                         .text_color(p.text_strong)
                         .child(name),
                 )
@@ -320,13 +320,13 @@ impl Workspace {
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(14.0))
                                         .text_color(p.text_strong)
                                         .child("Apply to the contents"),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(px(12.0))
                                         .line_height(px(16.0))
                                         .text_color(p.text_muted)
                                         .child(permissions::CONTENTS_RULE),
@@ -363,7 +363,7 @@ impl Workspace {
                 .child(tick(("attr", i), key.into(), label, on, p))
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(14.0))
                         .text_color(p.text_strong)
                         .child(label),
                 )

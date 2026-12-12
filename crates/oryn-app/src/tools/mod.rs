@@ -188,7 +188,7 @@ pub fn field(state: &Entity<InputState>, p: &Palette) -> Div {
         .child(
             Input::new(state)
                 .appearance(false)
-                .text_size(px(12.5))
+                .text_size(px(14.0))
                 .text_color(p.text_strong),
         )
 }
@@ -218,7 +218,7 @@ pub fn button(
         .px(px(12.0))
         .h(px(28.0))
         .rounded(px(6.0))
-        .text_size(px(12.5))
+        .text_size(px(14.0))
         .cursor_pointer();
     match tone {
         Tone::Primary => base
@@ -256,7 +256,7 @@ pub fn chip(id: impl Into<ElementId>, label: &'static str, on: bool, p: &Palette
         .flex()
         .items_center()
         .rounded(px(12.0))
-        .text_size(px(11.5))
+        .text_size(px(12.0))
         .cursor_pointer()
         .border_1()
         .when(on, |d| {
@@ -279,7 +279,7 @@ pub fn header(title: &'static str, subtitle: impl Into<SharedString>, p: &Palett
         .gap(px(2.0))
         .child(
             div()
-                .text_size(px(15.0))
+                .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_strong)
                 .child(title),
@@ -312,7 +312,7 @@ pub fn empty(icon_name: &'static str, text: impl Into<SharedString>, p: &Palette
         .items_center()
         .justify_center()
         .gap(px(10.0))
-        .text_size(px(12.5))
+        .text_size(px(14.0))
         .text_color(p.text_muted)
         .child(icon(icon_name, 28.0, p.text_dim))
         .child(text.into())

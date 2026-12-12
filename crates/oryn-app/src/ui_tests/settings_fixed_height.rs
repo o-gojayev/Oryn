@@ -25,12 +25,14 @@ fn scroll_down(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static s
 }
 
 #[gpui_kit::test]
-fn the_settings_dialog_keeps_its_height_in_every_section_at_150_percent(cx: &mut TestAppContext) {
+fn the_settings_dialog_keeps_its_height_in_every_section_at_the_largest_size(
+    cx: &mut TestAppContext,
+) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, _ws) = open(cx, &a, &b);
     send(cx, window, crate::actions::OpenSettings);
-    click(cx, window, "settings-scale-150");
+    click(cx, window, "settings-size-16");
     click(cx, window, "btn-settings-done");
 
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(560.0)));

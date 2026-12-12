@@ -38,14 +38,14 @@ pub(super) fn toggle_control(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .text_color(p.text_strong)
                         .child(label),
                 )
                 .child(
                     div()
                         .debug_selector(|| format!("{sel}-hint"))
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .child(hint),
                 ),
@@ -97,13 +97,13 @@ pub(super) fn editor_control(ws: &Workspace, p: &Palette, cx: &mut Context<Works
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .text_color(p.text_strong)
                         .child("Editor"),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .child(editor),
                 ),

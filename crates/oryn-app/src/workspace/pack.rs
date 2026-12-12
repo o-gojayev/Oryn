@@ -124,7 +124,7 @@ impl Workspace {
                     .justify_center()
                     .py(px(5.0))
                     .rounded(px(6.0))
-                    .text_size(px(12.5))
+                    .text_size(px(14.0))
                     .cursor_pointer()
                     .text_color(if on { p.on_accent } else { p.text })
                     .when(on, |d| d.bg(p.accent))

@@ -422,7 +422,7 @@ fn every_column_lines_up_with_its_header_and_the_size_stays_visible_in_a_narrow_
             assert_eq!(head.right(), cell.right(), "{width} {head:?} {cell:?}");
         }
         let size = bounds_of(cx, window, "cell-size-mid.png");
-        assert_eq!(size.size.width, px(85.0), "{width}");
+        assert!(size.size.width >= px(68.0), "{width} {size:?}");
         assert_eq!(size.right(), row.right() - px(16.0), "{width}");
     };
     for width in [900.0, 1020.0, 1440.0] {

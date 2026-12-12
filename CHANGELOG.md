@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Ctrl+= (or Ctrl++, also on the number pad) makes the whole interface larger, Ctrl+- makes it smaller and Ctrl+0 puts it back to 14 px. On macOS the keys use Cmd. The choice is kept after a restart. The commands are also in the command palette and on the Keyboard page.
+
+### Changed
+- Interface scale in Settings is now Interface size with three choices: 12, 14 or 16 px. That is the size of the main text, and rows, buttons, icons and columns follow it. 14 px is the default. A scale of 80% or 90% becomes 12 px, 100% or 110% becomes 14 px, and 125% or 150% becomes 16 px.
+- Text in the whole app uses the same three steps: 12 px for dates and notes, 14 px for names and buttons and 16 px for titles, instead of ten sizes from 10.5 to 18 px. The terminal text is 14 px.
+- The size of the icons in Grid View is now Ctrl+Alt+= and Ctrl+Alt+- (Cmd+Option on macOS), because Ctrl+= and Ctrl+- scale the interface. Ctrl with the mouse wheel works as before.
+
+### Fixed
+- The list no longer cuts its dates or pushes the size to the edge when the interface is large or the window is small. The columns share the room there is, and a tight list writes the date shorter, such as `19:03`, `Yesterday` or `28 Sep`. When even that does not fit, Dimensions, Length and then the date make way so file names stay readable. The path in the status bar no longer touches the Terminal button.
+- A long path in the path bar hides whole parent folders instead of cutting a name in half.
+
 ## [0.0.19] - 2026-12-10
 
 ### Added

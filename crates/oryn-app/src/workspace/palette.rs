@@ -179,6 +179,19 @@ pub const COMMANDS: &[(&str, &str, &str, Make)] = &[
     ("files", "Show or Hide Sidebar", "Ctrl+B", || {
         Box::new(ToggleSidebar)
     }),
+    ("plus", "Larger Interface", "Ctrl+=", || Box::new(ScaleUp)),
+    ("minus", "Smaller Interface", "Ctrl+-", || {
+        Box::new(ScaleDown)
+    }),
+    ("rotate-ccw", "Reset Interface Size", "Ctrl+0", || {
+        Box::new(ScaleReset)
+    }),
+    ("plus", "Larger Grid Icons", "Ctrl+Alt+=", || {
+        Box::new(ZoomIn)
+    }),
+    ("minus", "Smaller Grid Icons", "Ctrl+Alt+-", || {
+        Box::new(ZoomOut)
+    }),
     ("terminal", "Toggle Terminal", "Ctrl+`", || {
         Box::new(ToggleTerminal)
     }),
@@ -659,7 +672,7 @@ impl Workspace {
                         .px(px(10.0))
                         .h(px(32.0))
                         .rounded(px(6.0))
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .cursor_pointer()
                         .text_color(if on { p.on_accent } else { p.text })
                         .when(missing, |d| d.opacity(0.4))
@@ -685,7 +698,7 @@ impl Workspace {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(11.0))
+                                        .text_size(px(12.0))
                                         .text_color(if on { p.on_accent } else { p.text_muted })
                                         .children(parent),
                                 ),
@@ -729,7 +742,7 @@ impl Workspace {
                     .h(px(32.0))
                     .rounded(px(6.0))
                     .bg(p.ink(0.08))
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .text_color(if ok { p.text_strong } else { p.text_muted })
                     .child(icon(
                         "folder",
@@ -763,7 +776,7 @@ impl Workspace {
                         .px(px(10.0))
                         .h(px(32.0))
                         .rounded(px(6.0))
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .cursor_pointer()
                         .text_color(if on { p.on_accent } else { p.text })
                         .when(on, |d| d.bg(p.accent))
@@ -783,7 +796,7 @@ impl Workspace {
                         .when(!keys.is_empty(), |d| {
                             d.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(px(12.0))
                                     .text_color(if on { p.on_accent } else { p.text_muted })
                                     .child(keys),
                             )
@@ -868,7 +881,7 @@ impl Workspace {
                                 div()
                                     .px(px(10.0))
                                     .py(px(8.0))
-                                    .text_size(px(12.5))
+                                    .text_size(px(14.0))
                                     .text_color(p.text_muted)
                                     .child(
                                         ["No matching command", "No matching folder"]

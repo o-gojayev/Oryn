@@ -297,7 +297,7 @@ impl Render for PdfPanel {
                     .flex_none()
                     .px(px(14.0))
                     .py(px(5.0))
-                    .text_size(px(11.5))
+                    .text_size(px(12.0))
                     .text_color(p.text_muted)
                     .border_t_1()
                     .border_color(p.ink(0.06))

@@ -2,8 +2,8 @@ use super::*;
 use gpui_kit::{ScrollDelta, ScrollEvent, point};
 
 const WINDOWS: [(f32, f32); 3] = [(900.0, 560.0), (900.0, 600.0), (1300.0, 820.0)];
-const REST: f32 = 66.5;
-const SCALES: [u16; 6] = [80, 90, 100, 110, 125, 150];
+const REST: f32 = 69.0;
+const SIZES: [u16; 3] = [12, 14, 16];
 
 fn open_settings(
     cx: &mut TestAppContext,
@@ -78,21 +78,21 @@ fn scroll_to(cx: &mut TestAppContext, window: AnyWindowHandle, sel: &'static str
 }
 
 #[gpui_kit::test]
-fn the_whole_last_row_shows_above_the_footer_at_every_scale_and_window_size(
+fn the_whole_last_row_shows_above_the_footer_at_every_size_and_window_size(
     cx: &mut TestAppContext,
 ) {
     let _serial = serial();
     for (width, height) in WINDOWS {
         let (_tmp, window) = open_settings(cx, width, height);
-        for percent in SCALES {
+        for text_size in SIZES {
             let choice: &'static str =
-                Box::leak(format!("settings-scale-{percent}").into_boxed_str());
+                Box::leak(format!("settings-size-{text_size}").into_boxed_str());
             click(cx, window, "section-look");
             scroll_to(cx, window, choice);
             click(cx, window, choice);
             assert_eq!(
-                crate::scale::px(100.0),
-                gpui_kit::px(f32::from(percent)),
+                crate::scale::px(14.0),
+                gpui_kit::px(f32::from(text_size)),
                 "{width}x{height}"
             );
             click(cx, window, "section-files");
@@ -100,7 +100,7 @@ fn the_whole_last_row_shows_above_the_footer_at_every_scale_and_window_size(
             let body = bounds_of(cx, window, "settings-body");
             let row = bounds_of(cx, window, "spring-delay-group");
             let done = bounds_of(cx, window, "btn-settings-done");
-            let at = format!("{width}x{height} at {percent}%");
+            let at = format!("{width}x{height} at {text_size}px");
             assert!(
                 row.bottom() <= body.bottom(),
                 "{at}: row {row:?} body {body:?}"

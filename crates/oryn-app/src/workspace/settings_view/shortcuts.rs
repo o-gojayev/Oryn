@@ -126,13 +126,13 @@ pub(super) fn shortcut_controls(
                 .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(px(14.0))
                         .text_color(p.text_strong)
                         .child("Reset all shortcuts"),
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .text_color(p.text_muted)
                         .child("Put every command back on its own keys."),
                 ),
@@ -175,7 +175,7 @@ pub(super) fn shortcut_controls(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(13.0))
+                    .text_size(px(14.0))
                     .text_color(p.text_strong)
                     .child(label.clone()),
             )

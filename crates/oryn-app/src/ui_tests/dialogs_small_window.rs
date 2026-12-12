@@ -1,9 +1,9 @@
 use super::*;
 use gpui_kit::Pixels;
 
-fn set_scale_150(cx: &mut TestAppContext, window: AnyWindowHandle) {
+fn set_largest_size(cx: &mut TestAppContext, window: AnyWindowHandle) {
     send(cx, window, crate::actions::OpenSettings);
-    click(cx, window, "settings-scale-150");
+    click(cx, window, "settings-size-16");
     click(cx, window, "btn-settings-done");
 }
 
@@ -19,14 +19,14 @@ fn inside(
 }
 
 #[gpui_kit::test]
-fn a_conflict_dialog_fits_a_small_window_at_150_percent_and_keeps_its_buttons(
+fn a_conflict_dialog_fits_a_small_window_at_the_largest_size_and_keeps_its_buttons(
     cx: &mut TestAppContext,
 ) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(b.join("notes.txt"), "taken").unwrap();
     let (window, ws) = open(cx, &a, &b);
-    set_scale_150(cx, window);
+    set_largest_size(cx, window);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(560.0)));
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, crate::actions::CopyToOther);
@@ -46,14 +46,14 @@ fn a_conflict_dialog_fits_a_small_window_at_150_percent_and_keeps_its_buttons(
 }
 
 #[gpui_kit::test]
-fn the_batch_rename_dialog_fits_a_small_window_at_150_percent_and_keeps_its_buttons(
+fn the_batch_rename_dialog_fits_a_small_window_at_the_largest_size_and_keeps_its_buttons(
     cx: &mut TestAppContext,
 ) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     std::fs::write(a.join("a.txt"), "first").unwrap();
     let (window, ws) = open(cx, &a, &b);
-    set_scale_150(cx, window);
+    set_largest_size(cx, window);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(560.0)));
     for name in ["a.txt", "notes.txt"] {
         cursor_to(cx, &ws, name);
@@ -74,11 +74,13 @@ fn the_batch_rename_dialog_fits_a_small_window_at_150_percent_and_keeps_its_butt
 }
 
 #[gpui_kit::test]
-fn a_plain_dialog_keeps_its_buttons_inside_a_small_window_at_150_percent(cx: &mut TestAppContext) {
+fn a_plain_dialog_keeps_its_buttons_inside_a_small_window_at_the_largest_size(
+    cx: &mut TestAppContext,
+) {
     let _serial = serial();
     let (_tmp, a, b) = dirs();
     let (window, ws) = open(cx, &a, &b);
-    set_scale_150(cx, window);
+    set_largest_size(cx, window);
     VisualTestContext::from_window(window, cx).simulate_resize(size(px(900.0), px(560.0)));
     cursor_to(cx, &ws, "notes.txt");
     send(cx, window, crate::actions::RenameItem);

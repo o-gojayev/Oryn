@@ -5,7 +5,7 @@ use gpui_kit::*;
 use crate::scale::px;
 
 use oryn_core::media_columns::MediaColumn;
-use oryn_core::settings::{RowHeight, ThemeChoice};
+use oryn_core::settings::{DEFAULT_TEXT_SIZE, RowHeight, ThemeChoice, step_text_size};
 use oryn_core::settings_sections::{Section, matches};
 use oryn_core::shown::{SidebarSection, ToolbarButton, Visibility};
 use oryn_core::ui::arrange::FoldersOnTop;
@@ -495,11 +495,32 @@ impl Workspace {
         }
     }
 
-    fn pick_scale(&mut self, percent: u16, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.ui_scale = percent;
-        crate::scale::apply(percent, window);
+    fn pick_scale(&mut self, text_size: u16, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.text_size = text_size;
+        crate::scale::apply(text_size, window);
         self.persist(cx);
         cx.refresh_windows();
+    }
+
+    pub(super) fn step_scale(&mut self, steps: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let text_size = step_text_size(self.settings.text_size, steps);
+        self.show_scale(text_size, window, cx);
+    }
+
+    pub(super) fn reset_scale(
+        &mut self,
+        _: &ScaleReset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_scale(DEFAULT_TEXT_SIZE, window, cx);
+    }
+
+    fn show_scale(&mut self, text_size: u16, window: &mut Window, cx: &mut Context<Self>) {
+        if text_size != self.settings.text_size {
+            self.pick_scale(text_size, window, cx);
+        }
+        self.report(format!("Interface size {text_size} px"), cx);
     }
 
     pub(super) fn set_folders_on_top(&mut self, folders: FoldersOnTop, cx: &mut Context<Self>) {
@@ -603,7 +624,7 @@ fn visible_body(
         body.push(
             div()
                 .py(px(12.0))
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .text_color(p.text_muted)
                 .child(format!("No settings match \"{query}\"."))
                 .into_any_element(),

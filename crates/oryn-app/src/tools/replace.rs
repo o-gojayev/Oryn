@@ -245,7 +245,7 @@ impl Render for ReplaceTool {
                         .child(file_icon(&name, false, false, &p))
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(14.0))
                                 .text_color(p.text_strong)
                                 .child(name),
                         )
@@ -254,13 +254,13 @@ impl Render for ReplaceTool {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.5))
+                                .text_size(px(12.0))
                                 .text_color(p.text_muted)
                                 .child(rel),
                         )
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(px(12.0))
                                 .text_color(p.text_muted)
                                 .child(format!("{}", h.count)),
                         ),
@@ -271,7 +271,7 @@ impl Render for ReplaceTool {
                         .flex_col()
                         .pl(px(46.0))
                         .font_family(mono_font())
-                        .text_size(px(11.5))
+                        .text_size(px(12.0))
                         .child(
                             div()
                                 .truncate()

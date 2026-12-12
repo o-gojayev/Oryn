@@ -100,7 +100,7 @@ fn dialog(
             div()
                 .debug_selector(|| "settings-title".into())
                 .pb(px(12.0))
-                .text_size(px(15.0))
+                .text_size(px(16.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_strong)
                 .child("Settings"),
@@ -153,9 +153,9 @@ fn sidebar(
             .items_center()
             .gap(px(9.0))
             .px(px(10.0))
-            .py(px(4.0))
+            .py(px(3.0))
             .rounded(px(7.0))
-            .text_size(px(13.0))
+            .text_size(px(14.0))
             .cursor_pointer()
             .text_color(if on { p.on_accent } else { p.text })
             .when(on, |d| d.bg(p.accent))
@@ -228,7 +228,7 @@ fn section_pane(
                 .gap(px(3.0))
                 .child(
                     div()
-                        .text_size(px(17.0))
+                        .text_size(px(16.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_strong)
                         .child(heading),
@@ -275,7 +275,7 @@ fn footer(p: &Palette, cx: &mut Context<Workspace>) -> Div {
         .justify_between()
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(px(12.0))
                 .text_color(p.text_muted)
                 .child(concat!("Oryn ", env!("CARGO_PKG_VERSION"))),
         )
@@ -290,7 +290,7 @@ fn footer(p: &Palette, cx: &mut Context<Workspace>) -> Div {
                 .py(px(6.0))
                 .rounded(px(7.0))
                 .bg(p.accent)
-                .text_size(px(13.0))
+                .text_size(px(14.0))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.on_accent)
                 .cursor_pointer()

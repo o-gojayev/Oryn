@@ -30,6 +30,7 @@ pub mod job_queue;
 pub mod json_store;
 pub mod keymap;
 pub mod links;
+pub mod list_columns;
 pub mod media;
 pub mod media_columns;
 pub mod name_index;

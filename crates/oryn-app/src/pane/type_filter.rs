@@ -49,7 +49,7 @@ impl FilePane {
             .px(px(9.0))
             .py(px(2.0))
             .rounded(px(10.0))
-            .text_size(px(11.0))
+            .text_size(px(12.0))
             .cursor_pointer()
             .border_1()
             .border_color(if on { p.accent } else { p.divider })
